@@ -67,7 +67,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
       - run: uv tool install 'skillspector[mcp] @ git+https://github.com/NVIDIA/skillspector.git'
       - run: >-
           skillspector scan .claude/skills --recursive --no-llm --fail-on-findings
@@ -183,7 +183,7 @@ jobs:
       # cache-apt-pkgs-action so warm runs restore the .debs instead of re-downloading; bump
       # `version` to bust the cache.
       - name: Set up TeX Live
-        uses: awalsh128/cache-apt-pkgs-action@553a35bb8ebd9fcabcb1c9451aa4c98e1b4ca8a9 # v1.6.3
+        uses: awalsh128/cache-apt-pkgs-action@009d70260b0f2e115cfa77447f8bd04c8e797064 # v2.0.0
         with:
           packages: latexmk texlive-latex-base texlive-latex-recommended texlive-fonts-recommended texlive-pictures texlive-xetex
           version: 1.2
