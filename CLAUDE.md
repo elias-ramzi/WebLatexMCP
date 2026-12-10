@@ -10,7 +10,8 @@ An MCP server (stdio) that lets an MCP client read, edit, compile and commit LaT
 project (Overleaf, GitHub, any remote) — or compile and edit a plain local directory in place. It keeps
 local clones, compiles with `latexmk` (or tectonic), and pushes back to the default branch. User-facing
 docs: [README.md](README.md) (landing), [docs/configuration.md](docs/configuration.md) (env vars),
-[docs/tools.md](docs/tools.md), [docs/install/](docs/install/README.md),
+[docs/tools.md](docs/tools.md), [docs/ui.md](docs/ui.md), [docs/iphone.md](docs/iphone.md),
+[docs/install/](docs/install/README.md),
 [docs/CONCURRENCY.md](docs/CONCURRENCY.md).
 
 ## Commands
@@ -897,6 +898,19 @@ surfaced copy even for a registered root with no build (`compile`'s hint says `s
   `register_project`, `viewer`), so their guards apply. Its MCP session ends with
   `terminateSession()`; a plain `close()` leaves it open on the daemon. A failed call drops only the
   connection it used, and all wait for one new one: an orphan session keeps the UI from exiting.
+- **`ui --remote` is the iPhone app's way in, by a listener of its own** (`RemoteAccess`,
+  `src/ui/remoteAccess.ts`; off by default). Whoever passes it can have Claude run commands, so keep
+  every layer: private IPv4 addresses only (`isPrivateAddress`, never `0.0.0.0`), TLS 1.3 with our
+  certificate pinned from the pairing link (`remoteIdentity.ts`; a damaged `identity.pem` is
+  **refused, never replaced**, or every phone would meet a stranger), any `Origin` refused, a token
+  per phone (`DeviceStore`: hashes on disk, one-time 10-minute codes in memory) before anything is
+  answered. `UiServer.handleRemote` answers only `REMOTE_API` and `REMOTE_VIEWER`: **a new `/api`
+  route is closed to phones until it is added there**, and adding papers, `/api/remote` and
+  `DEV_CHAT` stay out. A phone sends comment ids, never words (`POST /api/comments/send`).
+- **The app (`ios/`, SwiftUI, no dependency) is not built by CI and ships in no package.** It decodes
+  the page's own API: a change to `/api/state`, `/api/chat`, the `chatItems.ts` shape, the asks or the
+  viewer's comments needs its `Models.swift` checked and its tests run (docs/iphone.md). Polled
+  values are assigned only when they changed, or an open menu closes at each poll.
 - **The Agent SDK is optional and never imported at load**: `loadSdkQuery` imports it through a
   variable specifier, only when the chat is used. A paper's Claude is a full Claude Code
   (`settingSources` user/project/local, cwd = the paper's folder). `allowedTools` lets

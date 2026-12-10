@@ -7,6 +7,7 @@ import { chat, openChat, wireChat, resetChat } from "./chat.js";
 import { showViewer, wireViewer } from "./viewer.js";
 import { showSource, wireSource } from "./source.js";
 import { wireSettings } from "./settings.js";
+import { wirePhone } from "./phone.js";
 import { DEV, openDev, restoreDev, updateDev, wireDev } from "./dev.js";
 
 if (document.documentElement.classList.contains("side-off-early")) document.body.classList.add("side-off");
@@ -120,6 +121,7 @@ function route() {
 }
 
 wireSettings();
+wirePhone();
 wireViewer();
 wireSource();
 wireChat();

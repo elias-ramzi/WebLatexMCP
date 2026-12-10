@@ -10,6 +10,7 @@
 /.github/
 /src/
 /test/
+/ios/
 /scripts/
 /coverage/
 /.vscode/

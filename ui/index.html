@@ -161,12 +161,32 @@ try {
   <button type="button" class="set-sec" id="set-size-head" aria-expanded="false" aria-controls="set-size">
     <span class="lbl">Text size</span><span class="cur" id="set-size-cur"></span><span class="chev">›</span></button>
   <div class="menu-list" id="set-size" role="menu" hidden></div>
+  <button type="button" class="set-sec" id="set-phone" aria-haspopup="dialog">
+    <span class="lbl">iPhone</span><span class="cur">Pair…</span><span class="chev">›</span></button>
 </div>
 <div id="row-menu" hidden role="menu"></div>
 <dialog id="details-dlg" closedby="any" aria-labelledby="d-title">
   <h3 id="d-title">Details</h3>
   <dl id="d-list"></dl>
   <div class="dlg-buttons"><button type="button" id="d-close">Close</button></div>
+</dialog>
+<dialog id="phone-dlg" closedby="any" aria-labelledby="p-title">
+  <h3 id="p-title">iPhone</h3>
+  <div id="phone-off" hidden><p>The WebLatexMCP app cannot connect: start the UI with <code>--remote</code> to let it in.</p>
+    <p><code>npx web-latex-mcp ui --remote</code></p></div>
+  <div id="phone-on" hidden>
+    <p class="small" id="phone-none">No phone is paired.</p>
+    <ul id="phone-list"></ul>
+    <div id="phone-code" hidden>
+      <img id="phone-qr" alt="Pairing QR code" width="260" height="260">
+      <p>Scan it with the WebLatexMCP app. <span id="phone-until"></span></p>
+      <button type="button" id="phone-copy">Copy the link instead</button></div>
+    <button type="button" class="primary" id="phone-pair">Pair a phone</button>
+    <p class="small">A paired phone can do what this page does with your papers and their Claude.
+      It connects at <span id="phone-where"></span>.</p>
+  </div>
+  <div class="dlg-err" id="phone-err"></div>
+  <div class="dlg-buttons"><button type="button" id="phone-close">Close</button></div>
 </dialog>
 <dialog id="add-dlg" aria-labelledby="a-title">
   <form id="add-form">

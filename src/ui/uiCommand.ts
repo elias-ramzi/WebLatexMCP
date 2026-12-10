@@ -49,14 +49,17 @@ import {
  * the foreground until Ctrl+C. A second launch on the same workspace opens the running one's page
  * instead. `--dev` runs it under a supervisor that restarts it on each new build, with a chat
  * that changes WebLatexMCP itself (`devMode.ts`); with `--live`, the UI runs from a worktree that chat
- * edits in place, shipped as one pull request when the user says so (`liveMode.ts`).
+ * edits in place, shipped as one pull request when the user says so (`liveMode.ts`). `--remote`
+ * lets the iPhone app in, by a listener of its own (`remoteAccess.ts`).
  */
 
 export const UI_USAGE =
   '  npx web-latex-mcp ui [--port <n>] [--no-open] [--to <workspace>]\n' +
+  '                     [--remote [<address>]] [--remote-port <n>]\n' +
   '                     [--dev [--repo <dir>] [--live [<dir>]]]\n' +
   '      the web UI: your papers, a Claude chat beside the live PDF (needs\n' +
-  '      @anthropic-ai/claude-agent-sdk for the chat); Ctrl+C stops it. --dev: it\n' +
+  '      @anthropic-ai/claude-agent-sdk for the chat); Ctrl+C stops it. --remote:\n' +
+  '      the iPhone app can connect, from your private networks. --dev: it\n' +
   '      restarts on each new build, and "Improve WebLatexMCP" changes it.\n' +
   '      --live: it runs from a worktree that chat edits in place, shipped on demand\n';
 
@@ -77,6 +80,9 @@ interface UiArgs {
   repo?: string;
   /** `--live [<dir>]`: `''` when no folder is named (the default one). */
   live?: string;
+  /** `--remote [<address>]`: `''` when none is named (every private one). */
+  remote?: string;
+  remotePort?: number;
 }
 
 export function parseUiArgs(args: string[]): UiArgs | string {
@@ -90,7 +96,11 @@ export function parseUiArgs(args: string[]): UiArgs | string {
       const v = args[i + 1];
       out.live = v !== undefined && !v.startsWith('-') ? (i++, v) : '';
     }
-    else if (arg === '--port' || arg === '--to' || arg === '--repo') {
+    else if (arg === '--remote') {
+      const v = args[i + 1];
+      out.remote = v !== undefined && !v.startsWith('-') ? (i++, v) : '';
+    }
+    else if (arg === '--port' || arg === '--remote-port' || arg === '--to' || arg === '--repo') {
       const v = args[++i];
       if (v === undefined) return `${arg} needs a value.`;
       if (arg === '--to') out.to = v;
@@ -98,14 +108,18 @@ export function parseUiArgs(args: string[]): UiArgs | string {
       else {
         const n = /^\d{1,5}$/.test(v) ? Number(v) : NaN;
         if (!Number.isInteger(n) || n < 1 || n > 65535) {
-          return `--port ${quoteEnvValue(v)} is not a port (1-65535).`;
+          return `${arg} ${quoteEnvValue(v)} is not a port (1-65535).`;
         }
-        out.port = n;
+        if (arg === '--port') out.port = n;
+        else out.remotePort = n;
       }
     } else return `Unknown argument to ui: ${quoteEnvValue(arg ?? '')}.`;
   }
   if (out.repo !== undefined && !out.dev) return '--repo goes with --dev.';
   if (out.live !== undefined && !out.dev) return '--live goes with --dev.';
+  if (out.remotePort !== undefined && out.remote === undefined) {
+    return '--remote-port goes with --remote.';
+  }
   return out;
 }
 
@@ -283,6 +297,9 @@ export async function runUi(args: string[], io: UiIo): Promise<number> {
   if (running) {
     const url = pageUrl(running.port, running.token);
     io.out(`The UI already runs (pid ${running.pid}): ${url}\n`);
+    if (parsed.remote !== undefined) {
+      io.err('web-latex-mcp ui: --remote is taken at the start: stop that one, then start it again.\n');
+    }
     if (parsed.open) await openBrowser(url);
     return 0;
   }
@@ -353,6 +370,15 @@ export async function runUi(args: string[], io: UiIo): Promise<number> {
         ...(liveDir ? { live: cachedLiveStatus(liveDir) } : {}),
       }
     : undefined;
+  // Loaded only when asked for: no other command needs the QR code library or the certificate.
+  const remote =
+    parsed.remote !== undefined
+      ? new (await import('./remoteAccess.js')).RemoteAccess({
+          workspaceRoot,
+          ...(parsed.remote ? { address: parsed.remote } : {}),
+          ...(parsed.remotePort ? { port: parsed.remotePort } : {}),
+        })
+      : undefined;
   const sources = new SourceFiles({
     backend: (paper) =>
       new DaemonClient({
@@ -373,6 +399,7 @@ export async function runUi(args: string[], io: UiIo): Promise<number> {
     workspaceRoot,
     rev: sourceRev(watch ?? fileURLToPath(new URL('../index.js', import.meta.url))),
     ...(dev ? { dev } : {}),
+    ...(remote ? { remote } : {}),
   });
   holder.server = server;
   let port: number;
@@ -382,6 +409,19 @@ export async function runUi(args: string[], io: UiIo): Promise<number> {
     io.err(`web-latex-mcp ui: could not listen: ${(err as Error).message}\n`);
     await daemon.close();
     return 1;
+  }
+  if (remote) {
+    try {
+      const { problems } = await remote.start((req, res) => server.handleRemote(req, res));
+      for (const p of problems) io.err(`web-latex-mcp ui: no iPhone access on ${p}\n`);
+    } catch (err) {
+      // Asked for and not there: stopping says so, where a UI that runs without it would not.
+      io.err(`web-latex-mcp ui: --remote: ${(err as Error).message}\n`);
+      await server.close();
+      await sources.close();
+      await daemon.close();
+      return 1;
+    }
   }
   const supervisor = Number(io.env[SUPERVISOR_ENV]);
   // a dev child names its supervisor: stopping that one stops the UI for good
@@ -401,6 +441,18 @@ export async function runUi(args: string[], io: UiIo): Promise<number> {
         : `Dev mode: it restarts on each new build. The dev chat is off: ${found.problem}\n`,
     );
     process.send?.({ ready: port });
+  }
+  if (remote) {
+    const { hosts, port: at, devices } = remote.status();
+    io.out(`iPhone access is on: ${hosts.join(', ')}, port ${at}. Paired: ${devices.length}.\n`);
+    if (devices.length === 0) {
+      const { link } = remote.pairing();
+      const { qrTerminal } = await import('./remoteAccess.js');
+      io.out(
+        'Scan this with the WebLatexMCP app (it works once, for 10 minutes; Settings → iPhone in ' +
+          `the page shows a new one):\n${qrTerminal(link)}${link}\n`,
+      );
+    } else io.out('Pair another one from Settings → iPhone in the page.\n');
   }
   const sdkProblem = await chats.unavailable();
   if (sdkProblem) io.err(`web-latex-mcp ui: the chat is off: ${sdkProblem}\n`);
@@ -424,6 +476,7 @@ export async function runUi(args: string[], io: UiIo): Promise<number> {
   holder.reloader?.stop();
   page?.stop();
   chats.stopAll();
+  await remote?.close();
   await server.close();
   await sources.close();
   await daemon.close();

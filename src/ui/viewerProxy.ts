@@ -14,6 +14,8 @@ import { pipeline } from 'node:stream';
  *   a loopback `Host` on any port, a POST's `Origin` equal to it) judges the browser's request. The
  *   UI's token and cookies are not passed on.
  * - It adds no access: the viewer answers any loopback request on its own port already.
+ * - A phone's request (`handleRemote` in `uiServer.ts`, already judged there) is sent under the
+ *   viewer's own loopback name, with none of the phone's headers but the body's type.
  *
  * The page frames it under the *other* loopback name (`ui/js/viewer.js`): sharing the page's origin
  * would let a script in the viewer read the page's token.
@@ -96,8 +98,49 @@ export class ViewerProxy {
     return asking;
   }
 
-  /** Answer `req` from the viewer. The caller has judged its `Host` and `Origin`. */
-  async handle(req: http.IncomingMessage, res: http.ServerResponse, url: URL): Promise<void> {
+  /**
+   * Send a request to the viewer, finding it (again) when nothing answers where it was. `send` is
+   * given the port, and called a second time only when the first reached nothing.
+   */
+  private async reach(
+    paper: string | undefined,
+    send: (port: number) => Promise<http.IncomingMessage>,
+  ): Promise<http.IncomingMessage> {
+    const known = this.port;
+    if (known !== undefined) {
+      const answer = await send(known).catch((err: NodeJS.ErrnoException) => {
+        // Nothing listens there: the request reached no viewer, so it can be sent to the new one.
+        if (err.code === 'ECONNREFUSED') return undefined;
+        throw err;
+      });
+      if (answer) return answer;
+    }
+    // Another request may have found the new port meanwhile.
+    const port = this.port !== known ? (this.port as number) : await this.ask(paper);
+    return send(port);
+  }
+
+  /** Read JSON from the viewer, for this server's own use. */
+  async readJson(paper: string, target: string): Promise<unknown> {
+    const from = await this.reach(paper, (port) =>
+      request(port, 'GET', target, { host: `127.0.0.1:${port}` }, Buffer.alloc(0)),
+    );
+    const chunks: Buffer[] = [];
+    for await (const chunk of from) chunks.push(chunk as Buffer);
+    if (from.statusCode !== 200) throw new Error(`The PDF viewer answered ${from.statusCode}.`);
+    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  }
+
+  /**
+   * Answer `req` from the viewer. The caller has judged its `Host` and `Origin`, or, for a phone
+   * (`remote`), its token and path.
+   */
+  async handle(
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+    url: URL,
+    remote = false,
+  ): Promise<void> {
     const chunks: Buffer[] = [];
     let size = 0;
     for await (const chunk of req) {
@@ -112,21 +155,18 @@ export class ViewerProxy {
     const paper = paperOf(url.pathname);
     const target = url.pathname + url.search;
     try {
-      const known = this.port;
-      let answer: http.IncomingMessage | undefined;
-      if (known !== undefined) {
-        answer = await request(known, req, target, body).catch((err: NodeJS.ErrnoException) => {
-          // Nothing listens there: the request reached no viewer, so it can be sent to the new one.
-          if (err.code === 'ECONNREFUSED') return undefined;
-          throw err;
-        });
-      }
-      if (!answer) {
-        // Another request may have found the new port meanwhile.
-        const port = this.port !== known ? (this.port as number) : await this.ask(paper);
-        answer = await request(port, req, target, body);
-      }
-      const from = answer;
+      const type = req.headers['content-type'];
+      const from = await this.reach(paper, (port) =>
+        request(
+          port,
+          req.method,
+          target,
+          remote
+            ? { host: `127.0.0.1:${port}`, ...(type ? { 'content-type': type } : {}) }
+            : passedOn(req.headers),
+          body,
+        ),
+      );
       res.writeHead(from.statusCode ?? 502, passedOn(from.headers));
       // Ends with the browser's side too: a tab closed part-way stops the transfer.
       pipeline(from, res, () => undefined);
@@ -141,8 +181,9 @@ export class ViewerProxy {
 
 function request(
   port: number,
-  req: http.IncomingMessage,
+  method: string | undefined,
   target: string,
+  headers: http.OutgoingHttpHeaders,
   body: Buffer,
 ): Promise<http.IncomingMessage> {
   return new Promise((resolve, reject) => {
@@ -150,9 +191,9 @@ function request(
       {
         host: '127.0.0.1',
         port,
-        method: req.method,
+        method,
         path: target,
-        headers: passedOn(req.headers),
+        headers,
         agent: false, // a kept socket the viewer just closed would fail a request
       },
       resolve,

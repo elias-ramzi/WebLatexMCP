@@ -20,5 +20,9 @@ coverage/
 .idea/
 tmp/
 
+# Xcode: one person's window layout and breakpoints, and local builds of the iPhone app
+xcuserdata/
+/ios/build/
+
 # Packed Desktop Extension bundle (built on demand / in CI, attached to releases)
 *.mcpb

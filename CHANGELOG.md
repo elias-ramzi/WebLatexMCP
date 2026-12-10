@@ -121,6 +121,16 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
   note's box saves and sends it, one on each comment of the list sends that comment, and **Send all**
   sends those Claude has not had yet. Claude gets the place, the text selected and the note, and the
   comment closes once the fix compiles. See [docs/ui.md](docs/ui.md#comments-on-the-pdf).
+- **An iPhone app, and `web-latex-mcp ui --remote` to let it in.** From the phone: the papers with
+  each Claude's state and a **Pull**, the conversations with their permission requests, questions and
+  plans, and the PDF, which follows each compile and takes comments that go straight to Claude. The
+  work stays on the computer. The app (`ios/`, iOS 17 and later) is installed with Xcode, and paired
+  by scanning a QR code.
+  - Remote access is off by default. It listens at private addresses only (the local network's and
+    Tailscale's), over HTTPS with a certificate the phone checks against the QR code, with a token
+    per phone, and it answers only the calls the app needs. **⚙ → iPhone** pairs and removes phones.
+  - `qrcode-generator` (MIT, no dependency of its own) is a new dependency, for the QR code.
+  - See [docs/iphone.md](docs/iphone.md).
 - **The web UI's browser tab shows the WebLatexMCP mark.**
 - **The web UI looks and behaves like today's cc-servers**, which had moved on since the page was
   first built from it.
