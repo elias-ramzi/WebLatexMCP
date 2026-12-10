@@ -11,6 +11,7 @@ import { renderMarkdown } from '../lib/markdownRender.js';
 import { isViewableDocument, normalizeDocPath, resolveDocLine } from '../lib/docComments.js';
 import { splitLines } from '../lib/lines.js';
 import { quoteId } from '../lib/projectId.js';
+import { isLoopbackHost } from '../lib/loopbackHost.js';
 
 /**
  * A lazily-started localhost web server that shows a project's compiled PDF in the browser and
@@ -957,18 +958,9 @@ function docPathProblem(p: string | null): string | undefined {
 /** The host names a DNS-rebinding page can never make the browser send as `Host`. */
 const LOOPBACK_HOST_NAMES: ReadonlySet<string> = new Set(['localhost', '127.0.0.1', '[::1]']);
 
-/**
- * Whether a lowercased `Host` (or the host part of an `Origin`) names this server: a loopback name,
- * bare or with a port of digits in 1–65535, or exactly one of `exact`. Anything else — a trailing
- * dot, userinfo, a path, a second colon — is refused.
- */
+/** Whether a lowercased `Host` names this server: a loopback name, or exactly one of `exact`. */
 function hostAdmitted(host: string, exact: ReadonlySet<string>): boolean {
-  if (exact.has(host)) return true;
-  const m = /^(localhost|127\.0\.0\.1|\[::1\])(?::(\d{1,5}))?$/.exec(host);
-  if (!m) return false;
-  if (m[2] === undefined) return true;
-  const port = Number(m[2]);
-  return port >= 1 && port <= 65535;
+  return exact.has(host) || isLoopbackHost(host);
 }
 
 /** The version a document page polls: a digest of the text, so any change is seen. */

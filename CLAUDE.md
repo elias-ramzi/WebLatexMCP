@@ -874,11 +874,19 @@ surfaced copy even for a registered root with no build (`compile`'s hint says `s
 
 - **`web-latex-mcp ui` (`src/ui/*`, page in `ui/`) is a separate process with its own loopback
   listener** (`UiServer`): the page needs `?token=`, `/api/*` needs `X-WLM-Token` (constant time),
-  `browserRequestRefusal` on every request, nonce CSP, JSON bodies only (`415` otherwise). Never
-  serve it from the daemon's listener (`guardRequest` refuses any `Origin`).
+  `forwardedRequestRefusal` on every request (a loopback `Host` on any port, a POST's `Origin` equal
+  to it: the port may be forwarded), nonce CSP, JSON bodies only (`415` otherwise). Never serve it
+  from the daemon's listener (`guardRequest` refuses any `Origin`).
+- **One port serves it all**: `/p/*` and `/pdfjs/*` are the daemon's viewer, passed through unchanged
+  by `ViewerProxy` (`src/ui/viewerProxy.ts`), which asks the `viewer` tool for its port again when
+  nothing answers. The page frames it under the **other loopback name** (`viewerOrigin`,
+  `ui/js/viewer.js`), never its own origin, where a script could read the token. With no viewer, a
+  script's request is dropped, not answered 502: the viewer page reads an error answer as "no PDF
+  yet" and loses its place.
 - **It reaches projects only through the daemon's tools** (`DaemonClient`: `list_projects`,
   `register_project`, `viewer`), so their guards apply. Its MCP session ends with
-  `terminateSession()`; a plain `close()` leaves it open on the daemon.
+  `terminateSession()`; a plain `close()` leaves it open on the daemon. A failed call drops only the
+  connection it used, and all wait for one new one: an orphan session keeps the UI from exiting.
 - **The Agent SDK is optional and never imported at load**: `loadSdkQuery` imports it through a
   variable specifier, only when the chat is used. A paper's Claude is a full Claude Code
   (`settingSources` user/project/local, cwd = the paper's folder). `allowedTools` lets

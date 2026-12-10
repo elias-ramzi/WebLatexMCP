@@ -94,6 +94,12 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
   not on `dev` yet, and asks Claude for one pull request with the lot, merged once its checks pass.
   A live build that does not start falls back to a copy of the last one that did
   (`<workspace>/.ui/live-good/`). See [docs/ui.md](docs/ui.md#live-mode-see-each-change-at-once-ship-them-together).
+- **The web UI can be used from another machine through one forwarded port**
+  (`ssh -L 7790:127.0.0.1:7790 …`), whatever its number there. The live PDF now comes through the
+  UI's own port, where it had one of its own, and it comes back by itself after the shared server
+  restarts. The browser still treats it as another site than the page. See
+  [docs/ui.md](docs/ui.md#on-another-machine).
+- **The web UI's browser tab shows the WebLatexMCP mark.**
 - **The web UI looks and behaves like today's cc-servers**, which had moved on since the page was
   first built from it.
   - Claude's questions, permission requests and plans show at the end of the conversation. Questions
@@ -227,6 +233,8 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
   that `excludeComments: true` matches the live one only — a paper that keeps old versions as `%`
   comments made edits fail as non-unique, and sessions fell back to editing files from the shell.
 
+- **The web UI stops when told to after the shared server was replaced.** Calls made together at
+  that moment each opened a session on the new one; all but one stayed open, and kept the UI running.
 - **The web UI's Add paper dialog works with what Overleaf shows.** A pasted `git clone <url>`
   line is reduced to its URL (its `-b` becomes the branch) instead of being registered whole and
   failing to clone, and an empty Name is filled from the URL or folder as the dialog says, instead

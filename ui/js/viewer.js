@@ -4,7 +4,14 @@
 // its embedded apps (`cc-theme`), once it says it is ready.
 import { $, h, api, sideStore } from "./dom.js";
 
-const view = { /** @type {string | null} */ paper: null, /** @type {string | null} */ url: null, gen: 0 };
+const view = { /** @type {string | null} */ paper: null, /** @type {string | null} */ url: null, gen: 0, slow: 0, what: "" };
+
+/** The viewer comes through this page's own port, but under the other name of this machine: the browser
+ *  then keeps the two apart (another origin), and no script in the viewer can read this page's token. */
+function viewerOrigin() {
+  const other = location.hostname === "localhost" ? "127.0.0.1" : "localhost";
+  return location.protocol + "//" + other + (location.port ? ":" + location.port : "");
+}
 
 /** @param {string} url */
 function embedUrl(url) {
@@ -13,23 +20,34 @@ function embedUrl(url) {
   return u.toString();
 }
 
+/** The viewer says when its page runs (wlm-ready). Silent for 10 s, it is said why that may be. */
+function waitReady() {
+  clearTimeout(view.slow);
+  view.slow = window.setTimeout(() => {
+    $("#tx-what").textContent = "No answer yet from " + new URL(view.url || location.href).host +
+      ", where the PDF comes from: the browser has to reach both localhost and 127.0.0.1";
+  }, 10000);
+}
+
 /** @param {string | null} paper */
 export async function showViewer(paper) {
   const gen = ++view.gen;
   view.paper = paper;
   const frame = $("#tx-frame"), none = $("#tx-none");
+  clearTimeout(view.slow);
   if (!paper) { frame.hidden = true; frame.removeAttribute("src"); view.url = null; return; }
   $("#tx-what").textContent = "Starting the viewer…";
   try {
     const r = await api("GET", "/api/viewer?paper=" + encodeURIComponent(paper));
     if (gen !== view.gen) return;
-    const url = embedUrl(r.url);
-    $("#tx-what").textContent = r.rootFile ? r.rootFile : paper;
+    const open = viewerOrigin() + r.path, url = embedUrl(open);
+    view.what = r.rootFile ? r.rootFile : paper;
+    $("#tx-what").textContent = view.what;
     $("#tx-what").title = "The viewer follows " + (r.rootFile || "the detected root file") + "; it reloads on each compile";
-    $("#tx-open").href = r.url;
+    $("#tx-open").href = open;
     none.hidden = true;
     frame.hidden = false;
-    if (view.url !== url) { view.url = url; frame.src = url; }
+    if (view.url !== url) { view.url = url; frame.src = url; waitReady(); }
   } catch (e) {
     if (gen !== view.gen) return;
     frame.hidden = true;
@@ -65,12 +83,16 @@ export function wireViewer() {
   window.addEventListener("message", (e) => {
     const frame = $("#tx-frame");
     if (frame && e.source === frame.contentWindow && e.data &&
-        (e.data.type === "wlm-ready" || e.data.type === "jz-ready")) sendTheme();
+        (e.data.type === "wlm-ready" || e.data.type === "jz-ready")) {
+      clearTimeout(view.slow);
+      if (view.url) $("#tx-what").textContent = view.what;
+      sendTheme();
+    }
   });
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => setTimeout(sendTheme, 50));
   $("#tx-reload").onclick = () => {
     const f = $("#tx-frame");
-    if (view.url) { f.src = "about:blank"; setTimeout(() => { f.src = view.url; }, 30); }
+    if (view.url) { f.src = "about:blank"; setTimeout(() => { f.src = view.url; waitReady(); }, 30); }
     else if (view.paper) showViewer(view.paper);
   };
   const setLeft = (/** @type {boolean} */ on) => { document.body.classList.toggle("view-left", on); sideStore("view-left", on); };

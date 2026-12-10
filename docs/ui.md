@@ -20,6 +20,28 @@ npx web-latex-mcp ui --port 7778 --to ~/papers-workspace
 
 Ctrl+C stops it. Launching it again while one runs opens the running one's page.
 
+### On another machine
+
+The UI can run on a server, where the papers are, and be opened from your laptop. It needs one port,
+the PDF included. On the server, choose the port and leave the UI running (in `tmux`, for example):
+
+```bash
+npx web-latex-mcp ui --no-open --port 7790
+```
+
+Then forward it from the laptop, and open the address the UI printed, with its `?token=…`:
+
+```bash
+ssh -N -L 7790:127.0.0.1:7790 my-server
+```
+
+- The port on the laptop can be another one (`-L 8000:127.0.0.1:7790`): put it in the address.
+- The browser has to reach it as both `localhost` and `127.0.0.1`, which `ssh -L` gives: the page is
+  at one name and the PDF at the other (see [Security](#security)).
+- From a [cc-servers](#inside-cc-servers) session, `cc-servers forward 7790` does the forwarding. Its
+  link has no token, so open the printed address instead.
+- Claude works on the server, with the files, tools and Claude Code login it has there.
+
 ## The chat needs the Agent SDK
 
 The conversations run Claude through the
@@ -177,8 +199,12 @@ The UI listens on `127.0.0.1` only, on its own port; the shared server itself re
 request.
 
 - **The page:** the address carries a random token (`/?token=…`), and every API call sends it back.
-- **Other sites:** a request with another `Origin`, or a `Host` that is not this listener, is
-  refused.
+- **Other sites:** a request whose `Host` is not a loopback name is refused, and so is a change sent
+  by any page but this one, at this very host and port. The port itself may be any, since a
+  forwarded one is not the UI's own.
+- **The PDF:** the UI passes the viewer's pages (`/p/…`, `/pdfjs/…`) through from the shared server.
+  It frames them under the other loopback name (`127.0.0.1` when the page is at `localhost`, and the
+  reverse): to the browser that is another site, so nothing in the viewer can read the page's token.
 - **Scripts:** the page runs under a nonce CSP, and it frames only loopback pages (the viewer).
 - **The shared server's token:** a chat's Claude gets it through its environment, never on its
   command line, which other users of the machine can read.

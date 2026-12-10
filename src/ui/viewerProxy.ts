@@ -1,0 +1,172 @@
+import http from 'node:http';
+import { pipeline } from 'node:stream';
+
+/**
+ * The viewer, served through the UI's own port: `/p/*` and `/pdfjs/*` go to the daemon's viewer as
+ * they are. One port is then all a page needs, so forwarding that one port (ssh -L, cc-servers) is
+ * enough to use the UI from another machine, and the PDF outlives a restart of the shared server,
+ * whose viewer comes back on another port.
+ *
+ * - The viewer's port is learned from the `viewer` tool, and asked again when nothing answers on it:
+ *   once at a time, and at most every {@link RETRY_MS} after a failure (the page polls).
+ * - Only the port is taken from the tool's URL: the request always goes to `127.0.0.1`.
+ * - `Host` and `Origin` are passed on unchanged, so the viewer's own check (`ViewerService.admits`:
+ *   a loopback `Host` on any port, a POST's `Origin` equal to it) judges the browser's request. The
+ *   UI's token and cookies are not passed on.
+ * - It adds no access: the viewer answers any loopback request on its own port already.
+ *
+ * The page frames it under the *other* loopback name (`ui/js/viewer.js`): sharing the page's origin
+ * would let a script in the viewer read the page's token.
+ */
+
+/** Asks the `viewer` tool where the viewer is; `paper` is the one the request names, if any. */
+export type ViewerLookup = (paper: string | undefined) => Promise<string>;
+
+/** Wait after a failed lookup before asking again. */
+const RETRY_MS = 3000;
+/** The viewer reads at most 256 KB; a body is held whole so it can be sent again. */
+const MAX_BODY = 512 * 1024;
+
+/** Of one connection, or the UI's own: not passed on. */
+const DROPPED = new Set([
+  'connection',
+  'keep-alive',
+  'proxy-authenticate',
+  'proxy-authorization',
+  'te',
+  'trailer',
+  'transfer-encoding',
+  'upgrade',
+  'cookie',
+  'authorization',
+  'x-wlm-token',
+]);
+
+function passedOn(headers: http.IncomingHttpHeaders): http.OutgoingHttpHeaders {
+  return Object.fromEntries(
+    Object.entries(headers).filter(([k, v]) => v !== undefined && !DROPPED.has(k)),
+  );
+}
+
+export function isViewerPath(pathname: string): boolean {
+  return pathname.startsWith('/p/') || pathname.startsWith('/pdfjs/');
+}
+
+/** The paper a viewer path names, `undefined` for an asset (or a name that does not decode). */
+function paperOf(pathname: string): string | undefined {
+  const m = /^\/p\/([^/]+)/.exec(pathname);
+  try {
+    return m ? decodeURIComponent(m[1] as string) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export class ViewerProxy {
+  private port: number | undefined;
+  private asking: Promise<number> | undefined;
+  private failedAt = -Infinity;
+
+  constructor(private readonly lookup: ViewerLookup) {}
+
+  /** Remember the viewer the tool just named; the path to open on the UI's own port. */
+  learn(viewerUrl: string): string {
+    const u = new URL(viewerUrl);
+    this.port = Number(u.port);
+    return u.pathname + u.search;
+  }
+
+  private ask(paper: string | undefined): Promise<number> {
+    if (this.asking) return this.asking;
+    if (performance.now() - this.failedAt < RETRY_MS) {
+      return Promise.reject(new Error('The PDF viewer does not answer.'));
+    }
+    const asking = (async () => {
+      try {
+        this.learn(await this.lookup(paper));
+        return this.port as number;
+      } catch (err) {
+        this.failedAt = performance.now();
+        throw err;
+      } finally {
+        this.asking = undefined;
+      }
+    })();
+    this.asking = asking;
+    return asking;
+  }
+
+  /** Answer `req` from the viewer. The caller has judged its `Host` and `Origin`. */
+  async handle(req: http.IncomingMessage, res: http.ServerResponse, url: URL): Promise<void> {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    for await (const chunk of req) {
+      size += (chunk as Buffer).length;
+      if (size > MAX_BODY) {
+        fail(res, 413, 'The request is too large.');
+        return;
+      }
+      chunks.push(chunk as Buffer);
+    }
+    const body = Buffer.concat(chunks);
+    const paper = paperOf(url.pathname);
+    const target = url.pathname + url.search;
+    try {
+      const known = this.port;
+      let answer: http.IncomingMessage | undefined;
+      if (known !== undefined) {
+        answer = await request(known, req, target, body).catch((err: NodeJS.ErrnoException) => {
+          // Nothing listens there: the request reached no viewer, so it can be sent to the new one.
+          if (err.code === 'ECONNREFUSED') return undefined;
+          throw err;
+        });
+      }
+      if (!answer) {
+        // Another request may have found the new port meanwhile.
+        const port = this.port !== known ? (this.port as number) : await this.ask(paper);
+        answer = await request(port, req, target, body);
+      }
+      const from = answer;
+      res.writeHead(from.statusCode ?? 502, passedOn(from.headers));
+      // Ends with the browser's side too: a tab closed part-way stops the transfer.
+      pipeline(from, res, () => undefined);
+    } catch (err) {
+      // A script's request fails as it would with no server there: the viewer page takes an error
+      // *answer* to its poll for "no PDF yet", and would lose its place. A page opened says why.
+      if (req.headers['sec-fetch-dest'] === 'empty') res.destroy();
+      else fail(res, 502, `The PDF viewer could not be reached: ${(err as Error).message}`);
+    }
+  }
+}
+
+function request(
+  port: number,
+  req: http.IncomingMessage,
+  target: string,
+  body: Buffer,
+): Promise<http.IncomingMessage> {
+  return new Promise((resolve, reject) => {
+    const out = http.request(
+      {
+        host: '127.0.0.1',
+        port,
+        method: req.method,
+        path: target,
+        headers: passedOn(req.headers),
+        agent: false, // a kept socket the viewer just closed would fail a request
+      },
+      resolve,
+    );
+    out.on('error', reject);
+    out.end(body.length ? body : undefined);
+  });
+}
+
+function fail(res: http.ServerResponse, status: number, message: string): void {
+  res.writeHead(status, {
+    'content-type': 'text/plain; charset=utf-8',
+    'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff',
+  });
+  res.end(`${message}\n`);
+}
