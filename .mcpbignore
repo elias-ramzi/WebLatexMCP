@@ -10,6 +10,7 @@
 /.github/
 /src/
 /test/
+/ios/
 /coverage/
 /.vscode/
 /.web_latex_mcp/

@@ -878,3 +878,12 @@ body.dev-on #s-version { display: none; }
 .mini .d-head #dev-ship:not(:disabled) { color: var(--accent); font-weight: 600; }
 .mini .d-head #dev-ship:disabled { opacity: .45; cursor: default; background: transparent; }
 .m-log .note.bad { color: var(--bad); }
+/* Settings > iPhone */
+#phone-dlg { width: min(440px, 94vw); }
+#phone-dlg p { margin: 8px 0; font-size: .8438rem; }
+#phone-dlg code { font: .7812rem var(--term-font); background: var(--soft); padding: 1px 5px; border-radius: 5px; }
+#phone-list { list-style: none; margin: 8px 0; padding: 0; }
+#phone-list li { display: flex; align-items: center; gap: 8px; padding: 4px 0; }
+#phone-list .pn { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#phone-code { text-align: center; }
+#phone-qr { border-radius: 10px; }

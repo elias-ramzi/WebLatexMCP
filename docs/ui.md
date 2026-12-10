@@ -42,6 +42,12 @@ ssh -N -L 7790:127.0.0.1:7790 my-server
   link has no token, so open the printed address instead.
 - Claude works on the server, with the files, tools and Claude Code login it has there.
 
+### On your iPhone
+
+`web-latex-mcp ui --remote` lets the [iPhone app](iphone.md) in, over your Wi-Fi or Tailscale: the
+papers, each one's Claude and its PDF with your comments. It prints a QR code to pair the phone, and
+**⚙ → iPhone** pairs and removes phones later. It is off unless you ask for it.
+
 ## The chat needs the Agent SDK
 
 The conversations run Claude through the
@@ -207,13 +213,15 @@ Everything stays in `<workspace>/.ui/`, owner-only (`0700` folders, `0600` files
 | `chats/<hash>.json`  | The Claude Code session it resumes, and the model, effort and mode chosen.                                             |
 | `ui.json`            | The running UI's port and token (in dev mode, the supervisor's pid). Removed when it stops.                            |
 | `live-good/`         | Live mode: a copy of the last live build that started, for a broken one to fall back to.                               |
+| `remote/`            | `--remote`: the certificate the phones check, and the paired phones (a hash of each one's token).                      |
 
 Claude Code also keeps its own transcript of each session, under `~/.claude/projects/`.
 
 ## Security
 
 The UI listens on `127.0.0.1` only, on its own port; the shared server itself refuses every browser
-request.
+request. With `--remote` it also has a second listener, for paired iPhones alone, with rules of its
+own: see [the iPhone app](iphone.md#security).
 
 - **The page:** the address carries a random token (`/?token=…`), and every API call sends it back.
 - **Other sites:** a request whose `Host` is not a loopback name is refused, and so is a change sent

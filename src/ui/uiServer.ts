@@ -1,6 +1,7 @@
 import http from 'node:http';
 import path from 'node:path';
 import { readFile } from 'node:fs/promises';
+import { pathToFileURL } from 'node:url';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { forwardedRequestRefusal } from '../lib/loopbackHost.js';
 import { getServerVersion } from '../lib/version.js';
@@ -9,6 +10,7 @@ import { orderedIds, UiInputError, type PaperMetaStore } from './paperMeta.js';
 import type { ToolAnswer } from './daemonClient.js';
 import { DEV_CHAT, type PageRev } from './devMode.js';
 import type { BuildState, LiveStatus } from './liveMode.js';
+import type { RemoteAccess } from './remoteAccess.js';
 import { isViewerPath, ViewerProxy } from './viewerProxy.js';
 
 /**
@@ -23,6 +25,10 @@ import { isViewerPath, ViewerProxy } from './viewerProxy.js';
  *   `X-WLM-Token`, compared in constant time; static files (no secret in them) need neither;
  * - the page runs under a nonce CSP; it may frame the viewer (a loopback page) and nothing else;
  * - `/p/*` and `/pdfjs/*` are the daemon's viewer, passed through (`ViewerProxy`).
+ *
+ * With `ui --remote`, the iPhone app's requests come in by a listener of their own
+ * (`remoteAccess.ts`), which recognizes the phone; {@link UiServer.handleRemote} answers them, from
+ * a list of calls shorter than the page's.
  *
  * Everything about projects goes through the daemon's own tools (`list_projects`,
  * `register_project`, `unregister_project`, `viewer`, `project_sync`, `compile`), so their guards
@@ -45,7 +51,27 @@ export interface UiServerOptions {
   rev?: string;
   /** Dev mode (`ui --dev`): what the page shows of it. */
   dev?: UiDevState;
+  /** `ui --remote`: the phones' listener, for the page to pair and remove them. */
+  remote?: RemoteAccess;
 }
+
+/**
+ * All a paired phone may call, beside the viewer's {@link REMOTE_VIEWER} paths. Not here on
+ * purpose: adding or removing papers, groups and labels, the dev chat, and `/api/remote`, so that a
+ * lost phone cannot pair another one.
+ */
+const REMOTE_API = new Set([
+  'GET /api/state',
+  'GET /api/chat',
+  'POST /api/chat',
+  'POST /api/answer',
+  'POST /api/sync',
+  'POST /api/comments/send',
+]);
+
+/** The PDF, its version and its comments; never the viewer's pages, which are for a browser. */
+const REMOTE_VIEWER =
+  /^(?:GET \/p\/[^/]+\/(?:pdf|version|comments)|POST \/p\/[^/]+\/comments(?:\/undo|\/[\w-]+\/(?:update|delete))?)$/;
 
 export interface UiDevState {
   /** The checkout the dev chat works in; absent, the dev chat is off and `problem` says why. */
@@ -198,6 +224,34 @@ export class UiServer {
       return;
     }
     throw new HttpError(404, 'Not found.');
+  }
+
+  /** Answer a paired phone. Its listener has checked its token; the calls it may make are here. */
+  async handleRemote(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    try {
+      const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+      const route = `${req.method} ${url.pathname}`;
+      if (REMOTE_VIEWER.test(route)) {
+        await this.viewer.handle(req, res, url, true);
+        return;
+      }
+      if (!REMOTE_API.has(route)) throw new HttpError(404, 'The app has no such call.');
+      const body = req.method === 'POST' ? await readJson(req) : {};
+      if (body.paper === DEV_CHAT || url.searchParams.get('paper') === DEV_CHAT) {
+        throw new HttpError(404, 'The dev chat is on the computer only.');
+      }
+      if (route === 'GET /api/state') {
+        const { version, papers, groups, sdk } = await this.state();
+        const computer = this.opts.remote?.computer;
+        send(res, 200, { version, ...(computer ? { computer } : {}), papers, groups, sdk });
+        return;
+      }
+      send(res, 200, await this.api(req.method ?? 'GET', url, body));
+    } catch (err) {
+      const status = err instanceof HttpError ? err.status : 500;
+      if (status === 500) console.error(`[web-latex-mcp ui] ${(err as Error).stack ?? String(err)}`);
+      send(res, status, { error: (err as Error).message });
+    }
   }
 
   private async page(res: http.ServerResponse): Promise<void> {
@@ -357,6 +411,18 @@ export class UiServer {
           const v = await this.openViewer(paper);
           return { path: this.viewer.learn(v.url), rootFile: v.rootFile };
         }
+        case 'POST /api/comments/send':
+          return await this.sendComments(await this.requirePaper(body.paper), body.ids);
+        case 'GET /api/remote':
+          return this.opts.remote ? { on: true, ...this.opts.remote.status() } : { on: false };
+        case 'POST /api/remote': {
+          const remote = this.opts.remote;
+          if (!remote) throw new HttpError(400, 'Start the UI with --remote to pair a phone.');
+          if (body.op === 'pair') return remote.pairing();
+          if (body.op !== 'remove') throw new HttpError(400, 'op must be pair or remove.');
+          await remote.devices.remove(body.id);
+          return { ok: true };
+        }
         case 'GET /api/commands':
           return { commands: await this.opts.chats.commands() };
         default:
@@ -370,7 +436,30 @@ export class UiServer {
     }
   }
 
-  private async state(): Promise<unknown> {
+  /**
+   * Send the paper's Claude some comments of the PDF, for the app. As on the page
+   * (`sendComments` in `ui/js/viewer.js`), the caller names them and the message is worded from the
+   * comments themselves, by the page's own file: one wording for both.
+   */
+  private async sendComments(paper: string, ids: unknown): Promise<unknown> {
+    if (paper === DEV_CHAT) throw new HttpError(404, 'The dev chat has no PDF.');
+    const file = path.join(this.opts.staticDir, 'js', 'comments.js');
+    const words = (await import(pathToFileURL(file).href)) as {
+      pickComments(list: unknown, ids: unknown): Array<{ id: string }>;
+      commentsMessage(comments: Array<{ id: string }>, doc: string | null): string;
+    };
+    const list = await this.viewer
+      .readJson(paper, `/p/${encodeURIComponent(paper)}/comments`)
+      .catch((err: unknown) => {
+        throw new HttpError(502, `The comments could not be read: ${(err as Error).message}`);
+      });
+    const picked = words.pickComments(list, ids);
+    if (picked.length === 0) throw new HttpError(400, 'Those comments are no longer open.');
+    await this.opts.chats.send(paper, words.commentsMessage(picked, null));
+    return { ok: true, ids: picked.map((c) => c.id) };
+  }
+
+  private async state(): Promise<{ papers: PaperRow[] } & Record<string, unknown>> {
     const [rows, meta, sdkError] = await Promise.all([
       this.projects(),
       this.opts.papers.read(),

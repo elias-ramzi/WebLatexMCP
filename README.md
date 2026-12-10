@@ -47,6 +47,7 @@ every change, and nothing reaches Overleaf until you say so.
 - 🧩 **Bundled Claude Code skills** — project cleanup, typo hunting, writing-guide review, citation audits, bibliography normalization.
 - 🔐 **Tokens stay in memory** — never written to `.git/config`, and scrubbed from all output.
 - 🖥️ **A web UI** — `npx web-latex-mcp ui`: your papers in groups and labels, a Claude chat beside each one's live PDF ([details](docs/ui.md)).
+- 📱 **An iPhone app** — the same papers, chats and PDFs from your phone, over your own network; you install it with Xcode ([details](docs/iphone.md)).
 - 🪶 **One server for all your sessions** — every Claude session on a workspace shares one background server, so ten sessions cost one process, and each still commits only its own lines ([details](docs/install/shared-server.md)).
 
 ## Install
@@ -104,7 +105,7 @@ and [the two ways a skill runs](docs/skills.md#two-ways-a-skill-runs).
 
 ## Documentation
 
-Everything above in depth: [Configuration](docs/configuration.md), [Tools](docs/tools.md), [Web UI](docs/ui.md), [Skills](docs/skills.md), [Concurrency](docs/CONCURRENCY.md), [Writing guide](docs/writing-guide.md)
+Everything above in depth: [Configuration](docs/configuration.md), [Tools](docs/tools.md), [Web UI](docs/ui.md), [iPhone app](docs/iphone.md), [Skills](docs/skills.md), [Concurrency](docs/CONCURRENCY.md), [Writing guide](docs/writing-guide.md)
 
 ## Contributing
 
