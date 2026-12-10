@@ -20,6 +20,28 @@ npx web-latex-mcp ui --port 7778 --to ~/papers-workspace
 
 Ctrl+C stops it. Launching it again while one runs opens the running one's page.
 
+### On another machine
+
+The UI can run on a server, where the papers are, and be opened from your laptop. It needs one port,
+the PDF included. On the server, choose the port and leave the UI running (in `tmux`, for example):
+
+```bash
+npx web-latex-mcp ui --no-open --port 7790
+```
+
+Then forward it from the laptop, and open the address the UI printed, with its `?token=…`:
+
+```bash
+ssh -N -L 7790:127.0.0.1:7790 my-server
+```
+
+- The port on the laptop can be another one (`-L 8000:127.0.0.1:7790`): put it in the address.
+- The browser has to reach it as both `localhost` and `127.0.0.1`, which `ssh -L` gives: the page is
+  at one name and the PDF at the other (see [Security](#security)).
+- From a [cc-servers](#inside-cc-servers) session, `cc-servers forward 7790` does the forwarding. Its
+  link has no token, so open the printed address instead.
+- Claude works on the server, with the files, tools and Claude Code login it has there.
+
 ## The chat needs the Agent SDK
 
 The conversations run Claude through the
@@ -42,14 +64,17 @@ Each paper's Claude is a full Claude Code session:
   project. It also has the skills, commands and agents: type `/` in the box for the list.
 
 The web-latex-mcp tools are allowed outright: they keep to the server's sandbox. Any other call that
-Claude Code would ask you about comes to the page as a card:
+Claude Code would ask you about comes to the page as a card, at the end of the conversation:
 
 - **Allow** runs it once.
-- **Always allow** adds the rule Claude Code suggests (for example `Bash(latexmk:*)`).
-- **Deny** refuses it. Anything typed in the box goes to Claude as the reason, or as what to do
+- **Allow, and don't ask again** also adds the rule Claude Code suggests (for example `Bash(latexmk:*)`).
+- **Deny…** opens a box first: anything typed in it goes to Claude as the reason, or as what to do
   instead.
 
-Claude's questions (`AskUserQuestion`) and its plans (in Plan mode) get cards of their own.
+Claude's questions (`AskUserQuestion`) and its plans (in Plan mode) get cards of their own. Several
+questions show one at a time: **‹** and **›** go between them, **1**–**9** pick an answer, and
+**Ctrl+Enter** goes on, then sends. Scrolled away from a card, **Needs your input ⌄** over the message
+box goes back to it.
 
 The **mode** pill sets the permission mode for the paper, and it applies at once:
 
@@ -62,9 +87,26 @@ The **mode** pill sets the permission mode for the paper, and it applies at once
 
 The **model** pill picks the model and the effort, and takes effect from the next turn.
 
-A message sent while Claude works reaches it at its next step. **Esc**, or the ■ button, interrupts
-it. **Reset conversation…**, in the paper's menu (the **⌄** by its title, or its **⋯** in the side
+A message sent while Claude works reaches it at its next step. With the box empty, its button
+interrupts Claude instead (**Esc** does not, as in cc-servers). **Reset conversation…**, in the paper's menu (the **⌄** by its title, or its **⋯** in the side
 bar), starts afresh; the old conversation is set aside on disk, not deleted.
+
+## Comments on the PDF
+
+Select text in the PDF, press **💬 Comment** and write a note, as in the browser viewer. The
+Claude button (the white spark on orange) sends it to the paper's Claude, beside you:
+
+- **in the note's box**, it saves the note and sends it at once;
+- **in the list** (💬 in the PDF's bar), it sends that comment. Its spark is an outline once Claude
+  has the comment, and is filled again when you edit the note;
+- **Send all**, over the list, sends every comment Claude has not had yet.
+
+The message shows in the chat: each comment with its place in the source, the text you selected and
+your note. Claude makes the change, compiles, and the comment closes once the build succeeds. While
+Claude works, it reads the message at its next step. **Save** alone keeps a comment for later.
+
+In a browser tab of its own the viewer has no Claude beside it: there, **📋 Ask Claude** copies a
+prompt to paste.
 
 ## The side bar
 
@@ -77,7 +119,8 @@ bar), starts afresh; the old conversation is set aside on disk, not deleted.
   files stay on disk, and adding it again under the same name picks them up.
 - **⋯ → Labels** tags a paper. The label chips under the search box filter the list.
 - Drag a paper, or a group's name, to reorder. **⋯ → Rename** gives a paper a title shown instead of
-  its id; the id itself does not change.
+  its id; the id itself does not change. Clicking the title over the conversation renames it too.
+- Rest the pointer on a paper for its state, its id and its remote. **⋯ → Details** shows the rest.
 - A paper's dot shows its Claude's state: working, waiting for you, idle, or off.
 
 **⤓ Pull**, in a git paper's header, fetches the latest version from its remote (Overleaf,
@@ -93,17 +136,24 @@ the PDF to the other side, and dragging a bar's edge resizes it.
 ## Dev mode: improve the UI from the UI
 
 `web-latex-mcp ui --dev [--repo <checkout>] [--live [<worktree>]]` is for working on WebLatexMCP itself, as cc-servers'
-dev mode is for cc-servers. It adds two things:
+dev mode is for cc-servers. It adds three things:
 
 - **The UI restarts on each new build.** `ui --dev` runs the UI under a small supervisor. The UI
   watches the build it was started from: the CLI's path as started, links unresolved, so the dev
-  build's `current` link moving counts, and so do `ui/` and `dist/ui/` changing in a checkout you
+  build's `current` link moving counts, and so does `dist/` changing in a checkout you
   rebuild. A new build is started on the same port with the same token, and open pages reload
   themselves.
   - **It waits for the chats.** A restart ends every Claude, so it happens only once none is in a
     turn. Meanwhile the `dev` chip in the header says a new build waits.
   - **A failed start is rolled back.** A build that exits before it listens is not kept: the build
     that ran before starts again, and the `dev` chip says why.
+- **A page change only reloads the page.** The files of `ui/` are read from the disk, so a change
+  there restarts nothing and interrupts no Claude, even one at work. Open pages show it within
+  about two seconds: a style sheet is swapped in place, anything else reloads the page.
+  - Your drafts are kept. The reload waits while an answer, a note or the Add paper form is half
+    filled in.
+  - It also waits for the dev chat's turn to end, and for a restart that is due, since the two may
+    belong together.
 - **"Improve WebLatexMCP"**, at the bottom of the side bar, opens a small chat at the bottom left.
   - **Where it works:** a Claude run in your WebLatexMCP checkout, in Auto mode, told how to work on
     it. The checkout is `--repo`, else `$WEB_LATEX_MCP_DEV_REPO`, else the checkout the UI runs
@@ -126,10 +176,12 @@ worktree in place.
 - **The worktree** is `<checkout>/.claude/worktrees/live` unless you name one, on branch `ui-live`.
   When it is missing, the UI adds it off `origin/dev` (or on `ui-live` as it is, when that branch
   already exists), then installs and builds it before it starts. That first start takes a minute.
-- **A change shows when Claude's turn ends.** A change to the page (`ui/`) needs nothing more. For a
-  change to `src/`, Claude typechecks and builds the worktree. Either way the UI restarts on it
-  once no chat is working, and the page reloads. Claude commits each change on `ui-live` and pushes
-  nothing.
+- **A change shows when Claude's turn ends.** A change to the page (`ui/`) only reloads the page. For
+  a change to `src/`, the UI restarts on the new build once no chat is working. Claude commits each
+  change on `ui-live` and pushes nothing.
+- **`src/` is built on save**, whoever edits it: you, in your editor, or Claude. The supervisor runs
+  `tsc --watch` in the worktree. While there is a type error nothing is written and the build before
+  keeps running: the `dev · live` chip counts the errors and its tooltip shows the first.
 - **A build that does not start falls back.** The worktree is rebuilt in place, so there is no
   build before it to go back to. Each live build that starts is therefore copied to
   `<workspace>/.ui/live-good/`, and a broken one runs that copy instead, with the `dev · live` chip
@@ -164,8 +216,12 @@ The UI listens on `127.0.0.1` only, on its own port; the shared server itself re
 request.
 
 - **The page:** the address carries a random token (`/?token=…`), and every API call sends it back.
-- **Other sites:** a request with another `Origin`, or a `Host` that is not this listener, is
-  refused.
+- **Other sites:** a request whose `Host` is not a loopback name is refused, and so is a change sent
+  by any page but this one, at this very host and port. The port itself may be any, since a
+  forwarded one is not the UI's own.
+- **The PDF:** the UI passes the viewer's pages (`/p/…`, `/pdfjs/…`) through from the shared server.
+  It frames them under the other loopback name (`127.0.0.1` when the page is at `localhost`, and the
+  reverse): to the browser that is another site, so nothing in the viewer can read the page's token.
 - **Scripts:** the page runs under a nonce CSP, and it frames only loopback pages (the viewer).
 - **The shared server's token:** a chat's Claude gets it through its environment, never on its
   command line, which other users of the machine can read.
@@ -179,6 +235,10 @@ The page is built like cc-servers' (vanilla JS, no build step) and keeps its loo
 - the same CSS tokens and themes;
 - the same ids and classes (`#c-side`, `#c-log`, `#c-box`, …);
 - the same item format (`{k: "text"|"tool"|…}`).
+
+`ui/app.css` is cc-servers' own style sheet, cut down to the rules this page uses, then WebLatexMCP's
+rules at the end. To restyle a shared rule, add one at the end: those above can then be taken from
+cc-servers again as it changes.
 
 That way the two can merge. Until then, cc-servers' LaTeX tab can frame the viewer with `?embed=1`.
 The viewer then takes cc-servers' colours from its `cc-theme` message, the one cc-servers already

@@ -2,7 +2,7 @@
 // The page: the papers at the left, the conversation in the middle, the live PDF at the right.
 // Routes: #paper/<id> opens a paper; no hash, the last one opened.
 import { $, api, fillIcons, flash, sideStore, S } from "./dom.js";
-import { side, renderSide, toggleSide, openAdd, newGroup, paperMenu, renamePaper, paperTitle } from "./side.js";
+import { side, renderSide, toggleSide, openAdd, newGroup, paperMenu, papersOp, paperTitle } from "./side.js";
 import { chat, openChat, wireChat, resetChat } from "./chat.js";
 import { showViewer, wireViewer } from "./viewer.js";
 import { wireSettings } from "./settings.js";
@@ -11,8 +11,6 @@ import { DEV, openDev, restoreDev, updateDev, wireDev } from "./dev.js";
 if (document.documentElement.classList.contains("side-off-early")) document.body.classList.add("side-off");
 fillIcons();
 
-/** @type {string | null} */
-let rev0 = null;
 async function refresh() {
   const wasDev = !!(S.state && S.state.dev);
   try {
@@ -22,11 +20,6 @@ async function refresh() {
     flash(wasDev ? "The UI is restarting on a new build…"
       : "The UI server does not answer: " + /** @type {Error} */ (e).message, 6000);
     return;
-  }
-  // a new build answers (dev mode restarted the UI): load the page that goes with it
-  if (S.state.rev) {
-    if (rev0 === null) rev0 = S.state.rev;
-    else if (S.state.rev !== rev0) { location.reload(); return; }
   }
   $("#s-version").textContent = "web-latex-mcp " + S.state.version;
   updateDev(S.state);
@@ -77,7 +70,7 @@ function updateHead() {
   const p = current();
   // a local folder has no remote to pull from
   $("#c-pull").hidden = !p || p.mode === "local";
-  $("#c-title").textContent = p ? paperTitle(p) : "WebLatexMCP";
+  if (!$("#c-title").isContentEditable) $("#c-title").textContent = p ? paperTitle(p) : "WebLatexMCP";
   $("#c-meta").textContent = p ? p.id : "";
   document.title = p ? paperTitle(p) + " · WebLatexMCP" : "WebLatexMCP";
 }
@@ -133,7 +126,33 @@ $("#s-backdrop").onclick = () => document.body.classList.remove("side-open");
 $("#s-add-paper").onclick = openAdd;
 $("#s-add-group").onclick = newGroup;
 $("#s-filter").addEventListener("input", () => { side.key = ""; renderSide(); });
-$("#c-title").onclick = () => { const p = current(); if (p) renamePaper(p); };
+// the title is renamed in place: Enter or a click elsewhere keeps it, Esc does not; empty, the name is shown
+function editTitle() {
+  const el = $("#c-title"), p = current();
+  if (!p || el.isContentEditable) return;
+  el.contentEditable = "plaintext-only";
+  if (!el.isContentEditable) el.contentEditable = "true";
+  el.focus();
+  getSelection()?.selectAllChildren(el);
+  const end = (/** @type {boolean} */ keep) => {
+    el.onblur = el.onkeydown = null;
+    el.contentEditable = "false";
+    el.blur();
+    const t = el.textContent.replace(/\s+/g, " ").trim();
+    if (keep && t !== paperTitle(p)) papersOp({ op: "set", paper: p.id, title: t && t !== p.id ? t : null });
+    else el.textContent = paperTitle(p);
+  };
+  el.onblur = () => end(true);
+  el.onkeydown = (/** @type {KeyboardEvent} */ e) => {
+    e.stopPropagation();
+    if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); end(true); }
+    if (e.key === "Escape") { e.preventDefault(); end(false); }
+  };
+}
+$("#c-title").onclick = editTitle;
+$("#c-title").addEventListener("keydown", (/** @type {KeyboardEvent} */ e) => {
+  if (e.key === "Enter" && !$("#c-title").isContentEditable) { e.preventDefault(); editTitle(); }
+});
 $("#c-more").onclick = (/** @type {MouseEvent} */ e) => {
   e.stopPropagation();
   const p = current();

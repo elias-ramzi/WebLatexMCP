@@ -37,6 +37,43 @@ export interface LoopbackRefusal {
   message: string;
 }
 
+/**
+ * Whether a lowercased `Host` is a loopback name, bare or with a port of digits in 1–65535. Anything
+ * else — a trailing dot, userinfo, a path, a second colon — is not.
+ *
+ * Enough on its own against DNS rebinding: the browser then sends the attacker's own name, never a
+ * loopback one. The port is no boundary between local processes, and a listener reached through a
+ * forwarded port (ssh -L, VS Code Remote-SSH, cc-servers) is named with a different one.
+ */
+export function isLoopbackHost(host: string): boolean {
+  const m = /^(localhost|127\.0\.0\.1|\[::1\])(?::(\d{1,5}))?$/.exec(host);
+  if (!m) return false;
+  if (m[2] === undefined) return true;
+  const port = Number(m[2]);
+  return port >= 1 && port <= 65535;
+}
+
+/**
+ * {@link browserRequestRefusal} for a listener that may be reached through a forwarded port: `Host`
+ * is a loopback name on any port, and on a request that is not GET/HEAD an `Origin` must be exactly
+ * `http://<that Host>`. A forwarded port is in both, while a page on another local port is refused.
+ */
+export function forwardedRequestRefusal(req: BrowserRequest): LoopbackRefusal | null {
+  const host = req.host?.toLowerCase();
+  if (host === undefined || !isLoopbackHost(host)) {
+    return { status: 421, message: 'Unexpected Host header; this listener is loopback only.' };
+  }
+  const method = (req.method ?? 'GET').toUpperCase();
+  if (
+    req.origin !== undefined &&
+    !SAFE_METHODS.has(method) &&
+    req.origin.toLowerCase() !== `http://${host}`
+  ) {
+    return { status: 403, message: 'Requests from another site are refused.' };
+  }
+  return null;
+}
+
 /** Methods that only read: a cross-site page can send them, but cannot read the answer. */
 const SAFE_METHODS = new Set(['GET', 'HEAD']);
 

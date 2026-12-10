@@ -94,6 +94,30 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
   not on `dev` yet, and asks Claude for one pull request with the lot, merged once its checks pass.
   A live build that does not start falls back to a copy of the last one that did
   (`<workspace>/.ui/live-good/`). See [docs/ui.md](docs/ui.md#live-mode-see-each-change-at-once-ship-them-together).
+- **The web UI can be used from another machine through one forwarded port**
+  (`ssh -L 7790:127.0.0.1:7790 …`), whatever its number there. The live PDF now comes through the
+  UI's own port, where it had one of its own, and it comes back by itself after the shared server
+  restarts. The browser still treats it as another site than the page. See
+  [docs/ui.md](docs/ui.md#on-another-machine).
+- **A comment on the PDF can be sent straight to Claude in the web UI.** A Claude button in the
+  note's box saves and sends it, one on each comment of the list sends that comment, and **Send all**
+  sends those Claude has not had yet. Claude gets the place, the text selected and the note, and the
+  comment closes once the fix compiles. See [docs/ui.md](docs/ui.md#comments-on-the-pdf).
+- **The web UI's browser tab shows the WebLatexMCP mark.**
+- **The web UI looks and behaves like today's cc-servers**, which had moved on since the page was
+  first built from it.
+  - Claude's questions, permission requests and plans show at the end of the conversation. Questions
+    come one at a time, with keys (1–9, Ctrl+Enter); **Needs your input** leads back to a card
+    scrolled out of sight, and a **↓** button to the end of the conversation.
+  - Resting on a paper shows a card with its state, name and remote. **⋯ → Details** is new, the menus
+    have keys, and the title is renamed in place.
+  - The browser's own dialogs and tooltips are gone, replaced by ones in the page's theme.
+  - The accent, Nord and Solarized colours have more contrast.
+  - **Esc** no longer interrupts Claude, as in cc-servers: the button in the message box does.
+- **In the web UI's dev mode, a change to the page no longer restarts the UI.** Only the browser tab
+  reloads (a style sheet is swapped in place), within about two seconds and while the papers'
+  Claudes keep working. Live mode also builds `src/` on save, by itself: a type error leaves the
+  running build alone and shows on the `dev · live` chip.
 - **The viewer takes its frame's colours when embedded** (`?embed=1`): it reads the `cc-theme`
   message that cc-servers sends to the apps it frames.
 - **Ctrl+Enter (⌘+Enter on a Mac) saves a viewer comment**, in the new-comment box and when
@@ -213,6 +237,8 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
   that `excludeComments: true` matches the live one only — a paper that keeps old versions as `%`
   comments made edits fail as non-unique, and sessions fell back to editing files from the shell.
 
+- **The web UI stops when told to after the shared server was replaced.** Calls made together at
+  that moment each opened a session on the new one; all but one stayed open, and kept the UI running.
 - **The web UI's Add paper dialog works with what Overleaf shows.** A pasted `git clone <url>`
   line is reduced to its URL (its `-b` becomes the branch) instead of being registered whole and
   failing to clone, and an empty Name is filled from the URL or folder as the dialog says, instead
@@ -274,6 +300,16 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
 
 ### Changed
 
+- **An overlay compile starts from the main build instead of from nothing.** Each what-if used to
+  converge the whole document from an empty directory; the main build's auxiliary files and latexmk's
+  state are now copied in first, so only what the overlay changed is rebuilt: on a 24-page paper,
+  one engine pass instead of four for a one-word overlay, with the same result. An overlay that fails
+  from that start is built again from nothing before its errors are reported, and `clean: true` still
+  builds from nothing.
+- **`push` reaches the remote twice instead of five times** (one fetch, one push). Against Overleaf
+  each trip is over a second, and pushes took about 6 s. It fetched again for each of two rebases; it now rebases
+  onto what it fetched, and a commit landing in between is still caught by the push itself and
+  retried, up to 3 rounds. `project_sync` with `mode: "rebase"` saves its second fetch too.
 - **The shared server's log stamps each line with its time.** Every line of
   `<workspace>/.daemon/daemon.log` now starts with its UTC time, as in
   `2026-11-27T16:00:12.552Z [web-latex-mcp] session "session-1a2b3c4d" closed (idle)`, so it lines

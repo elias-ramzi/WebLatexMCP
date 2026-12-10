@@ -2,24 +2,27 @@ import http from 'node:http';
 import path from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { browserRequestRefusal } from '../lib/loopbackHost.js';
+import { forwardedRequestRefusal } from '../lib/loopbackHost.js';
 import { getServerVersion } from '../lib/version.js';
 import { ChatError, type ChatManager } from './chatEngine.js';
 import { orderedIds, UiInputError, type PaperMetaStore } from './paperMeta.js';
 import type { ToolAnswer } from './daemonClient.js';
-import { DEV_CHAT } from './devMode.js';
-import type { LiveStatus } from './liveMode.js';
+import { DEV_CHAT, type PageRev } from './devMode.js';
+import type { BuildState, LiveStatus } from './liveMode.js';
+import { isViewerPath, ViewerProxy } from './viewerProxy.js';
 
 /**
  * The web UI's listener (`web-latex-mcp ui`): the page, its static files, and a JSON API under
  * `/api/*`. Its own loopback listener, apart from the daemon's (which refuses every browser
  * request), on the same model as cc-servers and the credential portal:
  *
- * - bound to `127.0.0.1` only; `Host` must name this listener, and a non-GET request's `Origin`
- *   must be this listener (`browserRequestRefusal`) — DNS rebinding and other sites are refused;
+ * - bound to `127.0.0.1` only; `Host` must be a loopback name, on any port (this one may be
+ *   forwarded), and a non-GET request's `Origin` must be exactly that host
+ *   (`forwardedRequestRefusal`) — DNS rebinding and other sites are refused;
  * - the page needs the token in its URL (`/?token=…`), and every `/api` call carries it in
  *   `X-WLM-Token`, compared in constant time; static files (no secret in them) need neither;
- * - the page runs under a nonce CSP; it may frame the viewer (a loopback page) and nothing else.
+ * - the page runs under a nonce CSP; it may frame the viewer (a loopback page) and nothing else;
+ * - `/p/*` and `/pdfjs/*` are the daemon's viewer, passed through (`ViewerProxy`).
  *
  * Everything about projects goes through the daemon's own tools (`list_projects`,
  * `register_project`, `unregister_project`, `viewer`, `project_sync`, `compile`), so their guards
@@ -52,6 +55,10 @@ export interface UiDevState {
   error?: string;
   /** A new build waits for the chats to finish their turns. */
   pending: () => boolean;
+  /** The page files on disk that open pages should show (`ui/js/reload.js` compares them). */
+  page?: () => PageRev;
+  /** Live mode: how the build on save went. */
+  build?: () => BuildState | undefined;
   /** Live mode (`--live`): what the worktree the UI runs from holds that is not shipped. */
   live?: () => Promise<LiveStatus>;
 }
@@ -114,6 +121,12 @@ interface PaperRow {
 export class UiServer {
   private server: http.Server | undefined;
   private projectsCache: { at: number; rows: Array<Record<string, unknown>> } | undefined;
+  private readonly viewer = new ViewerProxy(async (paper) => {
+    // Any paper will do to find the port: an old tab on a removed one must not keep it from the rest.
+    const rows = await this.projects();
+    const id = rows.some((r) => r.project === paper) ? paper : rows[0]?.project;
+    return (await this.openViewer(await this.requirePaper(id))).url;
+  });
 
   constructor(private readonly opts: UiServerOptions) {}
 
@@ -150,10 +163,11 @@ export class UiServer {
   }
 
   private async handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
-    const refusal = browserRequestRefusal(
-      { method: req.method, host: req.headers.host, origin: req.headers.origin },
-      { port: this.port },
-    );
+    const refusal = forwardedRequestRefusal({
+      method: req.method,
+      host: req.headers.host,
+      origin: req.headers.origin,
+    });
     if (refusal) throw new HttpError(refusal.status, refusal.message);
     const url = new URL(req.url ?? '/', `http://127.0.0.1:${this.port}`);
     if (url.pathname === '/' || url.pathname === '/index.html') {
@@ -164,6 +178,10 @@ export class UiServer {
         );
       }
       await this.page(res);
+      return;
+    }
+    if (isViewerPath(url.pathname)) {
+      await this.viewer.handle(req, res, url);
       return;
     }
     if (url.pathname.startsWith('/static/')) {
@@ -250,12 +268,29 @@ export class UiServer {
     return value;
   }
 
+  /** The daemon's viewer on a paper, started if need be: where it is, and what it follows. */
+  private async openViewer(paper: string): Promise<{ url: string; rootFile: unknown }> {
+    if (paper === DEV_CHAT) throw new HttpError(404, 'The dev chat has no paper to show.');
+    const r = await this.opts.backend.call('viewer', { project: paper, target: 'vscode' });
+    if (r.isError || typeof r.structured?.url !== 'string') {
+      throw new HttpError(502, r.text || 'The viewer did not start.');
+    }
+    return { url: r.structured.url, rootFile: r.structured.rootFile ?? null };
+  }
+
   private async api(method: string, url: URL, body: Record<string, unknown>): Promise<unknown> {
     const route = `${method} ${url.pathname}`;
     try {
       switch (route) {
         case 'GET /api/state':
           return await this.state();
+        // Each open page asks every second in dev mode: no call to the shared server here.
+        case 'GET /api/rev':
+          return {
+            dev: Boolean(this.opts.dev),
+            ...(this.opts.rev ? { rev: this.opts.rev } : {}),
+            ...this.opts.dev?.page?.(),
+          };
         case 'GET /api/chat': {
           const paper = await this.requirePaper(url.searchParams.get('paper'));
           const offset = Number(url.searchParams.get('offset') ?? 0);
@@ -319,12 +354,8 @@ export class UiServer {
           return await this.sync(await this.requirePaper(body.paper));
         case 'GET /api/viewer': {
           const paper = await this.requirePaper(url.searchParams.get('paper'));
-          if (paper === DEV_CHAT) throw new HttpError(404, 'The dev chat has no paper to show.');
-          const r = await this.opts.backend.call('viewer', { project: paper, target: 'vscode' });
-          if (r.isError || typeof r.structured?.url !== 'string') {
-            throw new HttpError(502, r.text || 'The viewer did not start.');
-          }
-          return { url: r.structured.url, rootFile: r.structured.rootFile ?? null };
+          const v = await this.openViewer(paper);
+          return { path: this.viewer.learn(v.url), rootFile: v.rootFile };
         }
         case 'GET /api/commands':
           return { commands: await this.opts.chats.commands() };
@@ -362,6 +393,7 @@ export class UiServer {
     });
     const labels = [...new Set(papers.flatMap((p) => p.labels))].sort((a, b) => a.localeCompare(b));
     const dev = this.opts.dev;
+    const build = dev?.build?.();
     return {
       version: getServerVersion(),
       ...(this.opts.rev ? { rev: this.opts.rev } : {}),
@@ -374,6 +406,7 @@ export class UiServer {
             pending: dev.pending(),
             status: dev.repo ? this.opts.chats.status(DEV_CHAT) : 'off',
             ...(dev.live ? { live: await dev.live() } : {}),
+            ...(build ? { build } : {}),
           }
         : null,
       workspace: this.opts.workspaceRoot,

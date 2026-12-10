@@ -11,6 +11,7 @@ import { renderMarkdown } from '../lib/markdownRender.js';
 import { isViewableDocument, normalizeDocPath, resolveDocLine } from '../lib/docComments.js';
 import { splitLines } from '../lib/lines.js';
 import { quoteId } from '../lib/projectId.js';
+import { isLoopbackHost } from '../lib/loopbackHost.js';
 
 /**
  * A lazily-started localhost web server that shows a project's compiled PDF in the browser and
@@ -241,8 +242,17 @@ const EMBED_CSS = `  :root[data-embed] html, :root[data-embed] body { background
   :root[data-embed] #msg, :root[data-embed] #zlvl, :root[data-embed] #empty { color: var(--wlm-muted); }
   :root[data-embed] #bar button { background: var(--wlm-bg); color: var(--wlm-text); border-color: var(--wlm-line); }`;
 
-/** The script half of `EMBED_CSS`, inlined in each page's own script. */
+/**
+ * The script half of `EMBED_CSS`, inlined in each page's own script.
+ *
+ * The frame may also have a Claude (the WebLatexMCP UI does): it then answers `wlm-ready` with
+ * `{type: "wlm-host", claude: true}`, the Claude buttons show, and pressing one posts
+ * `{type: "wlm-send", ids, document}`, answered by `{type: "wlm-sent", ids, ok, error?}`. Only ids
+ * are sent: the frame reads the comments itself, so this page never words a message to Claude.
+ */
 const EMBED_JS = `
+let claudeHost = null; // the origin of a frame that has a Claude
+let onClaude = () => {}; // set by the comment script: a frame message about it came
 if (new URLSearchParams(location.search).get('embed') === '1' && window.parent !== window) {
   const COLOUR = /^(#[0-9a-fA-F]{3,8}|(rgb|rgba|hsl|hsla)\\([0-9.,%\\s]{1,60}\\))$/;
   window.addEventListener('message', (e) => {
@@ -255,12 +265,95 @@ if (new URLSearchParams(location.search).get('embed') === '1' && window.parent !
     root.dataset.embed = e.data.scheme === 'light' ? 'light' : 'dark';
     root.style.colorScheme = root.dataset.embed;
   });
+  window.addEventListener('message', (e) => {
+    if (e.source !== window.parent || !e.data) return;
+    if (e.data.type === 'wlm-host' && e.data.claude === true) {
+      claudeHost = e.origin;
+      document.documentElement.dataset.claude = '';
+      onClaude(null);
+    } else if (e.data.type === 'wlm-sent' && e.origin === claudeHost) onClaude(e.data);
+  });
   window.parent.postMessage({ type: 'wlm-ready' }, '*');
 }
 `;
 
+/** Claude's spark, as in the project's logo (assets/weblatexmcp-lockup.svg). */
+const SPARK_SVG =
+  '<svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor" aria-hidden="true"><path d="' +
+  'M4.709 15.955l4.72-2.647.08-.23-.08-.128H9.2l-.79-.048-2.698-.073-2.339-.097-2.266-.122-.571-.121L0 11.784l.055-.352.48-.321.686.06 1.52.103 2.278.158 1.652.097 2.449.255h.389l.055-.157-.134-.098-.103-.097-2.358-1.596-2.552-1.688-1.336-.972-.724-.491-.364-.462-.158-1.008.656-.722.881.06.225.061.893.686 1.908 1.476 2.491 1.833.365.304.145-.103.019-.073-.164-.274-1.355-2.446-1.446-2.49-.644-1.032-.17-.619a2.97 2.97 0 01-.104-.729L6.283.134 6.696 0l.996.134.42.364.62 1.414 1.002 2.229 1.555 3.03.456.898.243.832.091.255h.158V9.01l.128-1.706.237-2.095.23-2.695.08-.76.376-.91.747-.492.584.28.48.685-.067.444-.286 1.851-.559 2.903-.364 1.942h.212l.243-.242.985-1.306 1.652-2.064.73-.82.85-.904.547-.431h1.033l.76 1.129-.34 1.166-1.064 1.347-.881 1.142-1.264 1.7-.79 1.36.073.11.188-.02 2.856-.606 1.543-.28 1.841-.315.833.388.091.395-.328.807-1.969.486-2.309.462-3.439.813-.042.03.049.061 1.549.146.662.036h1.622l3.02.225.79.522.474.638-.079.485-1.215.62-1.64-.389-3.829-.91-1.312-.329h-.182v.11l1.093 1.068 2.006 1.81 2.509 2.33.127.578-.322.455-.34-.049-2.205-1.657-.851-.747-1.926-1.62h-.128v.17l.444.649 2.345 3.521.122 1.08-.17.353-.608.213-.668-.122-1.374-1.925-1.415-2.167-1.143-1.943-.14.08-.674 7.254-.316.37-.729.28-.607-.461-.322-.747.322-1.476.389-1.924.315-1.53.286-1.9.17-.632-.012-.042-.14.018-1.434 1.967-2.18 2.945-1.726 1.845-.414.164-.717-.37.067-.662.401-.589 2.388-3.036 1.44-1.882.93-1.086-.006-.158h-.055L4.132 18.56l-1.13.146-.487-.456.061-.746.231-.243 1.908-1.312-.006.006z' +
+  '"/></svg>';
+
+/** The popup's Claude button; the panel's are made from it. Hidden unless the frame has a Claude. */
+const POP_CLAUDE =
+  '<button id="popclaude" class="wlm-claude" title="Save and send to Claude now" ' +
+  `aria-label="Save and send to Claude now">${SPARK_SVG}</button>`;
+
+/**
+ * Sending comments to the frame's Claude, shared by both pages: each defines `SURFACE` (its document,
+ * or `null` for the PDF), `savePop`, `flash`, `lastComments` and `refreshComments`.
+ */
+const CLAUDE_JS = `
+// --- Claude buttons: send a comment, or all of them, to the Claude beside this page. ---
+const sending = new Map(); // comment id -> its note, as sent
+const sentNotes = new Map(); // the same once Claude has it: an edited note is unsent again
+const isSent = (c) => sentNotes.get(c.id) === c.note;
+function sendToClaude(list) {
+  if (!claudeHost || !list.length) return;
+  for (const c of list) sending.set(c.id, c.note);
+  window.parent.postMessage({ type: 'wlm-send', ids: list.map((c) => c.id), document: SURFACE }, claudeHost);
+}
+function claudeButton(title) {
+  const b = document.createElement('button');
+  b.className = 'wlm-claude';
+  b.title = title;
+  b.setAttribute('aria-label', title);
+  b.append(document.querySelector('#popclaude svg').cloneNode(true));
+  return b;
+}
+/** The button of comment c in the panel: filled until it is sent. */
+function commentClaudeButton(c) {
+  const b = claudeButton(isSent(c) ? 'Sent to Claude — press to send it again' : 'Send to Claude now');
+  b.classList.toggle('sent', isSent(c));
+  b.onclick = () => sendToClaude([c]);
+  return b;
+}
+document.getElementById('popclaude').onclick = async () => {
+  const c = await savePop();
+  if (c) sendToClaude([c]);
+};
+/** "Ask Claude" with a Claude beside: send every comment it has not had. */
+function sendAllToClaude() {
+  if (!lastComments.length) { flash('no open comments'); return; }
+  const left = lastComments.filter((c) => !isSent(c));
+  if (!left.length) { flash('Claude has them all already'); return; }
+  sendToClaude(left);
+}
+onClaude = (answer) => {
+  if (!answer) {
+    const ask = document.getElementById('askclaude');
+    ask.replaceChildren(document.querySelector('#popclaude svg').cloneNode(true), ' Send all');
+    ask.title = 'Send every comment Claude has not had yet';
+  } else {
+    for (const id of Array.isArray(answer.ids) ? answer.ids : []) {
+      if (answer.ok === true && sending.has(id)) sentNotes.set(id, sending.get(id));
+      sending.delete(id);
+    }
+    flash(answer.ok === true ? 'sent to Claude' : 'not sent: ' + String(answer.error || 'no answer'));
+  }
+  refreshComments();
+};
+if (claudeHost) onClaude(null);
+`;
+
 /** Comment UI CSS (button, note popup, panel) shared by the PDF and document pages. */
-const COMMENT_CSS = `  #ctoggle.on { background: #2d4a7a; border-color: #3a5f9a; }
+const COMMENT_CSS = `  button.wlm-claude { display: none; }
+  :root[data-claude] button.wlm-claude { display: inline-flex; align-items: center; justify-content: center;
+    background: #d97757; color: #fff; border: 1px solid #d97757; border-radius: 4px; padding: 0 6px; cursor: pointer; }
+  :root[data-claude] button.wlm-claude:hover { background: #c6613f; border-color: #c6613f; }
+  :root[data-claude] button.wlm-claude.sent { background: none; color: #d97757; border-color: transparent; }
+  :root[data-claude] #askclaude { display: inline-flex; align-items: center; gap: 4px; background: #d97757; border-color: #d97757; }
+  :root[data-claude] #askclaude:hover { background: #c6613f; border-color: #c6613f; }
+  #ctoggle.on { background: #2d4a7a; border-color: #3a5f9a; }
   .wlm-fab { position: fixed; z-index: 20; display: none; font: 12px system-ui, sans-serif;
     background: #2d4a7a; color: #fff; border: 1px solid #3a5f9a; border-radius: 6px;
     padding: 4px 9px; cursor: pointer; box-shadow: 0 2px 8px rgba(0,0,0,.4); }
@@ -356,7 +449,7 @@ ${COMMENT_CSS}
 <div class="wlm-pop" id="pop">
   <div class="q" id="popq"></div>
   <textarea id="popnote" placeholder="Describe the change you want… (Ctrl+⏎ or ⇧⏎ to save, Esc to cancel)"></textarea>
-  <div class="row"><button id="popdel" class="wlm-del" title="Delete the comment (↶ Undo in the panel brings it back)">Delete</button><button id="popcancel">Cancel</button><button id="popsave">Save</button></div>
+  <div class="row"><button id="popdel" class="wlm-del" title="Delete the comment (↶ Undo in the panel brings it back)">Delete</button><button id="popcancel">Cancel</button><button id="popsave">Save</button>${POP_CLAUDE}</div>
 </div>
 <div class="wlm-panel" id="panel">
   <div class="wlm-phead"><span>Comments</span><span class="wlm-phbtns"><button id="undodel" title="Restore the last deleted comment">↶ Undo</button><button id="askclaude" title="Copy a prompt to paste into the Claude chat">📋 Ask Claude</button></span></div>
@@ -622,36 +715,42 @@ popnote.addEventListener('keydown', (e) => {
   if (isSaveKey(e)) { e.preventDefault(); document.getElementById('popsave').click(); }
   else if (e.key === 'Escape') { e.preventDefault(); document.getElementById('popcancel').click(); }
 });
-document.getElementById('popsave').onclick = async () => {
+/** Save what the popup holds: the comment as stored, or null when there is none. */
+async function savePop() {
+  let saved = null;
   if (popEdit) {
     const c = popEdit;
     const text = popnote.value.trim();
-    if (!text) { popnote.focus(); return; }
+    if (!text) { popnote.focus(); return null; }
     closePop();
     try {
-      await fetch(cbase() + '/' + encodeURIComponent(c.id) + '/update', {
+      const r = await fetch(cbase() + '/' + encodeURIComponent(c.id) + '/update', {
         method: 'POST', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ note: text }),
       });
-      flash('comment updated');
+      if (r.ok) saved = await r.json();
+      flash(r.ok ? 'comment updated' : 'update failed');
     } catch { flash('update failed'); }
     refreshComments();
-    return;
+    return saved;
   }
-  if (!pending) return;
+  if (!pending) return null;
   const note = popnote.value.trim();
-  if (!note) { popnote.focus(); return; }
+  if (!note) { popnote.focus(); return null; }
   pop.style.display = 'none';
   try {
-    await fetch('/p/' + encodeURIComponent(ID) + '/comments', {
+    const r = await fetch('/p/' + encodeURIComponent(ID) + '/comments', {
       method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ page: pending.page, x: pending.x, y: pending.y, quote: pending.quote, rects: pending.rects, note }),
     });
-    flash('comment added');
+    if (r.ok) saved = await r.json();
+    flash(r.ok ? 'comment added' : 'comment failed');
     refreshComments();
   } catch { flash('comment failed'); }
   pending = null;
-};
+  return saved;
+}
+document.getElementById('popsave').onclick = () => { void savePop(); };
 
 let editingId = null; // pause auto-refresh while a note is being edited, so it isn't wiped
 
@@ -754,6 +853,7 @@ async function copyText(t) {
 }
 const askBtn = document.getElementById('askclaude');
 askBtn.addEventListener('click', async () => {
+  if (claudeHost) { sendAllToClaude(); return; }
   const label = askBtn.textContent;
   const n = Number(ccount.textContent) || 0;
   if (!n) { askBtn.textContent = 'No open comments'; setTimeout(() => { askBtn.textContent = label; }, 1400); return; }
@@ -858,7 +958,7 @@ function renderComment(c) {
   editBtn.textContent = '✎'; editBtn.title = 'Edit note';
   const delBtn = document.createElement('button');
   delBtn.className = 'wlm-del'; delBtn.textContent = '🗑'; delBtn.title = 'Delete comment';
-  acts.append(editBtn, delBtn);
+  acts.append(commentClaudeButton(c), editBtn, delBtn);
   top.append(loc, acts);
 
   const note = document.createElement('div');
@@ -925,7 +1025,8 @@ function startEdit(item, c) {
     done();
   };
 }
-setInterval(refreshComments, 3000);
+const SURFACE = null;
+${CLAUDE_JS}setInterval(refreshComments, 3000);
 refreshComments();
 </script>
 </body></html>`;
@@ -957,18 +1058,9 @@ function docPathProblem(p: string | null): string | undefined {
 /** The host names a DNS-rebinding page can never make the browser send as `Host`. */
 const LOOPBACK_HOST_NAMES: ReadonlySet<string> = new Set(['localhost', '127.0.0.1', '[::1]']);
 
-/**
- * Whether a lowercased `Host` (or the host part of an `Origin`) names this server: a loopback name,
- * bare or with a port of digits in 1–65535, or exactly one of `exact`. Anything else — a trailing
- * dot, userinfo, a path, a second colon — is refused.
- */
+/** Whether a lowercased `Host` names this server: a loopback name, or exactly one of `exact`. */
 function hostAdmitted(host: string, exact: ReadonlySet<string>): boolean {
-  if (exact.has(host)) return true;
-  const m = /^(localhost|127\.0\.0\.1|\[::1\])(?::(\d{1,5}))?$/.exec(host);
-  if (!m) return false;
-  if (m[2] === undefined) return true;
-  const port = Number(m[2]);
-  return port >= 1 && port <= 65535;
+  return exact.has(host) || isLoopbackHost(host);
 }
 
 /** The version a document page polls: a digest of the text, so any change is seen. */
@@ -1048,7 +1140,7 @@ ${COMMENT_CSS}
 <div class="wlm-pop" id="pop">
   <div class="q" id="popq"></div>
   <textarea id="popnote" placeholder="Describe the change you want… (Ctrl+⏎ or ⇧⏎ to save, Esc to cancel)"></textarea>
-  <div class="row"><button id="popdel" class="wlm-del" title="Delete the comment (↶ Undo in the panel brings it back)">Delete</button><button id="popcancel">Cancel</button><button id="popsave">Save</button></div>
+  <div class="row"><button id="popdel" class="wlm-del" title="Delete the comment (↶ Undo in the panel brings it back)">Delete</button><button id="popcancel">Cancel</button><button id="popsave">Save</button>${POP_CLAUDE}</div>
 </div>
 <div class="wlm-panel" id="panel">
   <div class="wlm-phead"><span>Comments</span><span class="wlm-phbtns"><button id="undodel" title="Restore the last deleted comment">↶ Undo</button><button id="askclaude" title="Copy a prompt to paste into the Claude chat">📋 Ask Claude</button></span></div>
@@ -1235,36 +1327,42 @@ popnote.addEventListener('keydown', (e) => {
   if (isSaveKey(e)) { e.preventDefault(); document.getElementById('popsave').click(); }
   else if (e.key === 'Escape') { e.preventDefault(); document.getElementById('popcancel').click(); }
 });
-document.getElementById('popsave').onclick = async () => {
+/** Save what the popup holds: the comment as stored, or null when there is none. */
+async function savePop() {
+  let saved = null;
   if (popEdit) {
     const c = popEdit;
     const text = popnote.value.trim();
-    if (!text) { popnote.focus(); return; }
+    if (!text) { popnote.focus(); return null; }
     closePop();
     try {
-      await fetch(cbase() + '/' + encodeURIComponent(c.id) + '/update', {
+      const r = await fetch(cbase() + '/' + encodeURIComponent(c.id) + '/update', {
         method: 'POST', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ note: text }),
       });
-      flash('comment updated');
+      if (r.ok) saved = await r.json();
+      flash(r.ok ? 'comment updated' : 'update failed');
     } catch { flash('update failed'); }
     refreshComments();
-    return;
+    return saved;
   }
-  if (!pending) return;
+  if (!pending) return null;
   const note = popnote.value.trim();
-  if (!note) { popnote.focus(); return; }
+  if (!note) { popnote.focus(); return null; }
   pop.style.display = 'none';
   try {
     const r = await fetch(DBASE + '/comments' + Q, {
       method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ quote: pending.quote, blockStart: pending.blockStart, blockEnd: pending.blockEnd, note }),
     });
+    if (r.ok) saved = await r.json();
     flash(r.ok ? 'comment added' : 'comment failed');
     refreshComments();
   } catch { flash('comment failed'); }
   pending = null;
-};
+  return saved;
+}
+document.getElementById('popsave').onclick = () => { void savePop(); };
 
 let editingId = null; // pause auto-refresh while a note is being edited, so it isn't wiped
 
@@ -1350,6 +1448,7 @@ async function copyText(t) {
 }
 const askBtn = document.getElementById('askclaude');
 askBtn.addEventListener('click', async () => {
+  if (claudeHost) { sendAllToClaude(); return; }
   const label = askBtn.textContent;
   const n = Number(ccount.textContent) || 0;
   if (!n) { askBtn.textContent = 'No open comments'; setTimeout(() => { askBtn.textContent = label; }, 1400); return; }
@@ -1503,7 +1602,7 @@ function renderComment(c) {
   editBtn.textContent = '✎'; editBtn.title = 'Edit note';
   const delBtn = document.createElement('button');
   delBtn.className = 'wlm-del'; delBtn.textContent = '🗑'; delBtn.title = 'Delete comment';
-  acts.append(editBtn, delBtn);
+  acts.append(commentClaudeButton(c), editBtn, delBtn);
   top.append(loc, acts);
 
   const note = document.createElement('div');
@@ -1570,7 +1669,8 @@ function startEdit(item, c) {
     done();
   };
 }
-setInterval(refreshComments, 3000);
+const SURFACE = DOC;
+${CLAUDE_JS}setInterval(refreshComments, 3000);
 refreshComments();
 })();
 </script>

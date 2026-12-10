@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 
 /**
  * `web-latex-mcp ui --dev`, after cc-servers' dev mode (docs/ui.md): the UI restarts itself on a
@@ -16,6 +16,8 @@ import { randomBytes } from 'node:crypto';
  *   as given, links unresolved: the dev build's `current` link moves on each update) and exits
  *   with `RELOAD_EXIT` once it changed **and no chat is working** — a reload cuts every Claude,
  *   so it waits for the turns to end (the dev chat's own included: it is the one that updates).
+ * - **The page** (`ui/`) needs no restart: `PageWatcher` tells open pages to reload themselves
+ *   (`ui/js/reload.js`), whatever the papers' chats are doing.
  * - **The dev chat** (`DEV_CHAT`) is a chat like a paper's, run in the WebLatexMCP checkout
  *   (`findDevRepo`) with `devSystemPrompt`. Its key starts with a dot, which no project id may.
  */
@@ -60,8 +62,10 @@ function newestMtime(dir: string, budget: { left: number }): number {
 
 /**
  * Which build `entry` (the CLI's path as started, links unresolved) runs now: the real path of the
- * entry and the newest file of the page (`ui/`) and of the UI's server (`dist/ui/`). It changes
- * when a dev update re-points `current`, and when a checkout is rebuilt in place.
+ * entry and the newest file of its `dist/`. It changes when a dev update re-points `current`, and
+ * when a checkout is rebuilt in place — all of `dist/`, since a build on save (`BuildWatcher`)
+ * writes only the files that changed. The page (`ui/`) is not part of it: it is read from the disk
+ * on each request, so a change there reloads the page (`PageWatcher`) and ends no Claude.
  */
 export function sourceRev(entry: string): string {
   let real = entry;
@@ -78,9 +82,83 @@ export function sourceRev(entry: string): string {
   } catch {
     // gone
   }
-  newest = Math.max(newest, newestMtime(path.join(root, 'ui'), budget));
-  newest = Math.max(newest, newestMtime(path.join(root, 'dist', 'ui'), budget));
+  newest = Math.max(newest, newestMtime(path.join(root, 'dist'), budget));
   return `${real}@${Math.round(newest)}`;
+}
+
+/** Which page files are on disk: its style sheets apart, since those swap without a reload. */
+export interface PageRev {
+  page: string;
+  style: string;
+}
+
+/** Every file of the page under `dir` by name, time and size, so a removed one counts too. */
+export function pageRev(dir: string): PageRev {
+  const page = createHash('sha256');
+  const style = createHash('sha256');
+  let left = MAX_WALK_FILES;
+  const walk = (rel: string): void => {
+    let entries: import('node:fs').Dirent[];
+    try {
+      entries = readdirSync(path.join(dir, rel), { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entries.sort((a, b) => (a.name < b.name ? -1 : 1))) {
+      if (left-- <= 0) return;
+      const child = path.join(rel, e.name);
+      if (e.isDirectory()) walk(child);
+      else if (e.isFile()) {
+        try {
+          const st = statSync(path.join(dir, child));
+          const hash = e.name.endsWith('.css') ? style : page;
+          hash.update(`${child}\0${st.mtimeMs}\0${st.size}\n`);
+        } catch {
+          // removed meanwhile
+        }
+      }
+    }
+  };
+  walk('');
+  return { page: page.digest('hex').slice(0, 16), style: style.digest('hex').slice(0, 16) };
+}
+
+/**
+ * The page files open pages should show. A change counts once it reads the same twice, and not
+ * while `hold()`: the dev chat is in a turn (its edits are half done), or the UI's server is about
+ * to restart on a change of its own (the new page may need the new server).
+ */
+export class PageWatcher {
+  rev: PageRev;
+  private timer: NodeJS.Timeout | undefined;
+  private seen: string;
+
+  constructor(
+    dir: string,
+    private readonly hold: () => boolean,
+    private readonly everyMs = 500,
+    private readonly revOf: () => PageRev = () => pageRev(dir),
+  ) {
+    this.rev = this.revOf();
+    this.seen = JSON.stringify(this.rev);
+  }
+
+  start(): void {
+    this.timer = setInterval(() => this.check(), this.everyMs);
+    this.timer.unref();
+  }
+
+  stop(): void {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = undefined;
+  }
+
+  check(): void {
+    const now = this.revOf();
+    const key = JSON.stringify(now);
+    if (key !== this.seen) this.seen = key;
+    else if (!this.hold()) this.rev = now;
+  }
 }
 
 /** Whether `dir` is a git checkout of WebLatexMCP (its package.json names web-latex-mcp). */
@@ -268,6 +346,8 @@ export interface SuperviseOptions {
   keep?: (started: string) => string;
   /** The build to go back to before any has started (live mode: the copy kept last time). */
   lastGood?: string;
+  /** Told of each child that listens (live mode sends it the state of the build on save). */
+  onReady?: (child: ChildProcess) => void;
   /** Test seam: how a child is started. */
   spawnChild?: (script: string, args: string[], env: NodeJS.ProcessEnv) => ChildProcess;
   /** Test seam: signals that stop the supervisor (and its child). */
@@ -373,6 +453,7 @@ export async function superviseUi(opts: SuperviseOptions, io: SuperviseIo): Prom
           lastGood = keepGood(started) ?? lastGood;
           error = undefined;
         }
+        opts.onReady?.(c);
       }
     });
     const code = await new Promise<number>((resolve) => {

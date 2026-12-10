@@ -107,6 +107,13 @@ describe('ViewerService', () => {
     expect(script).toContain("get('embed') === '1' && window.parent !== window");
     expect(script).toContain("e.source !== window.parent || !e.data || e.data.type !== 'cc-theme'");
     expect(script).toContain("window.parent.postMessage({ type: 'wlm-ready' }, '*')");
+    // Claude buttons: only for a frame that says it has a Claude, and only ids are sent to it.
+    expect(html).toContain('button.wlm-claude { display: none; }');
+    expect(html).toContain('id="popclaude" class="wlm-claude"');
+    expect(script).toContain("e.data.type === 'wlm-host' && e.data.claude === true");
+    expect(script).toContain(
+      "postMessage({ type: 'wlm-send', ids: list.map((c) => c.id), document: SURFACE }, claudeHost)",
+    );
     const colour = /const COLOUR = (\/.*\/);/.exec(script)?.[1] as string;
     const re = new Function(`return ${colour}`)() as RegExp;
     expect(['#fff', '#1f1e1d', 'rgb(1, 2, 3)', 'hsl(10, 50%, 50%)'].every((c) => re.test(c))).toBe(

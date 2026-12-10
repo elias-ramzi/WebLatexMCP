@@ -425,8 +425,10 @@ surfaced copy even for a registered root with no build (`compile`'s hint says `s
   `set-url` plus the default refspec if none; write failures quote git's scrubbed first stderr line
   (`originWriteFailure`).
 - **Sync is ff-only; `push` never force-pushes.** `syncPull` = `fetch --prune` + `merge --ff-only`;
-  divergence → `action: 'diverged'`. Direct `push` pull-rebases and pushes, retrying non-ff up to
-  `PUSH_RETRY_ROUNDS` (3) then `remote-moved`; branch mode rebases and lands ff-only, once. **Every
+  divergence → `action: 'diverged'`. Direct `push` fetches once, rebases onto that
+  `origin/<branch>` **without fetching again** (`pullRebase` is local: its caller has just fetched) and
+  pushes — two round trips, test-pinned — retrying non-ff up to `PUSH_RETRY_ROUNDS` (3), each round
+  fetching anew, then `remote-moved`; branch mode rebases and lands ff-only, once. **Every
   explicit fetch prunes** (`fetchOrigin`). A missing upstream is decided first (`remoteBranchAbsence`;
   only a branch with `branch.<b>.merge` can be missing — an unpushed review branch is `ahead`):
   `project_sync` → `remote-branch-missing` + `note`, `status` → `remoteBranchMissing`/`remoteBranchNote`,
@@ -746,6 +748,12 @@ surfaced copy even for a registered root with no build (`compile`'s hint says `s
   snapshot, build and comparison — keep that span. Names budgeted on both channels summed
   (`SOURCE_CHANGES_NAMES_BUDGET`, `OVERLAY_UNREAD_NAMES_BUDGET`, 2000; `sourceChangedHint`,
   `overlayNeverReadHint`).
+- **A variant starts from the main build's state, and a failure never does** (`src/lib/variantSeed.ts`):
+  `seedVariantOut` copies the root job's auxiliary files and the relocated `.fdb_latexmk` into an empty
+  `out/` (latexmk only, same engine, not under `clean`) — **never the PDF, `.log`, `.fls` or SyncTeX**,
+  which would pass for the variant's own. Any build that started warm and failed is redone from an
+  emptied `out/`, so an overlay's errors always come from a clean build. A seed that cannot be made
+  means a cold build, never an error.
 - Variants: at most `MAX_VARIANTS`, newest by per-project `seq` (no `seq` sorts below, by `usedAt`;
   renumber before `MAX_SAFE_INTEGER`); eviction failures go to stderr + `hint`, never fail the compile.
   PDF tools read a `variant` build only, never falling back.
@@ -866,11 +874,24 @@ surfaced copy even for a registered root with no build (`compile`'s hint says `s
 
 - **`web-latex-mcp ui` (`src/ui/*`, page in `ui/`) is a separate process with its own loopback
   listener** (`UiServer`): the page needs `?token=`, `/api/*` needs `X-WLM-Token` (constant time),
-  `browserRequestRefusal` on every request, nonce CSP, JSON bodies only (`415` otherwise). Never
-  serve it from the daemon's listener (`guardRequest` refuses any `Origin`).
+  `forwardedRequestRefusal` on every request (a loopback `Host` on any port, a POST's `Origin` equal
+  to it: the port may be forwarded), nonce CSP, JSON bodies only (`415` otherwise). Never serve it
+  from the daemon's listener (`guardRequest` refuses any `Origin`).
+- **One port serves it all**: `/p/*` and `/pdfjs/*` are the daemon's viewer, passed through unchanged
+  by `ViewerProxy` (`src/ui/viewerProxy.ts`), which asks the `viewer` tool for its port again when
+  nothing answers. The page frames it under the **other loopback name** (`viewerOrigin`,
+  `ui/js/viewer.js`), never its own origin, where a script could read the token. With no viewer, a
+  script's request is dropped, not answered 502: the viewer page reads an error answer as "no PDF
+  yet" and loses its place.
+- **The viewer's Claude buttons send ids, never words**: the page answers `wlm-ready` with
+  `wlm-host`, the viewer posts `wlm-send { ids, document }`, and `sendComments` (`ui/js/viewer.js`)
+  reads those comments itself and words the message (`ui/js/comments.js`). So a script in the viewer
+  cannot speak to Claude. Without a `wlm-host` the buttons stay hidden (`EMBED_JS`, `CLAUDE_JS` in
+  `src/services/viewer.ts`, shared by the PDF and document pages).
 - **It reaches projects only through the daemon's tools** (`DaemonClient`: `list_projects`,
   `register_project`, `viewer`), so their guards apply. Its MCP session ends with
-  `terminateSession()`; a plain `close()` leaves it open on the daemon.
+  `terminateSession()`; a plain `close()` leaves it open on the daemon. A failed call drops only the
+  connection it used, and all wait for one new one: an orphan session keeps the UI from exiting.
 - **The Agent SDK is optional and never imported at load**: `loadSdkQuery` imports it through a
   variable specifier, only when the chat is used. A paper's Claude is a full Claude Code
   (`settingSources` user/project/local, cwd = the paper's folder). `allowedTools` lets
@@ -885,10 +906,19 @@ surfaced copy even for a registered root with no build (`compile`'s hint says `s
   when `ChatManager.active()` is false: a restart ends every Claude. A child that never reported
   `ready` is replaced by the last good build, and `ERROR_ENV` goes to that fallback only. The dev
   chat is the chat key `DEV_CHAT` (`.dev`: no project id starts with a dot), run in the checkout
-  with `devSystemPrompt`, and it has no default project.
+  with `devSystemPrompt`, and it has no default project. **A change in `ui/` never restarts**: it is
+  not in `sourceRev` (all of `dist/` is), but in `PageWatcher`'s rev, which `ui/js/reload.js` polls
+  at `/api/rev` (no daemon call there). It is held while the dev chat is in a turn or a restart is
+  pending. `reload.js` stays a plain script outside the modules, so a page whose `app.js` does not
+  parse still recovers. Live mode's `BuildWatcher` (`tsc --watch --noEmitOnError`) runs in the
+  **supervisor**, whose first compile ends before the child starts (its writes would restart it).
 - **`ui/` keeps cc-servers' formatting and names** (prettier-ignored, `ui/**` lint rules relaxed):
   its CSS tokens, ids and classes, and the chat item shape (`chatItems.ts`) are cc-servers', so the
-  two can merge. Port code from there rather than restyling it.
+  two can merge. Port code from there rather than restyling it. `ui/app.css` is cc-servers' sheet
+  cut to the rules used here, then our own rules: change a shared rule at the end, never in place.
+  Its tokens are `light-dark()` pairs, so **a colour read for another page is resolved first**
+  (`sendTheme`'s probe; the viewer takes only plain colours). Ask with `uiConfirm`/`uiPrompt`
+  (`dialogs.js`), never the browser's; a menu is a popover through `menuOpen`.
 
 ### Payload budgets
 

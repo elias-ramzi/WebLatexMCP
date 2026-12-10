@@ -76,7 +76,10 @@ export function dot(kind, square) {
   };
   if (kind === "waiting") add("circle", { cx: 5, cy: 5, r: 5, class: "halo" });
   if (square) add("rect", { x: 1.2, y: 1.2, width: 7.6, height: 7.6, rx: 2 });
-  else add("circle", { cx: 5, cy: 5, r: kind === "waiting" ? 3.2 : 4 });
+  else if (kind === "busy") {  // a ring round a dot: busy is not idle by its color only
+    add("circle", { cx: 5, cy: 5, r: 4.2, class: "ring" });
+    add("circle", { cx: 5, cy: 5, r: 2 });
+  } else add("circle", { cx: 5, cy: 5, r: kind === "waiting" ? 3.2 : 4 });
   return svg;
 }
 
@@ -92,14 +95,74 @@ export async function api(method, path, body) {
   return data;
 }
 
+/**
+ * The tooltip and the flash are popovers, shown in the top layer: above an open <dialog> too, which no z-index
+ * reaches. `hidden` still says whether they show.
+ * @param {any} el @param {boolean} on
+ */
+export function topLayer(el, on) {
+  if (on) el.hidden = false;
+  if (el.popover) {
+    try { if (on) el.showPopover(); else el.hidePopover(); } catch (e) { /* already so, or out of the page */ }
+  }
+  if (!on) el.hidden = true;
+}
+
+// Menus are popovers placed by CSS anchors (app.css, the last rules); a browser without anchor positioning gets the
+// coordinates the code computes. `hidden` follows each one. onClosed: what a menu closed by the browser leaves behind
+export const ANCHORED = !!(window.CSS && CSS.supports("anchor-name: --a"));
+/** @param {any} el @param {() => void} [onClosed] */
+export function menuInit(el, onClosed) {
+  el.setAttribute("popover", "auto");
+  el.addEventListener("toggle", (/** @type {any} */ e) => {  // (a close then an open at once: this comes once it is open again)
+    if (e.newState === "closed" && !el.matches(":popover-open")) {
+      el.hidden = true;
+      menuUnanchor(el);
+      if (onClosed) onClosed();
+    }
+  });
+}
+/** @param {any} x */
+function dropAnchor(x) { x.style.removeProperty("anchor-name"); delete x.dataset.anchored; }
+// what a menu is anchored to keeps that name while it is open (and stays shown: a row's ⋯, shown on hover, would
+// leave the menu anchored to nothing once the pointer is on the menu: app.css [data-anchored])
+/** @param {any} el */
+function menuUnanchor(el) {
+  if (el._anchorName) document.querySelectorAll("[data-anchored='" + el._anchorName + "']").forEach(dropAnchor);
+}
+/**
+ * @param {any} el @param {any} [source] the element it belongs to (its button, or the menu it opens from)
+ * @param {string} [anchor] the CSS anchor name it is placed by, given to that element
+ */
+export function menuOpen(el, source, anchor) {
+  if (anchor && source) {
+    el._anchorName = anchor;
+    document.querySelectorAll("[data-anchored='" + anchor + "']").forEach((x) => { if (x !== source) dropAnchor(x); });
+    source.style.setProperty("anchor-name", anchor);
+    source.dataset.anchored = anchor;
+  }
+  el.hidden = false;
+  if (!el.matches(":popover-open")) el.showPopover(source ? { source } : undefined);
+}
+/** @param {any} el */
+export function menuClose(el) {
+  if (el.matches(":popover-open")) el.hidePopover();
+  el.hidden = true;
+  menuUnanchor(el);
+}
+
+/** A scroll the page makes itself: smooth, unless less motion is asked for. @returns {ScrollBehavior} */
+export function smooth() { return matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth"; }
+
 /** @type {any} */
 let flashTimer = null;
 /** @param {string} msg @param {number} [ms] */
 export function flash(msg, ms) {
   const el = $("#flash");
-  el.textContent = msg; el.hidden = false;
+  el.textContent = msg;
+  topLayer(el, true);
   clearTimeout(flashTimer);
-  flashTimer = setTimeout(() => { el.hidden = true; }, ms || 4000);
+  flashTimer = setTimeout(() => topLayer(el, false), ms || 4000);
 }
 
 /** This browser's memory of the page (cc-servers' sideStore, under `wlm-side-`). */
@@ -113,11 +176,16 @@ export function sideStore(/** @type {string} */ key, /** @type {any} */ value) {
 
 /** @param {string | number} t */
 export function ago(t) {
-  const s = Math.max(0, (Date.now() - new Date(t).getTime()) / 1000);
-  if (s < 60) return "just now";
-  if (s < 3600) return Math.floor(s / 60) + " min ago";
-  if (s < 86400) return Math.floor(s / 3600) + " h ago";
-  return Math.floor(s / 86400) + " d ago";
+  const d = new Date(t).getTime();
+  if (isNaN(d)) return "";
+  const s = Math.max(0, (Date.now() - d) / 1000);
+  if (s < 45) return "just now";
+  if (s < 90) return "a minute ago";
+  if (s < 3600) return Math.round(s / 60) + " minutes ago";
+  if (s < 5400) return "an hour ago";
+  if (s < 86400) return Math.round(s / 3600) + " hours ago";
+  if (s < 172800) return "yesterday";
+  return Math.round(s / 86400) + " days ago";
 }
 
 /** @param {string} t */

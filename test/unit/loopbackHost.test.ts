@@ -1,11 +1,56 @@
 import { describe, it, expect, afterEach } from 'vitest';
-import { allowedHosts, browserRequestRefusal } from '../../src/lib/loopbackHost.js';
+import {
+  allowedHosts,
+  browserRequestRefusal,
+  forwardedRequestRefusal,
+  isLoopbackHost,
+} from '../../src/lib/loopbackHost.js';
 import { CredentialPortal } from '../../src/services/credentialPortal.js';
 import { ViewerService } from '../../src/services/viewer.js';
 import { CommentStore } from '../../src/services/commentStore.js';
 import { rawRequest } from '../helpers/rawRequest.js';
 
 /** docs/design/shared-server.md §10: the viewer and the credential portal get the Host check. */
+
+describe('forwardedRequestRefusal', () => {
+  it('takes a loopback name on any port, and nothing that only looks like one', () => {
+    for (const h of ['localhost', 'localhost:1', '127.0.0.1:65535', '[::1]:80']) {
+      expect(isLoopbackHost(h), h).toBe(true);
+      expect(forwardedRequestRefusal({ method: 'GET', host: h, origin: undefined }), h).toBeNull();
+    }
+    for (const h of [
+      undefined,
+      '',
+      'localhost.',
+      'localhost:0',
+      'localhost:65536',
+      'localhost:80:80',
+      'a@localhost:80',
+      'localhost.evil.example',
+      '127.0.0.1.nip.io:80',
+      '10.0.0.1:80',
+    ]) {
+      const r = forwardedRequestRefusal({ method: 'GET', host: h, origin: undefined });
+      expect(r?.status, String(h)).toBe(421);
+    }
+  });
+
+  it('takes a POST only from the page at that very host and port', () => {
+    const host = 'localhost:50123';
+    const post = (origin: string | undefined): number | undefined =>
+      forwardedRequestRefusal({ method: 'POST', host, origin })?.status;
+    expect(post('http://localhost:50123')).toBeUndefined();
+    expect(post(undefined)).toBeUndefined();
+    for (const o of [
+      'http://localhost:50124',
+      'http://127.0.0.1:50123',
+      'https://localhost:50123',
+      'null',
+    ]) {
+      expect(post(o), o).toBe(403);
+    }
+  });
+});
 
 describe('browserRequestRefusal', () => {
   const at = { port: 4321 };

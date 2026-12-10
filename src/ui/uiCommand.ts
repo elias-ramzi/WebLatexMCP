@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { existsSync } from 'node:fs';
+import type { ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { resolveWorkspace, quoteEnvValue } from '../config.js';
@@ -12,11 +13,13 @@ import { readUiInfo, removeUiInfo, writeUiInfo } from './uiFiles.js';
 import { UiServer, type UiDevState } from './uiServer.js';
 import {
   CHILD_ENV,
+  DEV_CHAT,
   DevReloader,
   devSystemPrompt,
   ERROR_ENV,
   findDevRepo,
   liveStep,
+  PageWatcher,
   RELOAD_EXIT,
   sourceRev,
   superviseUi,
@@ -25,6 +28,7 @@ import {
   WATCH_ENV,
 } from './devMode.js';
 import {
+  BuildWatcher,
   buildEntry,
   defaultLiveDir,
   goodDir,
@@ -33,6 +37,7 @@ import {
   liveStatus,
   liveSystemPrompt,
   prepareLive,
+  type BuildState,
   type LiveStatus,
 } from './liveMode.js';
 
@@ -163,17 +168,46 @@ async function superviseLive(
   }
   const good = goodDir(workspaceRoot);
   const kept = buildEntry(good);
+  let running: ChildProcess | undefined;
+  const tell = (state: BuildState): void => {
+    if (running?.connected) running.send({ build: state }, () => undefined);
+  };
+  const builder = new BuildWatcher(dir, (state) => {
+    if (state.problem) io.err(`web-latex-mcp ui: ${state.problem}\n`);
+    else if (state.errors) {
+      io.err(`Live mode: not built, ${state.errors} type error(s): ${state.first ?? ''}\n`);
+    }
+    tell(state);
+  });
+  // Until superviseUi handles the signals: a stop during the first build leaves no compiler behind.
+  const quit = (): void => {
+    builder.stop();
+    process.exit(130);
+  };
+  const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
+  for (const sig of signals) process.on(sig, quit);
+  io.out('Live mode: building the worktree (then again on each save)…\n');
+  await builder.start();
+  for (const sig of signals) process.off(sig, quit);
   io.out(`Live mode: the UI runs from ${dir} (branch ${LIVE_BRANCH}).\n`);
-  return superviseUi(
-    {
-      entry,
-      args: liveChildArgs(args, repo, dir),
-      open: parsed.open,
-      keep: () => keepBuild(dir, good),
-      ...(existsSync(kept) ? { lastGood: kept } : {}),
-    },
-    io,
-  );
+  try {
+    return await superviseUi(
+      {
+        entry,
+        args: liveChildArgs(args, repo, dir),
+        open: parsed.open,
+        keep: () => keepBuild(dir, good),
+        onReady: (child) => {
+          running = child;
+          tell(builder.state);
+        },
+        ...(existsSync(kept) ? { lastGood: kept } : {}),
+      },
+      io,
+    );
+  } finally {
+    builder.stop();
+  }
 }
 
 export function pageUrl(port: number, token: string): string {
@@ -290,18 +324,37 @@ export async function runUi(args: string[], io: UiIo): Promise<number> {
         }
       : {}),
   });
+  const staticDir = path.join(packageRoot(), 'ui');
+  // Open pages reload on a change of their files, whatever the papers' chats are doing.
+  const page = child
+    ? new PageWatcher(
+        staticDir,
+        () =>
+          (holder.reloader?.pending ?? false) ||
+          ['starting', 'working', 'waiting'].includes(chats.status(DEV_CHAT)),
+      )
+    : undefined;
+  let build: BuildState | undefined;
+  if (child) {
+    process.on('message', (msg: unknown) => {
+      const m = msg as { build?: BuildState } | null;
+      if (m?.build) build = m.build;
+    });
+  }
   const dev: UiDevState | undefined = child
     ? {
         ...(found.repo ? { repo: found.repo } : {}),
         ...(found.problem ? { problem: found.problem } : {}),
         ...(io.env[ERROR_ENV] ? { error: io.env[ERROR_ENV] } : {}),
         pending: () => holder.reloader?.pending ?? false,
+        ...(page ? { page: () => page.rev } : {}),
+        build: () => build,
         ...(liveDir ? { live: cachedLiveStatus(liveDir) } : {}),
       }
     : undefined;
   const server = new UiServer({
     token,
-    staticDir: path.join(packageRoot(), 'ui'),
+    staticDir,
     backend: daemon,
     papers: new PaperMetaStore(workspaceRoot),
     chats,
@@ -353,9 +406,11 @@ export async function runUi(args: string[], io: UiIo): Promise<number> {
         () => resolve('reload'),
       );
       holder.reloader.start();
+      page?.start();
     }
   });
   holder.reloader?.stop();
+  page?.stop();
   chats.stopAll();
   await server.close();
   await daemon.close();

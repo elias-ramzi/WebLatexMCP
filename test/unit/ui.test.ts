@@ -1,8 +1,10 @@
 import { describe, expect, it, afterEach } from 'vitest';
 import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { mkdtemp, readFile, rm, mkdir, writeFile } from 'node:fs/promises';
+import { pathToFileURL } from 'node:url';
+import { mkdtemp, readdir, readFile, rm, mkdir, writeFile } from 'node:fs/promises';
 import {
   PaperMetaStore,
   UiInputError,
@@ -615,13 +617,20 @@ describe('UiServer', () => {
           })
         ).status,
       ).toBe(421);
-      const foreign = await req(port, {
-        path: '/api/papers',
-        method: 'POST',
-        headers: { ...auth, origin: 'http://evil.example' },
-        body: { op: 'group-add', name: 'x' },
-      });
-      expect(foreign.status).toBe(403);
+      // Reached through a forwarded port, the browser names that one, in `Host` and `Origin` both.
+      const forwarded = { ...auth, host: 'localhost:50123' };
+      expect((await req(port, { path: '/api/state', headers: forwarded })).status).toBe(200);
+      const add = (headers: Record<string, string>): Promise<{ status: number }> =>
+        req(port, {
+          path: '/api/papers',
+          method: 'POST',
+          headers,
+          body: { op: 'group-add', name: 'x' },
+        });
+      expect((await add({ ...forwarded, origin: 'http://localhost:50123' })).status).toBe(200);
+      expect((await add({ ...forwarded, origin: 'http://localhost:50124' })).status).toBe(403);
+      expect((await add({ ...forwarded, origin: 'http://127.0.0.1:50123' })).status).toBe(403);
+      expect((await add({ ...auth, origin: 'http://evil.example' })).status).toBe(403);
       const form = await req(port, {
         path: '/api/papers',
         method: 'POST',
@@ -663,7 +672,7 @@ describe('UiServer', () => {
       });
       expect(unknown.status).toBe(404);
       const v = await req(port, { path: '/api/viewer?paper=p', headers: auth });
-      expect(v.body).toEqual({ url: 'http://127.0.0.1:9/p/p', rootFile: 'main.tex' });
+      expect(v.body).toEqual({ path: '/p/p', rootFile: 'main.tex' });
       expect(calls).toContain('viewer {"project":"p","target":"vscode"}');
       const chat = await req(port, { path: '/api/chat?paper=p', headers: auth });
       expect(chat.body).toMatchObject({ items: [], status: 'off', asks: [] });
@@ -694,6 +703,154 @@ describe('UiServer', () => {
     } finally {
       await srv.close();
     }
+  });
+
+  describe('the viewer through the UI’s port', () => {
+    interface Seen {
+      method?: string;
+      url?: string;
+      headers: http.IncomingHttpHeaders;
+      body: string;
+    }
+    async function fakeViewer(): Promise<{
+      port: number;
+      seen: Seen[];
+      close: () => Promise<void>;
+    }> {
+      const seen: Seen[] = [];
+      const s = http.createServer((q, a) => {
+        let body = '';
+        q.on('data', (c) => (body += c));
+        q.on('end', () => {
+          seen.push({ method: q.method, url: q.url, headers: q.headers, body });
+          a.writeHead(q.url === '/p/p/version' ? 404 : 200, {
+            'content-type': 'text/x-viewer',
+            'content-security-policy': "default-src 'none'",
+          });
+          a.end(`at ${q.url}`);
+        });
+      });
+      await new Promise<void>((ok) => s.listen(0, '127.0.0.1', ok));
+      return {
+        port: (s.address() as AddressInfo).port,
+        seen,
+        close: () =>
+          new Promise<void>((ok) => {
+            s.closeAllConnections();
+            s.close(() => ok());
+          }),
+      };
+    }
+    function backendOn(at: { port: number; fails?: boolean }): {
+      backend: UiServerOptions['backend'];
+      asked: unknown[];
+    } {
+      const asked: unknown[] = [];
+      return {
+        asked,
+        backend: {
+          async call(name, args) {
+            if (name !== 'viewer') {
+              return {
+                structured: { projects: [{ project: 'p', mode: 'local', cloned: true }] },
+                text: '',
+                isError: false,
+              };
+            }
+            asked.push(args?.project);
+            return at.fails
+              ? { structured: undefined, text: 'no port', isError: true }
+              : {
+                  structured: { url: `http://127.0.0.1:${at.port}/p/p` },
+                  text: '',
+                  isError: false,
+                };
+          },
+        },
+      };
+    }
+
+    it('passes pages, assets and comments through, without the token', async () => {
+      const viewer = await fakeViewer();
+      const { backend, asked } = backendOn({ port: viewer.port });
+      const { srv, port } = await server({ backend });
+      try {
+        // An asset first, the port not known yet: any paper tells it.
+        const asset = await req(port, { path: '/pdfjs/build/pdf.mjs?x=1' });
+        expect(asset).toMatchObject({ status: 200, body: 'at /pdfjs/build/pdf.mjs?x=1' });
+        expect(asset.headers['content-security-policy']).toBe("default-src 'none'");
+        expect((await req(port, { path: '/p/p/version' })).status).toBe(404);
+        const host = 'localhost:50123';
+        const post = await req(port, {
+          path: '/p/p/comments',
+          method: 'POST',
+          headers: { ...auth, host, origin: `http://${host}`, cookie: 'a=b' },
+          body: { note: 'é' },
+        });
+        expect(post.status).toBe(200);
+        expect(asked).toEqual(['p']);
+        const last = viewer.seen.at(-1) as Seen;
+        expect(last).toMatchObject({ method: 'POST', url: '/p/p/comments', body: '{"note":"é"}' });
+        // The viewer judges the browser's own Host and Origin.
+        expect(last.headers).toMatchObject({ host, origin: `http://${host}` });
+        expect(last.headers.cookie).toBeUndefined();
+        expect(last.headers['x-wlm-token']).toBeUndefined();
+
+        const before = viewer.seen.length;
+        const foreign = await req(port, {
+          path: '/p/p/comments',
+          method: 'POST',
+          headers: { host, origin: 'http://localhost:9' },
+          body: {},
+        });
+        expect(foreign.status).toBe(403);
+        const rebound = await req(port, { path: '/p/p', headers: { host: 'evil.example' } });
+        expect(rebound.status).toBe(421);
+        expect(viewer.seen.length).toBe(before);
+      } finally {
+        await srv.close();
+        await viewer.close();
+      }
+    });
+
+    it('finds the viewer again after the shared server restarted, even from a removed paper', async () => {
+      const first = await fakeViewer();
+      const at = { port: first.port };
+      const { backend, asked } = backendOn(at);
+      const { srv, port } = await server({ backend });
+      const second = await fakeViewer();
+      try {
+        expect((await req(port, { path: '/p/p' })).status).toBe(200);
+        await first.close();
+        at.port = second.port;
+        const body = await Promise.all([
+          req(port, { path: '/p/gone/pdf' }),
+          req(port, { path: '/p/p/pdf' }),
+        ]);
+        expect(body.map((b) => b.body)).toEqual(['at /p/gone/pdf', 'at /p/p/pdf']);
+        expect(asked).toEqual(['p', 'p']);
+      } finally {
+        await srv.close();
+        await second.close();
+      }
+    });
+
+    it('drops a script’s request when there is no viewer, and asks the tool once', async () => {
+      const { backend, asked } = backendOn({ port: 0, fails: true });
+      const { srv, port } = await server({ backend });
+      try {
+        const page = await req(port, { path: '/p/p' });
+        expect(page.status).toBe(502);
+        expect(page.body).toContain('no port');
+        // A 404 or 502 would read as "no PDF yet", and lose the reader's place.
+        await expect(
+          req(port, { path: '/p/p/version', headers: { 'sec-fetch-dest': 'empty' } }),
+        ).rejects.toThrow();
+        expect(asked).toEqual(['p']);
+      } finally {
+        await srv.close();
+      }
+    });
   });
 
   it('pulls a paper from its remote, and recompiles only when that brought commits', async () => {
@@ -774,14 +931,25 @@ describe('UiServer', () => {
     const st = await req(plain.port, { path: '/api/state', headers: auth });
     expect(st.body.dev).toBeNull();
     expect(st.body.rev).toBeUndefined();
+    expect((await req(plain.port, { path: '/api/rev', headers: auth })).body).toEqual({
+      dev: false,
+    });
     const off = await req(plain.port, { path: `/api/chat?paper=${DEV_CHAT}`, headers: auth });
     expect(off.status).toBe(404);
     expect(off.body.error).toMatch(/dev mode only/);
     await plain.srv.close();
 
     let pending = false;
-    const dev = await server({ rev: 'build-1', dev: { repo: '/r', pending: () => pending } });
+    const page = { page: 'p1', style: 's1' };
+    const dev = await server({
+      rev: 'build-1',
+      dev: { repo: '/r', pending: () => pending, page: () => page, build: () => undefined },
+    });
     pending = true;
+    const rev = await req(dev.port, { path: '/api/rev', headers: auth });
+    expect(rev.body).toEqual({ dev: true, rev: 'build-1', page: 'p1', style: 's1' });
+    expect(dev.calls).toEqual([]);
+    expect((await req(dev.port, { path: '/api/rev' })).status).toBe(401);
     const st2 = await req(dev.port, { path: '/api/state', headers: auth });
     expect(st2.body.rev).toBe('build-1');
     expect(st2.body.dev).toEqual({ chat: true, repo: '/r', pending: true, status: 'off' });
@@ -802,11 +970,12 @@ describe('UiServer', () => {
     await noRepo.srv.close();
 
     const live = { dir: '/r/wt', branch: 'ui-live', ahead: 2, changed: 1 };
+    const build = { errors: 1, first: 'src/a.ts(1,1): error TS1005: x' };
     const liveUi = await server({
-      dev: { repo: '/r/wt', pending: () => false, live: async () => live },
+      dev: { repo: '/r/wt', pending: () => false, live: async () => live, build: () => build },
     });
     const st4 = await req(liveUi.port, { path: '/api/state', headers: auth });
-    expect(st4.body.dev).toMatchObject({ chat: true, repo: '/r/wt', live });
+    expect(st4.body.dev).toMatchObject({ chat: true, repo: '/r/wt', live, build });
     await liveUi.srv.close();
   });
 
@@ -815,6 +984,105 @@ describe('UiServer', () => {
     expect(tokenMatches('abd', 'abc')).toBe(false);
     expect(tokenMatches(undefined, 'abc')).toBe(false);
     expect(pageCsp('n')).toContain('frame-src http://127.0.0.1:* http://localhost:*');
+  });
+});
+
+describe('the page', () => {
+  const root = path.resolve('ui');
+  async function sources(): Promise<{ html: string; css: string; js: Map<string, string> }> {
+    const js = new Map<string, string>();
+    for (const f of await readdir(path.join(root, 'js'))) {
+      js.set(f, await readFile(path.join(root, 'js', f), 'utf8'));
+    }
+    return {
+      html: await readFile(path.join(root, 'index.html'), 'utf8'),
+      css: await readFile(path.join(root, 'app.css'), 'utf8'),
+      js,
+    };
+  }
+
+  it('has every element its scripts look up by id', async () => {
+    const { html, js } = await sources();
+    const ids = new Set([...html.matchAll(/\bid="([\w-]+)"/g)].map((m) => m[1]));
+    const missing: string[] = [];
+    for (const [file, text] of js) {
+      for (const m of text.matchAll(/\$\(['"]#([\w-]+)/g)) {
+        if (!ids.has(m[1])) missing.push(`${file}: #${m[1]}`);
+      }
+    }
+    expect(missing).toEqual([]);
+  });
+
+  it('ships every file its page names', async () => {
+    const { html } = await sources();
+    const names = [...html.matchAll(/(?:href|src)="\/static\/([^"]+)"/g)].map(
+      (m) => m[1] as string,
+    );
+    expect(names).toContain('icon.svg');
+    for (const n of names)
+      expect((await readFile(path.join(root, n))).length, n).toBeGreaterThan(0);
+  });
+
+  it('words the message of a comment’s Claude button from the comments themselves', async () => {
+    const file = path.join(root, 'js', 'comments.js');
+    const { pickComments, commentsMessage } = (await import(pathToFileURL(file).href)) as {
+      pickComments: (list: unknown, ids: unknown) => Array<{ id: string }>;
+      commentsMessage: (comments: unknown[], doc: string | null) => string;
+    };
+    const a = {
+      id: 'c1',
+      number: 1,
+      file: 'main.tex',
+      line: 4,
+      quote: 'very\n good',
+      note: 'How? ',
+    };
+    const b = { id: 'c2', number: 2, page: 3, note: 'Cut this.' };
+    // Only open comments named by id: nothing else the viewer says reaches Claude.
+    expect(pickComments([a, b], ['c2', 'gone', { note: 'x' }])).toEqual([b]);
+    expect(pickComments([a, b], 'c1')).toEqual([]);
+    expect(pickComments({ error: 'x' }, ['c1'])).toEqual([]);
+    expect(commentsMessage([a], null)).toBe(
+      'Address my comment on the PDF:\n\n#1 main.tex:4\n> very good\nHow?\n\n' +
+        'Then compile with resolveComments ["c1"].',
+    );
+    const two = commentsMessage([a, b], 'notes.md');
+    expect(two).toContain('Address my comments on notes.md:');
+    expect(two).toContain('#2 page 3 (no source line found: locate it by its quote)\nCut this.');
+    expect(two).toContain('resolve_comments with ids ["c1","c2"]');
+    expect(commentsMessage([{ ...a, quote: 'q'.repeat(5000) }], null).length).toBeLessThan(600);
+  });
+
+  it('answers the viewer only from its own frame and origin', async () => {
+    const js = (await sources()).js.get('viewer.js');
+    expect(js).toMatch(
+      /e\.source === frame\.contentWindow && view\.url && e\.origin === new URL\(view\.url\)\.origin &&\s*e\.data && e\.data\.type === "wlm-send"/,
+    );
+  });
+
+  it('asks with its own dialogs, never the browser’s', async () => {
+    const { js } = await sources();
+    for (const [file, text] of js) {
+      expect(text.match(/(?<![\w.])(?:confirm|prompt|alert)\(/g) ?? [], file).toEqual([]);
+    }
+  });
+
+  it('frames the viewer under the other loopback name, so it cannot read the page’s token', async () => {
+    const js = (await sources()).js.get('viewer.js');
+    expect(js).toContain('location.hostname === "localhost" ? "127.0.0.1" : "localhost"');
+    expect(js).toContain('viewerOrigin() + r.path');
+  });
+
+  it('declares every colour token and animation its style sheet uses', async () => {
+    const { css } = await sources();
+    const declared = new Set([...css.matchAll(/(?<![\w-])(--[\w-]+)\s*:/g)].map((m) => m[1]));
+    // set by a script, or with a fallback beside its use
+    const given = new Set([...css.matchAll(/var\((--[\w-]+)\s*,/g)].map((m) => m[1]));
+    const used = [...css.matchAll(/var\((--[\w-]+)/g)].map((m) => m[1]);
+    expect(used.filter((v) => !declared.has(v!) && !given.has(v))).toEqual([]);
+    const frames = new Set([...css.matchAll(/@keyframes ([\w-]+)/g)].map((m) => m[1]));
+    const animated = [...css.matchAll(/\bccs-[\w-]+/g)].map((m) => m[0]);
+    expect(animated.filter((a) => !frames.has(a))).toEqual([]);
   });
 });
 
