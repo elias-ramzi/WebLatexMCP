@@ -13,7 +13,8 @@
     /** @type {NodeListOf<HTMLInputElement>} */
     const fields = document.querySelectorAll("textarea, input[type=text]");
     const at = /** @type {HTMLElement | null} */ (document.activeElement);
-    if (at && at.isContentEditable) return true;  // the title, being renamed
+    if (document.documentElement.dataset.unsaved) return true;  // the Source tab saves by itself, in a second
+    if (at && at.isContentEditable && !at.closest("#src-ed")) return true;  // the title, being renamed
     if (document.querySelector(".opt input:checked")) return true;  // (a question's card shows one at a time)
     return [...fields].some((el) => el.id !== "c-input" && el.id !== "dev-input" && el.value.trim() &&
       el.getClientRects().length > 0);

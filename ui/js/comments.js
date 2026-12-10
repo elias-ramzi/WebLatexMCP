@@ -14,6 +14,15 @@ export function pickComments(list, ids) {
   return list.filter((c) => c && typeof c.id === "string" && typeof c.note === "string" && want.has(c.id)).slice(0, SEND_MAX);
 }
 
+/** A selection of the Source tab and what is asked about it.
+ *  @param {{ path: string, from: number, to: number, text: string }} at @param {string} note */
+export function selectionMessage(at, note) {
+  let text = at.text.trim();
+  if (text.length > 2 * QUOTE_MAX) text = text.slice(0, 2 * QUOTE_MAX) + "…";
+  return "In " + at.path + ":" + at.from + (at.to > at.from ? "-" + at.to : "") + "\n" +
+    text.split(/\r?\n/).map((l) => "> " + l).join("\n") + "\n\n" + note.trim();
+}
+
 /** The message: each comment as the user wrote it, where it is, and how to close it.
  *  @param {Comment[]} comments @param {string | null} doc the Markdown document they are on (null: the PDF) */
 export function commentsMessage(comments, doc) {

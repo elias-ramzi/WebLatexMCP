@@ -74,7 +74,7 @@ A paired phone can have Claude run commands on your computer, so the way in is n
 - **One token per phone**, given in exchange for the code and kept in the iPhone's Keychain, on that
   device only. The computer keeps a hash of it.
 - **A short list of calls.** A phone can do what is listed at the top of this page. It cannot add or
-  remove papers, pair another phone, or reach the dev chat.
+  remove papers, open a paper's source files itself, pair another phone, or reach the dev chat.
 - **A browser cannot use it**: a request that comes from a web page is refused.
 
 **Lost your phone?** Press **Remove** beside it in **⚙ → iPhone**: it is refused from its next

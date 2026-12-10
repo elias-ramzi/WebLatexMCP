@@ -18,7 +18,7 @@ import {
   type SharedServices,
 } from '../context.js';
 import { processNonce, withFileLock, LockTimeoutError } from '../lib/fileLock.js';
-import { isScopeOpen } from '../lib/openScopes.js';
+import { isSessionIdHeld } from '../lib/openScopes.js';
 import {
   clientNameIn,
   stripsOutputSchema,
@@ -155,6 +155,10 @@ interface Session {
   hadStream: boolean;
   /** 2026-07-28 requests still being answered (a 2025 session's are its transport's business). */
   inflight: number;
+  /** Accompanies the session of this id rather than being it (`HEADER_COMPANION_OF`). */
+  companion: boolean;
+  /** Does not hold off the daemon's replacement (`HEADER_YIELDS`). */
+  yields: boolean;
   idleTimer?: NodeJS.Timeout;
   closing?: Promise<void>;
 }
@@ -316,13 +320,36 @@ async function serve(
   const fold = (id: string): string => id.toLowerCase();
   const idTaken = (id: string): boolean =>
     reserved.has(fold(id)) ||
-    openSessions().some((s) => fold(s.sessionId) === fold(id)) ||
-    isScopeOpen(config.workspaceRoot, id);
+    openSessions().some((s) => !s.companion && fold(s.sessionId) === fold(id)) ||
+    isSessionIdHeld(config.workspaceRoot, id);
+  /**
+   * The id a new connection runs under, and what reserves it until its session is in the maps. A
+   * companion takes the very id it names, held or not, and reserves nothing anyone could ask for
+   * (no id has a `:`): the session itself may be opening at the same moment.
+   */
+  const assignId = (
+    settings: ReturnType<typeof parseSessionHeaders>,
+    previous?: string,
+  ): { sessionId: string; reservation: string } => {
+    const requested = settings.requestedSessionId;
+    if (settings.companion === true && requested !== undefined) {
+      return { sessionId: requested, reservation: `companion:${randomUUID()}` };
+    }
+    const sessionId =
+      previous !== undefined && !idTaken(previous)
+        ? previous
+        : uniqueSessionId(requested ?? `session-${randomBytes(4).toString('hex')}`, idTaken);
+    return { sessionId, reservation: fold(sessionId) };
+  };
 
   const scheduleIdleExit = (): void => {
     clearTimeout(idleExitTimer);
     idleExitTimer = undefined;
-    if (stopping || openSessions().length > 0 || reserved.size > 0) return;
+    if (stopping || reserved.size > 0) return;
+    const open = openSessions();
+    // Open comments live in this process only, so they hold a replacement off as a session does.
+    const yields = replaceRequested && !shared.comments.hasOpen();
+    if (open.some((s) => !(yields && s.yields))) return;
     if (replaceRequested && !opts.keepAlive) {
       void stop('a newer build asked to replace this one');
       return;
@@ -667,12 +694,8 @@ async function serve(
       log('a newer build asked to replace this daemon; it stops once its last session closes');
       for (const open of openSessions()) open.scope.ctx.config.restartPending = true;
     }
-    const previous = connectionSessionIds.get(connection);
-    const sessionId =
-      previous !== undefined && !idTaken(previous)
-        ? previous
-        : uniqueSessionId(requested ?? `session-${randomBytes(4).toString('hex')}`, idTaken);
-    reserved.add(fold(sessionId));
+    const { sessionId, reservation } = assignId(settings, connectionSessionIds.get(connection));
+    reserved.add(reservation);
     clearTimeout(idleExitTimer);
     let done!: () => void;
     const settled = new Promise<void>((r) => (done = r));
@@ -685,6 +708,7 @@ async function serve(
           ? { defaultProject: settings.defaultProject, defaultProjectExplicit: true }
           : {}),
         ...(settings.credentialOverlay ? { credentialOverlay: settings.credentialOverlay } : {}),
+        ...(settings.companion === true ? { companion: true } : {}),
       });
       Object.assign(scope.ctx.config, {
         extraWritingGuideLoaded: guides.extraWritingGuideLoaded,
@@ -738,6 +762,8 @@ async function serve(
         openStreams: held,
         hadStream: held > 0,
         inflight: 0,
+        companion: settings.companion === true,
+        yields: settings.yields === true,
       };
       if (stopping) {
         await scope.close();
@@ -755,7 +781,7 @@ async function serve(
       );
       return s;
     } finally {
-      reserved.delete(fold(sessionId));
+      reserved.delete(reservation);
       opening.delete(settled);
       done();
       scheduleIdleExit();
@@ -784,11 +810,8 @@ async function serve(
       log('a newer build asked to replace this daemon; it stops once its last session closes');
       for (const open of openSessions()) open.scope.ctx.config.restartPending = true;
     }
-    const sessionId = uniqueSessionId(
-      requested ?? `session-${randomBytes(4).toString('hex')}`,
-      idTaken,
-    );
-    reserved.add(fold(sessionId));
+    const { sessionId, reservation } = assignId(settings);
+    reserved.add(reservation);
     clearTimeout(idleExitTimer);
     let done!: () => void;
     const settled = new Promise<void>((r) => (done = r));
@@ -801,6 +824,7 @@ async function serve(
           ? { defaultProject: settings.defaultProject, defaultProjectExplicit: true }
           : {}),
         ...(settings.credentialOverlay ? { credentialOverlay: settings.credentialOverlay } : {}),
+        ...(settings.companion === true ? { companion: true } : {}),
       });
       // The scope's config is its own copy: what this session was built with.
       Object.assign(scope.ctx.config, {
@@ -846,6 +870,8 @@ async function serve(
         openStreams: 0,
         hadStream: false,
         inflight: 0,
+        companion: settings.companion === true,
+        yields: settings.yields === true,
       };
       // Set before `connect`, which chains its own handler after this one.
       transport.onclose = () => void closeSession(s, 'transport closed');
@@ -859,7 +885,7 @@ async function serve(
         await closeSession(s, 'server stopping');
       }
     } finally {
-      reserved.delete(fold(sessionId));
+      reserved.delete(reservation);
       opening.delete(settled);
       done();
       scheduleIdleExit();

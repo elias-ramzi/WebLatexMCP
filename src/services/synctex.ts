@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { promisify } from 'node:util';
 import { gunzip } from 'node:zlib';
 import { execCapture } from '../lib/exec.js';
-import { synctexEditQuery } from '../lib/synctexReader.js';
+import { synctexEditQuery, synctexViewQuery, type SyncTexView } from '../lib/synctexReader.js';
 import type { ExecResult } from '../lib/exec.js';
 import { climbsOut } from '../lib/paths.js';
 
@@ -25,9 +25,26 @@ const gunzipAsync = promisify(gunzip);
 export const MAX_SYNCTEX_BYTES = 256 * 1024 * 1024;
 
 /**
- * Answer a `synctex edit` query from the files beside `pdfPath` — `<job>.synctex.gz`, else an
- * uncompressed `<job>.synctex` — without the CLI. `null` when neither exists, cannot be read or
- * decompressed within {@link MAX_SYNCTEX_BYTES}, or maps the point nowhere.
+ * The synctex text beside `pdfPath` — `<job>.synctex.gz`, else an uncompressed `<job>.synctex` —
+ * or `null` when neither exists or can be read and decompressed within {@link MAX_SYNCTEX_BYTES}.
+ */
+async function readSyncTex(pdfPath: string): Promise<string | null> {
+  const base = pdfPath.replace(/\.pdf$/i, '');
+  try {
+    const zipped = await readFile(`${base}.synctex.gz`);
+    return (await gunzipAsync(zipped, { maxOutputLength: MAX_SYNCTEX_BYTES })).toString('utf8');
+  } catch {
+    try {
+      return await readFile(`${base}.synctex`, 'utf8');
+    } catch {
+      return null;
+    }
+  }
+}
+
+/**
+ * Answer a `synctex edit` query from the file beside `pdfPath` ({@link readSyncTex}),
+ * without the CLI. `null` when there is none, or it maps the point nowhere.
  */
 export async function resolveInProcess(
   pdfPath: string,
@@ -36,18 +53,8 @@ export async function resolveInProcess(
   x: number,
   y: number,
 ): Promise<SyncTexLocation | null> {
-  const base = pdfPath.replace(/\.pdf$/i, '');
-  let text: string | undefined;
-  try {
-    const zipped = await readFile(`${base}.synctex.gz`);
-    text = (await gunzipAsync(zipped, { maxOutputLength: MAX_SYNCTEX_BYTES })).toString('utf8');
-  } catch {
-    try {
-      text = await readFile(`${base}.synctex`, 'utf8');
-    } catch {
-      return null;
-    }
-  }
+  const text = await readSyncTex(pdfPath);
+  if (text === null) return null;
   const hit = synctexEditQuery(text, page, x, y);
   return hit ? { file: normalizeInput(hit.input, projectDir), line: hit.line } : null;
 }
@@ -138,5 +145,21 @@ export class SyncTexService {
       return resolveInProcess(pdfPath, projectDir, page, x, y);
     }
     return parseSyncTexEdit(res.stdout, projectDir);
+  }
+
+  /**
+   * Where a source line was typeset, or null when the build does not say. Always read in-process:
+   * `synctex view` wants the input spelled as the engine recorded it (`<dir>/./sec/a.tex`), and the
+   * reader can compare the files instead.
+   */
+  async view(
+    pdfPath: string,
+    projectDir: string,
+    file: string,
+    line: number,
+  ): Promise<SyncTexView | null> {
+    const text = await readSyncTex(pdfPath);
+    if (text === null) return null;
+    return synctexViewQuery(text, (input) => normalizeInput(input, projectDir) === file, line);
   }
 }

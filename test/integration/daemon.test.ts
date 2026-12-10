@@ -460,4 +460,105 @@ describe('the daemon', () => {
       },
     };
   }
+
+  describe('a companion of a session (the web UI’s editor)', () => {
+    const COMPANION = { 'x-web-latex-mcp-companion-of': 'paper' };
+    const SESSION = { 'x-web-latex-mcp-session': 'paper' };
+    const id = async (c: Conn): Promise<unknown> =>
+      (await call<{ sessionId: string }>(c, 'server_info', {})).sessionId;
+    const committed = async (dir: string): Promise<string> =>
+      simpleGit(dir).show(['HEAD:main.tex']);
+
+    it('writes as the session does, so one commit carries both', async () => {
+      const { dir, connect } = await setup();
+      const editor = await connect(COMPANION);
+      // Open first, it leaves the id to the session itself, which is not renamed.
+      const claude = await connect(SESSION);
+      expect([await id(editor), await id(claude)]).toEqual(['paper', 'paper']);
+      await call(editor, 'read_file', { path: REL });
+      await call(claude, 'read_file', { path: REL });
+      await call(editor, 'write_file', { path: REL, content: BASE.replace('Beta.', 'B.') });
+
+      // Its reads and writes are not the session's: that one must look again before overwriting.
+      const edit = { path: REL, edits: [{ oldString: 'Alpha.', newString: 'A.' }] };
+      expect(await callError(claude, 'edit_file', edit)).toContain('changed on disk');
+      await call(claude, 'read_file', { path: REL });
+      await call(claude, 'edit_file', edit);
+      expect(
+        await callError(editor, 'write_file', { path: REL, content: BASE.replace('Beta.', 'x') }),
+      ).toContain('changed on disk');
+
+      // Neither is the other's peer; a third session sees one, holding both changes.
+      const other = await connect({ 'x-web-latex-mcp-session': 'other' });
+      const status = await call<{ sessions?: Array<{ sessionId: string }> }>(other, 'status', {});
+      expect(JSON.stringify(status)).toContain('paper');
+      await call(claude, 'commit', { message: 'Both' });
+      expect(await committed(dir)).toBe(BASE.replace('Alpha.', 'A.').replace('Beta.', 'B.'));
+      expect((await simpleGit(dir).status()).isClean()).toBe(true);
+    });
+
+    it('keeps the session’s record while either is open, and its edits for a later one', async () => {
+      const { workspace, dir, connect } = await setup();
+      const record = path.join(sessionDir(workspace, 'demo', 'paper'), 'session.json');
+      const there = (): Promise<boolean> =>
+        access(record).then(
+          () => true,
+          () => false,
+        );
+      const claude = await connect(SESSION);
+      const editor = await connect(COMPANION);
+      await call(editor, 'write_file', { path: REL, content: BASE.replace('Beta.', 'B.') });
+      await claude.transport.terminateSession();
+      await expect.poll(() => isScopeOpen(workspace, 'paper')).toBe(true);
+      expect(await there()).toBe(true);
+      const other = await connect({ 'x-web-latex-mcp-session': 'other' });
+      expect(
+        await callError(other, 'commit', { message: 'm', scope: 'paths', paths: [REL] }),
+      ).toContain('paper');
+      await editor.transport.terminateSession();
+      await expect.poll(() => isScopeOpen(workspace, 'paper')).toBe(false);
+      await expect.poll(there).toBe(false);
+
+      const later = await connect(SESSION);
+      expect(await id(later)).toBe('paper');
+      await call(later, 'commit', { message: 'Later' });
+      expect(await committed(dir)).toContain('B.');
+    });
+
+    it('a session still cannot take the id of an open session', async () => {
+      const { connect } = await setup();
+      await connect(COMPANION);
+      await connect(SESSION);
+      expect(await id(await connect(SESSION))).toBe('paper-2');
+    });
+  });
+
+  describe('a connection that yields (the web UI’s own)', () => {
+    const YIELDS = { 'x-web-latex-mcp-yields': '1' };
+    const NEWER = { 'x-web-latex-mcp-replace-when-idle': '1' };
+    const settled = (d: RunningDaemon): Promise<'stopped' | 'runs'> =>
+      Promise.race([
+        d.stopped.then(() => 'stopped' as const),
+        new Promise<'runs'>((r) => setTimeout(() => r('runs'), 400)),
+      ]);
+
+    it('does not hold off a newer build, once no other session is left', async () => {
+      const { daemon, connect } = await setup();
+      await connect(YIELDS);
+      const plain = await connect();
+      const newer = await connect(NEWER);
+      await newer.transport.terminateSession();
+      expect(await settled(daemon)).toBe('runs');
+      await plain.transport.terminateSession();
+      await expect.poll(() => settled(daemon), { timeout: 10_000 }).toBe('stopped');
+    });
+
+    it('holds the server as any other when no newer build asked', async () => {
+      const { daemon, connect } = await setup({ idleExitMs: 50 });
+      await connect(YIELDS);
+      const plain = await connect();
+      await plain.transport.terminateSession();
+      expect(await settled(daemon)).toBe('runs');
+    });
+  });
 });

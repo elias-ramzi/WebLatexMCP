@@ -11,7 +11,8 @@ export default tseslint.config(
     // a working tree that has ever used it — where it failed `npm run lint` on files nobody
     // committed, making the documented local gate impossible to pass for a reason unrelated to
     // any change. The other three mirror `.gitignore` entries too; this one was simply missed.
-    ignores: ['dist/**', 'node_modules/**', 'coverage/**', 'tmp/**', '.claude/**'],
+    // `ui/vendor/` is a generated bundle (`npm run build:editor`).
+    ignores: ['dist/**', 'node_modules/**', 'coverage/**', 'tmp/**', '.claude/**', 'ui/vendor/**'],
   },
   eslint.configs.recommended,
   ...tseslint.configs.recommended,

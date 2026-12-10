@@ -114,9 +114,12 @@ try {
     <div class="rs" id="arts-rs" title="Drag to resize (double-click: back to the default)"></div>
     <div class="a-top"><nav class="rtabs" aria-label="Right bar">
         <button type="button" id="rt-tex" class="on" title="The live viewer: it reloads on each compile">PDF</button>
+        <button type="button" id="rt-src" title="The paper's files, to edit: saved as you type">Source</button>
       </nav>
+      <button type="button" id="cx-btn" title="Save and compile (Ctrl+S)">Compile</button>
       <button type="button" class="ghost" id="tx-swap" title="Put the PDF on the other side">⇄</button>
       <button type="button" class="ghost" id="a-close" title="Hide (Alt+A)">✕</button></div>
+    <div id="cx-out" role="status" hidden></div>
     <div id="texv">
       <div class="tx-top"><span id="tx-what"></span>
         <button type="button" class="ghost" id="tx-reload" title="Reload the viewer">↻</button>
@@ -125,8 +128,28 @@ try {
         sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-downloads"></iframe>
       <div id="tx-none" hidden></div>
     </div>
+    <div id="srcv" hidden>
+      <div class="tx-top">
+        <button type="button" class="ghost" id="src-file" title="Open another file" aria-haspopup="menu"
+          ><span id="src-name">Open a file</span> ▾</button>
+        <span id="src-state" role="status"></span>
+        <button type="button" class="ghost" id="src-pdf" title="Show this line in the PDF (Ctrl+Enter)" hidden>Show in PDF</button></div>
+      <div id="src-note" hidden></div>
+      <div id="src-ed" hidden></div>
+      <div id="src-none" hidden></div>
+      <button type="button" id="src-ask" class="claude-btn" title="Ask Claude about the selection" aria-label="Ask Claude about the selection" hidden></button>
+    </div>
   </aside>
 </section>
+<div id="src-menu" hidden role="menu" aria-label="The paper's files">
+  <input type="text" id="src-find" placeholder="Find a file" autocomplete="off" spellcheck="false" aria-label="Find a file">
+  <div id="src-list"></div>
+</div>
+<div id="src-say" hidden role="dialog" aria-label="Ask Claude about the selection">
+  <div id="src-say-at"></div>
+  <textarea id="src-say-note" rows="3" placeholder="What should Claude do with it? (Ctrl+Enter sends)"></textarea>
+  <div class="src-btns"><button type="button" id="src-say-go" class="claude-btn"></button></div>
+</div>
 <div id="set-pop" hidden role="dialog" aria-label="Settings">
   <h2>Settings</h2>
   <button type="button" class="set-sec" id="set-theme-head" aria-expanded="false" aria-controls="set-theme">

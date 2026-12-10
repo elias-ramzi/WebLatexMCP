@@ -14,9 +14,18 @@ import { realpathSync } from 'node:fs';
  * simulated process) must see each other's open scopes as live, as two real processes do by pid.
  *
  * Keyed by the workspace (`keys`) and the session id, case-folded. Counted, so two scopes holding one id
- * (refused by the daemon once it assigns ids, §5.2) keep it open until both close.
+ * keep it open until both close: a session and its companions (`SessionOptions.companion`), or two
+ * sessions (refused by the daemon once it assigns ids, §5.2).
  */
 const open = new Map<string, number>();
+/** The same, for the scopes that hold their id: every one but a companion. */
+const held = new Map<string, number>();
+
+function count(map: Map<string, number>, key: string, by: 1 | -1): void {
+  const n = (map.get(key) ?? 0) + by;
+  if (n <= 0) map.delete(key);
+  else map.set(key, n);
+}
 
 /**
  * The keys a workspace is known by: its resolved spelling, and its real path when it resolves.
@@ -38,23 +47,32 @@ function keys(workspaceRoot: string, sessionId: string): string[] {
   return [...forms].map((root) => `${root}\0${id}`);
 }
 
-/** Mark a scope open; returns the function that marks it closed again (once). */
-export function openScope(workspaceRoot: string, sessionId: string): () => void {
-  const held = keys(workspaceRoot, sessionId);
-  for (const k of held) open.set(k, (open.get(k) ?? 0) + 1);
+/**
+ * Mark a scope open; returns the function that marks it closed again (once). A `companion` keeps
+ * the id live without holding it: the session it accompanies can still open under it.
+ */
+export function openScope(
+  workspaceRoot: string,
+  sessionId: string,
+  opts: { companion?: boolean } = {},
+): () => void {
+  const at = keys(workspaceRoot, sessionId);
+  const maps = opts.companion === true ? [open] : [open, held];
+  for (const m of maps) for (const k of at) count(m, k, 1);
   let closed = false;
   return () => {
     if (closed) return;
     closed = true;
-    for (const k of held) {
-      const n = (open.get(k) ?? 1) - 1;
-      if (n <= 0) open.delete(k);
-      else open.set(k, n);
-    }
+    for (const m of maps) for (const k of at) count(m, k, -1);
   };
 }
 
 /** Whether a scope with this id is open in this process on this workspace. */
 export function isScopeOpen(workspaceRoot: string, sessionId: string): boolean {
   return keys(workspaceRoot, sessionId).some((k) => open.has(k));
+}
+
+/** Whether a scope other than a companion holds this id: a new session may not take it then. */
+export function isSessionIdHeld(workspaceRoot: string, sessionId: string): boolean {
+  return keys(workspaceRoot, sessionId).some((k) => held.has(k));
 }

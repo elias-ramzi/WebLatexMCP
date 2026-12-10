@@ -79,6 +79,11 @@ logic lives in services, unit-testable without an MCP client.
   (`serveDiscover`), since the SDK's stdio client probes through a sibling process it kills (no
   `DELETE` on Windows) and Claude Code may probe beside an `initialize`; a probe's session held the
   requested name, and the real one became `<name>-2`.
+  **A companion** (`HEADER_COMPANION_OF`, `SessionOptions.companion`) runs under another session's id
+  without holding it: its writes go to that session's shadow and record, its `FileService` baselines
+  stay its own. The last of a session and its companions to close retracts the record. A connection
+  with `HEADER_YIELDS` (the web UI's own) does not hold off a replacement a newer build asked for,
+  unless a comment is open (comments live in the process).
 - `src/index.ts` — bootstrap: runs a CLI command and exits when given one (`src/cli.ts`), else the
   proxy, else (daemon unreachable, or `--standalone`) `src/standalone.ts`, the stdio server itself:
   resolves auth (may hit the Keychain), builds the context and serves stdio through `serveStdio`
@@ -912,6 +917,20 @@ surfaced copy even for a registered root with no build (`compile`'s hint says `s
   `mcp__web-latex-mcp__*` through; everything else goes to `canUseTool`, then a card in the page.
   **The daemon token goes in the child's env (`TOKEN_VAR`), referenced as `${VAR}` in the MCP
   header**: the SDK passes `--mcp-config` on the command line, which any local user can read.
+- **The Source tab writes through the tools, as a companion of the paper's chat** (`SourceFiles`,
+  `src/ui/sourceFiles.ts`; `DaemonClient` with `companionOf: uiSessionId(paper)`), so the user's edits
+  and Claude's are one commit. `DaemonClient` checks `server_info`'s `sessionId` and refuses a daemon
+  too old to know the header: the edits would be a session's that never commits. A save is read →
+  `merge3` → `write_file`, started over when that refuses; its `write_file` is called with
+  `retry: false` (a new connection has no baseline, so it would write unchecked). Only `stat` looks at
+  the folder, for a file `read_file` already showed.
+- **The editor's text is the file's, byte for byte**: one line separator is set per file (`\r\n` only
+  when every line has it), so any other ending stays a character. What comes back from a save is applied
+  as a diff mapped through what was typed since (`put`, `ui/js/source.js`), marked remote and kept out
+  of the undo history. `ui/vendor/codemirror.js` is generated: `npm run build:editor`
+  (`scripts/editor-entry.mjs`) after changing a `@codemirror` version, and commit both.
+- **SyncTeX is served by the viewer** (`/p/<id>/synctex/edit|view`); `view` (line → page) is read
+  in-process only (`synctexViewQuery`). The viewer posts the point of a double-click, never a path.
 - **Sidebar metadata (`.ui/papers.json`, `PaperMetaStore`) stays out of `registry.json`.** Its maps
   are null-prototype; names are judged by `cleanName` (no control or bidi characters).
 - **Dev mode (`ui --dev`, `src/ui/devMode.ts`)**: `superviseUi` runs the UI as a child and restarts it

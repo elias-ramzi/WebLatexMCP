@@ -175,3 +175,120 @@ export function synctexEditQuery(
   }
   return near ? located(near) : null;
 }
+
+/** A rectangle on a page, in PDF points from the page's top-left corner. */
+export interface PdfRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/** Where a source line was typeset: the first page that shows it, and its output lines there. */
+export interface SyncTexView {
+  page: number;
+  rects: PdfRect[];
+  /** The line actually found: the asked one, or the nearest that typeset something. */
+  line: number;
+}
+
+/** Output lines returned for one source line: a paragraph written on one line fills a page at most. */
+const MAX_VIEW_RECTS = 80;
+
+/**
+ * The other direction: where `line` of the input(s) `isInput` accepts was typeset. A line that
+ * typeset nothing (a comment, a blank, a `\\begin`) answers with the next one that did, else the one
+ * before. `null` when the file put nothing in the PDF. Like the query above it reads the file
+ * rather than port the CLI's algorithm: every leaf carries its source line, and the hbox around it
+ * is the output line to show.
+ */
+export function synctexViewQuery(
+  text: string,
+  isInput: (input: string) => boolean,
+  line: number,
+): SyncTexView | null {
+  const tags = new Set<number>();
+  let unit = 1;
+  let mag = 1000;
+  let xOff = 0;
+  let yOff = 0;
+  let page = 0;
+  const stack: Array<Rect | undefined> = [];
+  interface Rect {
+    h: number;
+    v: number;
+    w: number;
+    ht: number;
+    dp: number;
+  }
+  /** Source line → its first page, and the output lines on it. */
+  const found = new Map<number, { page: number; boxes: Set<Rect> }>();
+
+  for (const l of text.split(/\r?\n/)) {
+    const c = l[0];
+    if (c === 'I' || c === 'U' || c === 'M' || c === 'X' || c === 'Y') {
+      const input = /^Input:(\d+):(.*)$/.exec(l);
+      if (input) {
+        if (input[2] && isInput(input[2])) tags.add(Number(input[1]));
+        continue;
+      }
+      const kv = /^(Unit|Magnification|X Offset|Y Offset):(-?[\d.]+)$/.exec(l);
+      if (!kv) continue;
+      const n = Number(kv[2]);
+      if (kv[1] === 'Unit') unit = n || 1;
+      else if (kv[1] === 'Magnification') mag = n || 1000;
+      else if (kv[1] === 'X Offset') xOff = n;
+      else yOff = n;
+      continue;
+    }
+    if (c === '{') {
+      page = Number(l.slice(1));
+      stack.length = 0;
+      continue;
+    }
+    if (c === ')' || c === ']') {
+      stack.pop();
+      continue;
+    }
+    const m = RECORD.exec(l);
+    if (!m) continue;
+    const kind = m[1];
+    if (kind === '(' || kind === '[') {
+      const box: Rect = {
+        h: Number(m[4]),
+        v: Number(m[5]),
+        w: Number(m[6] ?? 0),
+        ht: Number(m[7] ?? 0),
+        dp: Number(m[8] ?? 0),
+      };
+      stack.push(kind === '(' ? box : undefined);
+      continue;
+    }
+    const at = Number(m[3]);
+    if (at <= 0 || !tags.has(Number(m[2]))) continue;
+    const box = stack[stack.length - 1];
+    if (!box || box.w <= 0) continue;
+    const seen = found.get(at);
+    if (!seen) found.set(at, { page, boxes: new Set([box]) });
+    else if (seen.page === page && seen.boxes.size < MAX_VIEW_RECTS) seen.boxes.add(box);
+  }
+
+  let best: number | undefined;
+  for (const at of found.keys()) {
+    if (best === undefined) best = at;
+    else if (at >= line ? best < line || at < best : best < line && at > best) best = at;
+  }
+  const hit = best === undefined ? undefined : found.get(best);
+  if (best === undefined || !hit) return null;
+  const scale = (unit * mag) / 1000 / SP_PER_BP;
+  return {
+    page: hit.page,
+    line: best,
+    rects: [...hit.boxes].map((b) => ({
+      x: b.h * scale + xOff / SP_PER_BP,
+      y: (b.v - b.ht) * scale + yOff / SP_PER_BP,
+      w: b.w * scale,
+      h: (b.ht + b.dp) * scale,
+    })),
+  };
+}

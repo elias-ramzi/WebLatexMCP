@@ -20,6 +20,17 @@ export const HEADER_REPLACE_WHEN_IDLE = 'x-web-latex-mcp-replace-when-idle';
 /** The client's `WEB_LATEX_MCP_APPROVALS` (`src/lib/approvals.ts`): per session, like the next. */
 export const HEADER_APPROVALS = 'x-web-latex-mcp-approvals';
 /**
+ * The session this connection accompanies, in place of {@link HEADER_SESSION}: its writes are
+ * recorded as that session's (`SessionOptions.companion`). The web UI's editor sends it.
+ */
+export const HEADER_COMPANION_OF = 'x-web-latex-mcp-companion-of';
+/**
+ * `1`: this connection reconnects by itself and minds no restart, so it does not hold off the
+ * replacement of the daemon by a newer build. The web UI's own connections, always open while it
+ * runs, would otherwise keep an old build running for as long as it does.
+ */
+export const HEADER_YIELDS = 'x-web-latex-mcp-yields';
+/**
  * The proxy's connection id: random, one per proxy process, sent on every request. Protocol
  * revision 2026-07-28 has no `Mcp-Session-Id` (every request stands alone), so this is what ties
  * a 2026 client's requests to one session scope on the daemon (#288). A 2025 session is keyed by
@@ -63,6 +74,10 @@ export interface SessionSettings {
   replaceWhenIdle?: boolean;
   /** How this session approves a guarded change; absent → the daemon's own setting. */
   approvals?: ApprovalsMode;
+  /** `requestedSessionId` is a session to accompany, not to be ({@link HEADER_COMPANION_OF}). */
+  companion?: boolean;
+  /** Does not hold off a newer build ({@link HEADER_YIELDS}). */
+  yields?: boolean;
 }
 
 export class SessionHeaderError extends Error {
@@ -96,7 +111,15 @@ export function parseSessionHeaders(
     ignoredEnv: [],
   };
 
-  const session = one(headers, HEADER_SESSION);
+  const companionOf = one(headers, HEADER_COMPANION_OF);
+  const named = one(headers, HEADER_SESSION);
+  if (companionOf !== undefined && named !== undefined) {
+    throw new SessionHeaderError(
+      `${HEADER_COMPANION_OF} and ${HEADER_SESSION} were both sent: a connection is a session or ` +
+        'accompanies one.',
+    );
+  }
+  const session = companionOf ?? named;
   if (session !== undefined) {
     // The proxy sends its own WEB_LATEX_MCP_SESSION, judged by the same rules as in stdio — but
     // here a value it would have to rewrite is refused: the client named a session and must get
@@ -114,7 +137,9 @@ export function parseSessionHeaders(
       );
     }
     settings.requestedSessionId = session;
+    if (companionOf !== undefined) settings.companion = true;
   }
+  if (one(headers, HEADER_YIELDS) === '1') settings.yields = true;
 
   const project = one(headers, HEADER_DEFAULT_PROJECT);
   if (project !== undefined && project.trim() !== '') {
