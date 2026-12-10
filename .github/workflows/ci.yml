@@ -202,8 +202,17 @@ jobs:
       # `/usr/bin/bibtex` itself: texlive-binaries ships only `bibtex.original` and its post-install
       # makes the command an update-alternatives link, so a cache hit has no `bibtex` and latexmk
       # stops at the bibliography step with no .blg.
+      # Since v2 the action caches the packages' own files only, so the lists those commands read are
+      # missing too: tex-common's dpkg trigger writes them (formats, font maps, hyphenation) from the
+      # fragments under /var/lib/tex-common, and no trigger runs on a restore. `fmtutil-sys --all`
+      # then builds 0 formats and still exits 0. The update-* commands are the trigger's own. The
+      # last check stops here, with the reason, what would otherwise be every smoke failing.
       - name: Refresh TeX Live databases
         run: |
+          sudo update-texmf
+          sudo update-updmap
+          sudo update-language
+          sudo update-fmtutil
           sudo mktexlsr
           sudo updmap-sys
           sudo fmtutil-sys --all
@@ -211,5 +220,9 @@ jobs:
             sudo update-alternatives --install /usr/bin/bibtex bibtex /usr/bin/bibtex.original 100
           fi
           bibtex --version | head -1
+          if ! test -s /var/lib/texmf/web2c/pdftex/pdflatex.fmt; then
+            echo '::error::TeX Live has no pdflatex format: the restored packages are incomplete.'
+            exit 1
+          fi
       - run: npm ci
       - run: npm run test:smoke
