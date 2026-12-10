@@ -18,3 +18,8 @@ updates:
     groups:
       actions:
         patterns: ['*']
+    ignore:
+      # v2 restores TeX Live without what dpkg's triggers generate, so pdflatex has no format on
+      # every cache hit (see the tex-smoke job in ci.yml).
+      - dependency-name: awalsh128/cache-apt-pkgs-action
+        update-types: ['version-update:semver-major']

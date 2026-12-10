@@ -188,8 +188,12 @@ jobs:
       # lastpage or lipsum.) Cached with
       # cache-apt-pkgs-action so warm runs restore the .debs instead of re-downloading; bump
       # `version` to bust the cache.
+      # Stay on v1 (dependabot.yml skips v2). v2 caches the packages' own files only, not what
+      # dpkg's triggers write after an install: the lists of formats, font maps and hyphenation
+      # patterns. Running the triggers' commands by hand is not enough: update-language refuses,
+      # since the dpkg database is not restored either. A cache miss passes, every hit fails.
       - name: Set up TeX Live
-        uses: awalsh128/cache-apt-pkgs-action@e229f87d784465340debff6031d8a0debd72b2ee # v2.0.3
+        uses: awalsh128/cache-apt-pkgs-action@553a35bb8ebd9fcabcb1c9451aa4c98e1b4ca8a9 # v1.6.3
         with:
           packages: latexmk texlive-latex-base texlive-latex-recommended texlive-fonts-recommended texlive-pictures texlive-xetex
           version: 1.2
@@ -202,17 +206,10 @@ jobs:
       # `/usr/bin/bibtex` itself: texlive-binaries ships only `bibtex.original` and its post-install
       # makes the command an update-alternatives link, so a cache hit has no `bibtex` and latexmk
       # stops at the bibliography step with no .blg.
-      # Since v2 the action caches the packages' own files only, so the lists those commands read are
-      # missing too: tex-common's dpkg trigger writes them (formats, font maps, hyphenation) from the
-      # fragments under /var/lib/tex-common, and no trigger runs on a restore. `fmtutil-sys --all`
-      # then builds 0 formats and still exits 0. The update-* commands are the trigger's own. The
-      # last check stops here, with the reason, what would otherwise be every smoke failing.
+      # The last check stops here, with the reason, what would otherwise be every smoke failing:
+      # `fmtutil-sys --all` exits 0 even when it builds no format.
       - name: Refresh TeX Live databases
         run: |
-          sudo update-texmf
-          sudo update-updmap
-          sudo update-language
-          sudo update-fmtutil
           sudo mktexlsr
           sudo updmap-sys
           sudo fmtutil-sys --all
