@@ -91,6 +91,23 @@ A message sent while Claude works reaches it at its next step. With the box empt
 interrupts Claude instead (**Esc** does not, as in cc-servers). **Reset conversation…**, in the paper's menu (the **⌄** by its title, or its **⋯** in the side
 bar), starts afresh; the old conversation is set aside on disk, not deleted.
 
+## Comments on the PDF
+
+Select text in the PDF, press **💬 Comment** and write a note, as in the browser viewer. The
+Claude button (the white spark on orange) sends it to the paper's Claude, beside you:
+
+- **in the note's box**, it saves the note and sends it at once;
+- **in the list** (💬 in the PDF's bar), it sends that comment. Its spark is an outline once Claude
+  has the comment, and is filled again when you edit the note;
+- **Send all**, over the list, sends every comment Claude has not had yet.
+
+The message shows in the chat: each comment with its place in the source, the text you selected and
+your note. Claude makes the change, compiles, and the comment closes once the build succeeds. While
+Claude works, it reads the message at its next step. **Save** alone keeps a comment for later.
+
+In a browser tab of its own the viewer has no Claude beside it: there, **📋 Ask Claude** copies a
+prompt to paste.
+
 ## The side bar
 
 - **+ Add paper** registers a project, through `register_project` and all its checks. You give a

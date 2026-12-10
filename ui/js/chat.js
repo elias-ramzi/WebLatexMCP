@@ -567,6 +567,25 @@ export async function chatSend() {
   if (chat.picker.on && pickerKey({ key: "Enter", preventDefault() {} })) return;
   const working = !!chat.last && (chat.last.status === "working" || chat.last.status === "waiting");
   liftText(input);
+  input.value = "";
+  saveDraft();
+  growInput();
+  pickerClose();
+  try { await postText(text, working); } catch (e) {
+    if (!input.value) { input.value = text; growInput(); saveDraft(); }
+    flash(/** @type {Error} */ (e).message, 8000);
+  }
+}
+
+/** Send text to the paper's Claude without touching the message box (the viewer's Claude buttons).
+ *  @param {string} text */
+export async function chatSay(text) {
+  if (!chat.paper) throw new Error("no paper is open");
+  await postText(text, !!chat.last && (chat.last.status === "working" || chat.last.status === "waiting"));
+}
+
+/** @param {string} text @param {boolean} working */
+async function postText(text, working) {
   const isCmd = /^\/[\w:-]+(\s|$)/.test(text.trim());
   if (!isCmd) {
     const pending = userBubble(text, working ? "Claude reads it at its next step" : "", true);
@@ -576,10 +595,6 @@ export async function chatSend() {
     $("#c-log").append(pending);
     chat.pending.push({ text: text.trim(), el: pending });
   }
-  input.value = "";
-  saveDraft();
-  growInput();
-  pickerClose();
   const sc = $("#c-scroll");
   chat.stick = true;
   sc.scrollTo({ top: sc.scrollHeight, behavior: smooth() });
@@ -589,8 +604,7 @@ export async function chatSend() {
   } catch (e) {
     const p = chat.pending.find((x) => x.text === text.trim());
     if (p) { p.el.remove(); chat.pending = chat.pending.filter((x) => x !== p); }
-    if (!input.value) { input.value = text; growInput(); saveDraft(); }
-    flash(/** @type {Error} */ (e).message, 8000);
+    throw e;
   }
 }
 

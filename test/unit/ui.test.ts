@@ -3,6 +3,7 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { mkdtemp, readdir, readFile, rm, mkdir, writeFile } from 'node:fs/promises';
 import {
   PaperMetaStore,
@@ -1020,6 +1021,43 @@ describe('the page', () => {
     expect(names).toContain('icon.svg');
     for (const n of names)
       expect((await readFile(path.join(root, n))).length, n).toBeGreaterThan(0);
+  });
+
+  it('words the message of a comment’s Claude button from the comments themselves', async () => {
+    const file = path.join(root, 'js', 'comments.js');
+    const { pickComments, commentsMessage } = (await import(pathToFileURL(file).href)) as {
+      pickComments: (list: unknown, ids: unknown) => Array<{ id: string }>;
+      commentsMessage: (comments: unknown[], doc: string | null) => string;
+    };
+    const a = {
+      id: 'c1',
+      number: 1,
+      file: 'main.tex',
+      line: 4,
+      quote: 'very\n good',
+      note: 'How? ',
+    };
+    const b = { id: 'c2', number: 2, page: 3, note: 'Cut this.' };
+    // Only open comments named by id: nothing else the viewer says reaches Claude.
+    expect(pickComments([a, b], ['c2', 'gone', { note: 'x' }])).toEqual([b]);
+    expect(pickComments([a, b], 'c1')).toEqual([]);
+    expect(pickComments({ error: 'x' }, ['c1'])).toEqual([]);
+    expect(commentsMessage([a], null)).toBe(
+      'Address my comment on the PDF:\n\n#1 main.tex:4\n> very good\nHow?\n\n' +
+        'Then compile with resolveComments ["c1"].',
+    );
+    const two = commentsMessage([a, b], 'notes.md');
+    expect(two).toContain('Address my comments on notes.md:');
+    expect(two).toContain('#2 page 3 (no source line found: locate it by its quote)\nCut this.');
+    expect(two).toContain('resolve_comments with ids ["c1","c2"]');
+    expect(commentsMessage([{ ...a, quote: 'q'.repeat(5000) }], null).length).toBeLessThan(600);
+  });
+
+  it('answers the viewer only from its own frame and origin', async () => {
+    const js = (await sources()).js.get('viewer.js');
+    expect(js).toMatch(
+      /e\.source === frame\.contentWindow && view\.url && e\.origin === new URL\(view\.url\)\.origin &&\s*e\.data && e\.data\.type === "wlm-send"/,
+    );
   });
 
   it('asks with its own dialogs, never the browser’s', async () => {

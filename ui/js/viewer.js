@@ -3,6 +3,8 @@
 // cc-servers frames it in its LaTeX tab. The page's colours go to it as cc-servers sends them to
 // its embedded apps (`cc-theme`), once it says it is ready.
 import { $, h, api, sideStore } from "./dom.js";
+import { chat, chatSay } from "./chat.js";
+import { commentsMessage, pickComments } from "./comments.js";
 
 const view = { /** @type {string | null} */ paper: null, /** @type {string | null} */ url: null, gen: 0, slow: 0, what: "" };
 
@@ -79,14 +81,38 @@ export function sendTheme() {
   frame.contentWindow.postMessage({ type: "cc-theme", vars, scheme: light ? "light" : "dark" }, new URL(view.url).origin);
 }
 
+/** A comment's Claude button was pressed in the viewer: it names comments, and this page reads them and words
+ *  the message. A script in the viewer can then have a comment sent, but not say anything of its own.
+ *  @param {any} m */
+async function sendComments(m) {
+  const frame = $("#tx-frame"), paper = view.paper, to = new URL(view.url || location.href).origin;
+  const answer = (/** @type {object} */ a) => frame.contentWindow && frame.contentWindow.postMessage(
+    { type: "wlm-sent", ids: m.ids, ...a }, to);
+  try {
+    if (!paper || chat.paper !== paper) throw new Error("this paper's chat is not open");
+    const doc = typeof m.document === "string" ? m.document : null;
+    const r = await fetch("/p/" + encodeURIComponent(paper) + (doc ? "/doc/comments?path=" + encodeURIComponent(doc) : "/comments"),
+      { cache: "no-store" });
+    if (!r.ok) throw new Error("the comments could not be read");
+    const picked = pickComments(await r.json(), m.ids);
+    if (!picked.length) throw new Error("no longer open");
+    if (chat.paper !== paper) throw new Error("this paper's chat is not open");
+    await chatSay(commentsMessage(picked, doc));
+    answer({ ids: picked.map((c) => c.id), ok: true });
+  } catch (e) { answer({ ok: false, error: /** @type {Error} */ (e).message }); }
+}
+
 export function wireViewer() {
   window.addEventListener("message", (e) => {
     const frame = $("#tx-frame");
+    if (frame && e.source === frame.contentWindow && view.url && e.origin === new URL(view.url).origin &&
+        e.data && e.data.type === "wlm-send") { sendComments(e.data); return; }
     if (frame && e.source === frame.contentWindow && e.data &&
         (e.data.type === "wlm-ready" || e.data.type === "jz-ready")) {
       clearTimeout(view.slow);
       if (view.url) $("#tx-what").textContent = view.what;
       sendTheme();
+      if (view.url) frame.contentWindow.postMessage({ type: "wlm-host", claude: true }, new URL(view.url).origin);
     }
   });
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => setTimeout(sendTheme, 50));

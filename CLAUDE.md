@@ -883,6 +883,11 @@ surfaced copy even for a registered root with no build (`compile`'s hint says `s
   `ui/js/viewer.js`), never its own origin, where a script could read the token. With no viewer, a
   script's request is dropped, not answered 502: the viewer page reads an error answer as "no PDF
   yet" and loses its place.
+- **The viewer's Claude buttons send ids, never words**: the page answers `wlm-ready` with
+  `wlm-host`, the viewer posts `wlm-send { ids, document }`, and `sendComments` (`ui/js/viewer.js`)
+  reads those comments itself and words the message (`ui/js/comments.js`). So a script in the viewer
+  cannot speak to Claude. Without a `wlm-host` the buttons stay hidden (`EMBED_JS`, `CLAUDE_JS` in
+  `src/services/viewer.ts`, shared by the PDF and document pages).
 - **It reaches projects only through the daemon's tools** (`DaemonClient`: `list_projects`,
   `register_project`, `viewer`), so their guards apply. Its MCP session ends with
   `terminateSession()`; a plain `close()` leaves it open on the daemon. A failed call drops only the

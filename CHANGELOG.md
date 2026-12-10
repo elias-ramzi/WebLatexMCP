@@ -99,6 +99,10 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
   UI's own port, where it had one of its own, and it comes back by itself after the shared server
   restarts. The browser still treats it as another site than the page. See
   [docs/ui.md](docs/ui.md#on-another-machine).
+- **A comment on the PDF can be sent straight to Claude in the web UI.** A Claude button in the
+  note's box saves and sends it, one on each comment of the list sends that comment, and **Send all**
+  sends those Claude has not had yet. Claude gets the place, the text selected and the note, and the
+  comment closes once the fix compiles. See [docs/ui.md](docs/ui.md#comments-on-the-pdf).
 - **The web UI's browser tab shows the WebLatexMCP mark.**
 - **The web UI looks and behaves like today's cc-servers**, which had moved on since the page was
   first built from it.
