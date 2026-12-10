@@ -31,6 +31,8 @@ export async function merge3(
   base: string,
   theirs: string,
   labels?: Merge3Labels,
+  /** Settle a conflict by this side, keeping the rest of both: the result is never `conflicted`. */
+  favor?: 'ours' | 'theirs',
 ): Promise<Merge3Result> {
   // Nothing to reconcile when one side never moved — skip the subprocess entirely.
   if (base === theirs) return { merged: ours, conflicted: false };
@@ -46,6 +48,7 @@ export async function merge3(
       writeFile(path.join(tmp, files.theirs), theirs, 'utf8'),
     ]);
     const args = ['merge-file', '-p'];
+    if (favor) args.push(`--${favor}`);
     if (labels) args.push('-L', labels.ours, '-L', labels.base, '-L', labels.theirs);
     args.push(files.ours, files.base, files.theirs);
 

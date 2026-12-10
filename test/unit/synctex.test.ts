@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { synctexViewQuery } from '../../src/lib/synctexReader.js';
 import path from 'node:path';
 import { normalizeInput, parseSyncTexEdit, SyncTexService } from '../../src/services/synctex.js';
 import type { Runner } from '../../src/services/synctex.js';
@@ -95,5 +96,54 @@ describe('SyncTexService', () => {
         throw new Error('nope');
       }).isAvailable(),
     ).toBe(false);
+  });
+});
+
+describe('synctexViewQuery', () => {
+  const SP = 65781.76; // one PDF point
+  const at = (n: number): number => Math.round(n * SP);
+  const row = (y: number, line: number, tag = 1): string[] => [
+    `(${tag},${line}:${at(100)},${at(y)}:${at(300)},${at(8)},${at(2)}`,
+    `g${tag},${line}:${at(150)},${at(y)}`,
+    ')',
+  ];
+  const text = [
+    'SyncTeX Version:1',
+    'Input:1:/p/./main.tex',
+    'Input:2:/texlive/article.cls',
+    'Unit:1',
+    'Magnification:1000',
+    'X Offset:0',
+    'Y Offset:0',
+    'Content:',
+    '{1',
+    ...row(90, 3, 2),
+    ...row(100, 10),
+    ...row(112, 10),
+    ...row(124, 14),
+    '}1',
+    '{2',
+    'Input:3:/p/./sec/a.tex',
+    ...row(100, 10),
+    ...row(200, 10, 3),
+    '}2',
+  ].join('\n');
+  const main = (i: string): boolean => i === '/p/./main.tex';
+
+  it('gives the output lines of a source line, on its first page', () => {
+    const v = synctexViewQuery(text, main, 10);
+    expect(v).toMatchObject({ page: 1, line: 10 });
+    expect(v?.rects.map((b) => [b.x, b.y, b.w, b.h].map(Math.round))).toEqual([
+      [100, 92, 300, 10],
+      [100, 104, 300, 10],
+    ]);
+    expect(synctexViewQuery(text, (i) => i.endsWith('sec/a.tex'), 10)?.page).toBe(2);
+  });
+
+  it('answers a line that typeset nothing with the next one, else the one before', () => {
+    expect(synctexViewQuery(text, main, 11)?.line).toBe(14);
+    expect(synctexViewQuery(text, main, 1)?.line).toBe(10);
+    expect(synctexViewQuery(text, main, 99)?.line).toBe(14);
+    expect(synctexViewQuery(text, () => false, 10)).toBeNull();
   });
 });

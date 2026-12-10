@@ -12,6 +12,8 @@ import { isViewableDocument, normalizeDocPath, resolveDocLine } from '../lib/doc
 import { splitLines } from '../lib/lines.js';
 import { quoteId } from '../lib/projectId.js';
 import { isLoopbackHost } from '../lib/loopbackHost.js';
+import type { SyncTexView } from '../lib/synctexReader.js';
+import type { SyncTexLocation } from './synctex.js';
 
 /**
  * A lazily-started localhost web server that shows a project's compiled PDF in the browser and
@@ -88,6 +90,10 @@ export interface ViewerDeps {
    * answer 404 "Document viewing is not available.".
    */
   readDocument?(id: string, relPath: string): Promise<ViewerDocument>;
+  /** The source line typeset at a point of the PDF (points from the page's top-left), or null. */
+  sourceAt?(id: string, page: number, x: number, y: number): Promise<SyncTexLocation | null>;
+  /** Where a source line is in the PDF, or null. */
+  pageOf?(id: string, file: string, line: number): Promise<SyncTexView | null>;
   /** Store a fully-resolved document comment (its `line` computed by the viewer from the file). */
   addDocComment?(id: string, input: NewComment): Promise<Comment> | Comment;
 }
@@ -249,10 +255,16 @@ const EMBED_CSS = `  :root[data-embed] html, :root[data-embed] body { background
  * `{type: "wlm-host", claude: true}`, the Claude buttons show, and pressing one posts
  * `{type: "wlm-send", ids, document}`, answered by `{type: "wlm-sent", ids, ok, error?}`. Only ids
  * are sent: the frame reads the comments itself, so this page never words a message to Claude.
+ *
+ * A frame with an editor adds `source: true`: a double-click in the PDF then posts
+ * `{type: "wlm-source", page, x, y}`, Ctrl+S posts `{type: "wlm-compile"}`, and the frame may send
+ * `{type: "wlm-goto", page, rects}` to show a place.
  */
 const EMBED_JS = `
 let claudeHost = null; // the origin of a frame that has a Claude
 let onClaude = () => {}; // set by the comment script: a frame message about it came
+let sourceHost = null; // the origin of a frame that has an editor
+let onGoto = () => {}; // set by the PDF page
 if (new URLSearchParams(location.search).get('embed') === '1' && window.parent !== window) {
   const COLOUR = /^(#[0-9a-fA-F]{3,8}|(rgb|rgba|hsl|hsla)\\([0-9.,%\\s]{1,60}\\))$/;
   window.addEventListener('message', (e) => {
@@ -267,11 +279,19 @@ if (new URLSearchParams(location.search).get('embed') === '1' && window.parent !
   });
   window.addEventListener('message', (e) => {
     if (e.source !== window.parent || !e.data) return;
-    if (e.data.type === 'wlm-host' && e.data.claude === true) {
+    if (e.data.type === 'wlm-host') {
+      if (e.data.source === true) sourceHost = e.origin;
+      if (e.data.claude !== true) return;
       claudeHost = e.origin;
       document.documentElement.dataset.claude = '';
       onClaude(null);
-    } else if (e.data.type === 'wlm-sent' && e.origin === claudeHost) onClaude(e.data);
+    } else if (e.data.type === 'wlm-goto' && e.origin === sourceHost) onGoto(e.data);
+    else if (e.data.type === 'wlm-sent' && e.origin === claudeHost) onClaude(e.data);
+  });
+  window.addEventListener('keydown', (e) => {
+    if (!sourceHost || e.key.toLowerCase() !== 's' || !(e.ctrlKey || e.metaKey) || e.altKey) return;
+    e.preventDefault();
+    window.parent.postMessage({ type: 'wlm-compile' }, sourceHost);
   });
   window.parent.postMessage({ type: 'wlm-ready' }, '*');
 }
@@ -431,6 +451,9 @@ ${COMMENT_CSS}
   .wlm-hl { position: absolute; background: rgba(255, 213, 0, 0.35); border-radius: 2px;
     mix-blend-mode: multiply; transition: background .1s; }
   .wlm-hl.hot { background: rgba(255, 145, 0, 0.6); }
+  .wlm-goto { position: absolute; background: rgba(217, 119, 87, 0.35); border-radius: 2px; pointer-events: none;
+    z-index: 3; animation: wlm-goto 2.2s ease-out forwards; }
+  @keyframes wlm-goto { 60% { opacity: 1; } 100% { opacity: 0; } }
   .wlm-num { color: #e0863a; font-weight: 600; }
 </style></head>
 <body>
@@ -1025,6 +1048,45 @@ function startEdit(item, c) {
     done();
   };
 }
+// --- The editor beside this page (EMBED_JS): double-click -> its source line, and back. ---
+document.addEventListener('dblclick', (e) => {
+  if (!sourceHost || e.button !== 0 || pop.style.display === 'block') return;
+  const pageEl = e.target.closest ? e.target.closest('.page') : null;
+  if (!pageEl || !pageEl.dataset.pageNumber || commentAt(e.clientX, e.clientY)) return;
+  const page = Number(pageEl.dataset.pageNumber);
+  const view = pdfViewer.getPageView(page - 1);
+  if (!view || !view.viewport) return;
+  const r = pageEl.getBoundingClientRect(), vp = view.viewport;
+  const [x, y] = vp.convertToPdfPoint(e.clientX - r.left - pageEl.clientLeft, e.clientY - r.top - pageEl.clientTop);
+  window.getSelection().removeAllRanges(); // the word the double-click took: nobody is commenting on it
+  window.parent.postMessage({ type: 'wlm-source', page, x: x - vp.viewBox[0], y: vp.viewBox[3] - y }, sourceHost);
+});
+onGoto = (m) => {
+  const view = Number.isInteger(m.page) ? pdfViewer.getPageView(m.page - 1) : null;
+  if (!view || !view.viewport || !view.div || !Array.isArray(m.rects)) return;
+  const vp = view.viewport, spots = [];
+  for (const r of m.rects.slice(0, 100)) {
+    if (!r || ![r.x, r.y, r.w, r.h].every(Number.isFinite)) continue;
+    const [ax, ay] = vp.convertToViewportPoint(r.x + vp.viewBox[0], vp.viewBox[3] - r.y);
+    const [bx, by] = vp.convertToViewportPoint(r.x + r.w + vp.viewBox[0], vp.viewBox[3] - r.y - r.h);
+    spots.push([Math.min(ax, bx), Math.min(ay, by), Math.abs(bx - ax), Math.abs(by - ay)]);
+  }
+  if (!spots.length) return;
+  const top = Math.min(...spots.map((s) => s[1]));
+  container.scrollTop += view.div.getBoundingClientRect().top + view.div.clientTop + top
+    - container.getBoundingClientRect().top - container.clientHeight / 3;
+  for (const old of document.querySelectorAll('.wlm-goto')) old.remove();
+  // Once the page is drawn: pdf.js empties a page it starts to render.
+  setTimeout(() => {
+    for (const [x, y, w, h] of spots) {
+      const d = document.createElement('div');
+      d.className = 'wlm-goto';
+      d.style.cssText = 'left:' + x + 'px;top:' + y + 'px;width:' + w + 'px;height:' + h + 'px';
+      d.addEventListener('animationend', () => d.remove());
+      view.div.appendChild(d);
+    }
+  }, 150);
+};
 const SURFACE = null;
 ${CLAUDE_JS}setInterval(refreshComments, 3000);
 refreshComments();
@@ -1863,6 +1925,11 @@ export class ViewerService {
           await this.handleDoc(req, res, id, parts.slice(3).join('/'), url);
           return;
         }
+        // /p/<id>/synctex/edit?page=&x=&y= and /synctex/view?file=&line=
+        if (parts.length === 4 && parts[2] === 'synctex' && method !== 'POST') {
+          await this.sendSyncTex(res, id, parts[3] as string, url.searchParams);
+          return;
+        }
         // The PDF page's routes address the PDF surface only (`null`): document comments live on
         // their own page.
         if (parts.length === 3 && parts[2] === 'comments') {
@@ -1913,6 +1980,45 @@ export class ViewerService {
   private sendJson(res: http.ServerResponse, status: number, body: unknown): void {
     res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
     res.end(JSON.stringify(body));
+  }
+
+  /**
+   * The two directions of SyncTeX. 404 when the build cannot say; what is wrong with the question is
+   * a 400. It gives a line number or a place on a page, never a file's content.
+   */
+  private async sendSyncTex(
+    res: http.ServerResponse,
+    id: string,
+    way: string,
+    q: URLSearchParams,
+  ): Promise<void> {
+    const num = (k: string): number => {
+      const v = q.get(k);
+      return v === null || v.trim() === '' ? NaN : Number(v);
+    };
+    const none = { error: 'The compiled PDF does not say. Compile, then try again.' };
+    if (way === 'edit') {
+      const [page, x, y] = [num('page'), num('x'), num('y')];
+      if (!Number.isInteger(page) || page < 1 || !Number.isFinite(x) || !Number.isFinite(y)) {
+        this.sendJson(res, 400, { error: 'Expected page, x and y.' });
+        return;
+      }
+      const at = (await this.deps.sourceAt?.(id, page, x, y)) ?? null;
+      this.sendJson(res, at ? 200 : 404, at ?? none);
+      return;
+    }
+    if (way === 'view') {
+      const file = q.get('file');
+      const line = num('line');
+      if (!file || !Number.isInteger(line) || line < 1) {
+        this.sendJson(res, 400, { error: 'Expected file and line.' });
+        return;
+      }
+      const at = (await this.deps.pageOf?.(id, file, line)) ?? null;
+      this.sendJson(res, at ? 200 : 404, at ?? none);
+      return;
+    }
+    res.writeHead(404, { 'Content-Type': 'text/plain' }).end(NOT_FOUND);
   }
 
   /** POST /p/<id>/comments — body {page,x,y,quote?,note}; synctex-resolves and stores it. */

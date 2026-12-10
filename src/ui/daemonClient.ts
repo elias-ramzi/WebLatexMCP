@@ -3,8 +3,14 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { getServerVersion } from '../lib/version.js';
 import { credentialVarNames, daemonSpawnEnv, sessionRequestHeaders } from '../proxy/clientEnv.js';
 import { autostartDaemon, findDaemon, type FoundDaemon } from '../proxy/discovery.js';
-import { HEADER_SESSION } from '../daemon/sessionHeaders.js';
+import {
+  HEADER_APPROVALS,
+  HEADER_COMPANION_OF,
+  HEADER_SESSION,
+  HEADER_YIELDS,
+} from '../daemon/sessionHeaders.js';
 import type { DaemonEndpoint } from './chatEngine.js';
+import { UiInputError } from './paperMeta.js';
 
 /**
  * The UI server's own MCP session on the shared server: it lists and registers projects and asks
@@ -19,10 +25,28 @@ export interface ToolAnswer {
   isError: boolean;
 }
 
+export interface CallOptions {
+  /** Call once more on a fresh connection when this one was lost (default true). */
+  retry?: boolean;
+  /** How long to wait for the answer (default {@link CALL_TIMEOUT_MS}). */
+  timeoutMs?: number;
+}
+
+/** A clone or a compile takes minutes; the SDK's own default gives up after one. */
+const CALL_TIMEOUT_MS = 20 * 60_000;
+/** How long a refused connection is not tried again: an open page asks every couple of seconds. */
+const REFUSED_MS = 15_000;
+
 export interface DaemonClientOptions {
   workspaceRoot: string;
   env: NodeJS.ProcessEnv;
   cwd: string;
+  /**
+   * Accompany this session instead of being the UI's own (`SessionOptions.companion`): what is
+   * written through this client is that session's. A shared server too old to know the header would
+   * make it a session of its own, and the edits nobody's commit: the connection is then refused.
+   */
+  companionOf?: string;
   /** Test seams. */
   find?: (workspaceRoot: string) => Promise<FoundDaemon | undefined>;
   start?: (workspaceRoot: string, env: NodeJS.ProcessEnv) => Promise<FoundDaemon>;
@@ -35,6 +59,7 @@ export class DaemonClient {
   private client: Client | undefined;
   private transport: StreamableHTTPClientTransport | undefined;
   private connecting: Promise<Client> | undefined;
+  private refused: { at: number; err: Error } | undefined;
 
   constructor(private readonly opts: DaemonClientOptions) {}
 
@@ -90,30 +115,56 @@ export class DaemonClient {
   }
 
   private async open(): Promise<Client> {
+    if (this.refused && performance.now() - this.refused.at < REFUSED_MS) throw this.refused.err;
+    const { companionOf } = this.opts;
     const ep = await this.endpoint();
     const names = credentialVarNames(this.opts.env, this.opts.workspaceRoot);
     const headers: Record<string, string> = {
       ...sessionRequestHeaders(this.opts.env, names),
       authorization: `Bearer ${ep.token}`,
-      [HEADER_SESSION]: UI_SERVER_SESSION,
+      ...(companionOf !== undefined
+        ? { [HEADER_COMPANION_OF]: companionOf, [HEADER_APPROVALS]: 'flag' }
+        : { [HEADER_SESSION]: UI_SERVER_SESSION }),
+      [HEADER_YIELDS]: '1',
     };
     const transport = new StreamableHTTPClientTransport(new URL(ep.url), {
       requestInit: { headers },
     });
     const client = new Client({ name: 'web-latex-mcp-ui', version: getServerVersion() });
     await client.connect(transport);
+    if (companionOf !== undefined) {
+      const info = await client.callTool({ name: 'server_info', arguments: {} });
+      const { sessionId } = (info.structuredContent ?? {}) as { sessionId?: unknown };
+      if (sessionId !== companionOf) {
+        await transport.terminateSession().catch(() => undefined);
+        await client.close().catch(() => undefined);
+        const err = new UiInputError(
+          'Editing needs a newer shared server than the one running. It is replaced by itself once ' +
+            'no session uses it; `web-latex-mcp daemon restart --force` does it now.',
+        );
+        this.refused = { at: performance.now(), err };
+        throw err;
+      }
+    }
     this.client = client;
     this.transport = transport;
     return client;
   }
 
   /** Call a tool; once more on a fresh connection if the daemon went away meanwhile. */
-  async call(name: string, args: Record<string, unknown> = {}): Promise<ToolAnswer> {
+  async call(
+    name: string,
+    args: Record<string, unknown> = {},
+    opts: CallOptions = {},
+  ): Promise<ToolAnswer> {
     for (let attempt = 0; ; attempt++) {
       let client: Client | undefined;
       try {
         client = await this.connect();
-        const res = (await client.callTool({ name, arguments: args })) as {
+        const res = (await client.callTool(
+          { name, arguments: args },
+          { timeout: opts.timeoutMs ?? CALL_TIMEOUT_MS },
+        )) as {
           content?: Array<{ type?: string; text?: string }>;
           structuredContent?: Record<string, unknown>;
           isError?: boolean;
@@ -129,7 +180,7 @@ export class DaemonClient {
       } catch (err) {
         // Only the connection this call used: another call may have made a new one since.
         if (client && client === this.client) void this.drop();
-        if (attempt >= 1) throw err;
+        if (attempt >= 1 || opts.retry === false) throw err;
       }
     }
   }

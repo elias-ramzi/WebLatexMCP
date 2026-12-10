@@ -5,10 +5,11 @@ import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { resolveWorkspace, quoteEnvValue } from '../config.js';
 import { openBrowser } from '../lib/openBrowser.js';
-import { ChatManager, packageRoot } from './chatEngine.js';
+import { ChatManager, packageRoot, uiSessionId } from './chatEngine.js';
 import { ChatStore } from './chatStore.js';
 import { DaemonClient } from './daemonClient.js';
 import { PaperMetaStore } from './paperMeta.js';
+import { SourceFiles } from './sourceFiles.js';
 import { readUiInfo, removeUiInfo, writeUiInfo } from './uiFiles.js';
 import { UiServer, type UiDevState } from './uiServer.js';
 import {
@@ -352,12 +353,23 @@ export async function runUi(args: string[], io: UiIo): Promise<number> {
         ...(liveDir ? { live: cachedLiveStatus(liveDir) } : {}),
       }
     : undefined;
+  const sources = new SourceFiles({
+    backend: (paper) =>
+      new DaemonClient({
+        workspaceRoot,
+        env: io.env,
+        cwd: io.cwd,
+        companionOf: uiSessionId(paper),
+      }),
+    dir: async (paper) => holder.server?.paperDir(paper),
+  });
   const server = new UiServer({
     token,
     staticDir,
     backend: daemon,
     papers: new PaperMetaStore(workspaceRoot),
     chats,
+    sources,
     workspaceRoot,
     rev: sourceRev(watch ?? fileURLToPath(new URL('../index.js', import.meta.url))),
     ...(dev ? { dev } : {}),
@@ -413,6 +425,7 @@ export async function runUi(args: string[], io: UiIo): Promise<number> {
   page?.stop();
   chats.stopAll();
   await server.close();
+  await sources.close();
   await daemon.close();
   // On a reload the next child takes the same port and token: ui.json stays as it is.
   if (reason === 'stop') await removeUiInfo(workspaceRoot, infoPid);

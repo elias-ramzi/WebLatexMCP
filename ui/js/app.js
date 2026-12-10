@@ -5,6 +5,7 @@ import { $, api, fillIcons, flash, sideStore, S } from "./dom.js";
 import { side, renderSide, toggleSide, openAdd, newGroup, paperMenu, papersOp, paperTitle } from "./side.js";
 import { chat, openChat, wireChat, resetChat } from "./chat.js";
 import { showViewer, wireViewer } from "./viewer.js";
+import { showSource, wireSource } from "./source.js";
 import { wireSettings } from "./settings.js";
 import { DEV, openDev, restoreDev, updateDev, wireDev } from "./dev.js";
 
@@ -86,6 +87,7 @@ function routeDev() {
   openDev(false);
   openChat(DEV);
   showViewer(null);
+  showSource(null);
   $("#tx-what").textContent = "";
   $("#tx-none").hidden = false;
   $("#tx-none").textContent = "The dev chat has no PDF: pick a paper at the left to see one.";
@@ -106,6 +108,7 @@ function route() {
   updateHead();
   openChat(S.paper);
   showViewer(S.paper);
+  showSource(S.paper);
   if (!id) {
     $("#c-log").replaceChildren();
     const home = document.createElement("div");
@@ -118,6 +121,7 @@ function route() {
 
 wireSettings();
 wireViewer();
+wireSource();
 wireChat();
 wireDev();
 $("#s-fold").onclick = toggleSide;

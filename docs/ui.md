@@ -7,7 +7,8 @@
 - **in the middle, Claude**: one conversation per paper, with Claude Code's whole toolset plus the
   web-latex-mcp tools;
 - **at the right, the live PDF**: the server's own viewer, which reloads on each compile. You can
-  comment on it and Claude reads the comments, as in the browser viewer.
+  comment on it and Claude reads the comments, as in the browser viewer. The **Source** tab beside it
+  edits the paper's files.
 
 It runs on top of the [shared server](install/shared-server.md): the UI is a client of it, as a
 Claude Code session is.
@@ -107,6 +108,36 @@ Claude works, it reads the message at its next step. **Save** alone keeps a comm
 
 In a browser tab of its own the viewer has no Claude beside it: there, **📋 Ask Claude** copies a
 prompt to paste.
+
+## The Source tab: edit the files yourself
+
+**Source**, beside **PDF** over the right panel, opens the paper's files in an editor
+([CodeMirror](https://codemirror.net)): LaTeX colours, search (Ctrl+F), undo.
+
+- **The file's name** opens the list of the paper's files; type to filter it. Ctrl+click on an
+  `\input{…}` opens that file.
+- **It saves as you type**, about a second after you stop. The word beside the name says so.
+- **Compile** (or **Ctrl+S**, anywhere in the page) saves, then compiles. Errors are listed over the
+  panel and marked on their lines; a click opens the line, and **Ask Claude** hands them over.
+- **Double-click in the PDF** to open the source of that line. **Show in PDF** (Ctrl+Enter) goes the
+  other way and marks the line. Both follow the last compile: after adding or removing lines,
+  compile first, or the line can be off by as many.
+- **Select some text** and press the Claude button beside it to ask Claude about those lines.
+
+You and Claude can work on the same file at once:
+
+- **What Claude writes shows up** in the editor within a couple of seconds, around what you type.
+  Undo takes back your own typing only.
+- **A save never overwrites what it has not seen.** Changes to different lines are merged. When you
+  both changed the same lines, nothing is written until you choose **Keep mine** or **Take the one
+  on disk**; everything else from both is kept.
+- **Claude must read again a file you changed** before it can write to it.
+- **One commit carries both.** What you type here counts as the changes of this paper's chat, so "commit
+  and push" takes your edits with Claude's, whether Claude was running when you made them or not.
+
+Bibliographies are read-only here (ask Claude for a reference, so that it comes from DBLP or Crossref),
+and so is a file that is not UTF-8. The tab needs a shared server of this version or later: while an
+older one runs, it says so.
 
 ## The side bar
 

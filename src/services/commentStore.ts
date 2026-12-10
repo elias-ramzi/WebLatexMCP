@@ -193,6 +193,11 @@ export class CommentStore {
     return n;
   }
 
+  /** Whether any project has an open comment: they live in this process only. */
+  hasOpen(): boolean {
+    return [...this.byProject.values()].some((list) => list.some((c) => !c.resolved));
+  }
+
   /** Drop all comments for a project; returns how many were removed. */
   clear(project: string): number {
     const n = this.byProject.get(project)?.length ?? 0;

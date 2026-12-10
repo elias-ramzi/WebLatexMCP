@@ -10,6 +10,7 @@ import type { ToolAnswer } from './daemonClient.js';
 import { DEV_CHAT, type PageRev } from './devMode.js';
 import type { BuildState, LiveStatus } from './liveMode.js';
 import { isViewerPath, ViewerProxy } from './viewerProxy.js';
+import type { SaveRequest, SourceFiles } from './sourceFiles.js';
 
 /**
  * The web UI's listener (`web-latex-mcp ui`): the page, its static files, and a JSON API under
@@ -40,6 +41,8 @@ export interface UiServerOptions {
   backend: UiBackend;
   papers: PaperMetaStore;
   chats: ChatManager;
+  /** The Source tab: reading, saving and compiling a paper's files. */
+  sources?: SourceFiles;
   workspaceRoot: string;
   /** Which build the page belongs to: the page reloads itself when it changes (dev mode). */
   rev?: string;
@@ -64,6 +67,8 @@ export interface UiDevState {
 }
 
 const MAX_BODY = 1024 * 1024;
+/** A save may carry both the text it started from and the new one (`read_file` stops at 2 MB). */
+const MAX_FILE_BODY = 12 * 1024 * 1024;
 
 const CONTENT_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -193,7 +198,7 @@ export class UiServer {
       if (!tokenMatches(Array.isArray(given) ? given[0] : given, this.opts.token)) {
         throw new HttpError(401, 'Missing or wrong token: reload the page from its address.');
       }
-      const body = req.method === 'POST' ? await readJson(req) : {};
+      const body = req.method === 'POST' ? await readJson(req, url.pathname === '/api/file' ? MAX_FILE_BODY : MAX_BODY) : {};
       send(res, 200, await this.api(req.method ?? 'GET', url, body));
       return;
     }
@@ -266,6 +271,17 @@ export class UiServer {
       throw new HttpError(404, 'There is no such paper (it may have been removed).');
     }
     return value;
+  }
+
+  private sources(): SourceFiles {
+    if (!this.opts.sources) throw new HttpError(404, 'This UI has no editor.');
+    return this.opts.sources;
+  }
+
+  private async requireSources(value: unknown): Promise<string> {
+    const paper = await this.requirePaper(value);
+    if (paper === DEV_CHAT) throw new HttpError(404, 'The dev chat has no sources here.');
+    return paper;
   }
 
   /** The daemon's viewer on a paper, started if need be: where it is, and what it follows. */
@@ -357,6 +373,22 @@ export class UiServer {
           const v = await this.openViewer(paper);
           return { path: this.viewer.learn(v.url), rootFile: v.rootFile };
         }
+        case 'GET /api/files':
+          return await this.sources().list(await this.requireSources(url.searchParams.get('paper')));
+        // An open file is asked after every couple of seconds, with the revision the page has.
+        case 'GET /api/file':
+          return await this.sources().read(
+            await this.requireSources(url.searchParams.get('paper')),
+            requirePath(url.searchParams.get('path')),
+            url.searchParams.get('rev') ?? undefined,
+          );
+        case 'POST /api/file':
+          return await this.sources().save(
+            await this.requireSources(body.paper),
+            saveRequest(body),
+          );
+        case 'POST /api/compile':
+          return await this.sources().compile(await this.requireSources(body.paper));
         case 'GET /api/commands':
           return { commands: await this.opts.chats.commands() };
         default:
@@ -572,7 +604,38 @@ function send(res: http.ServerResponse, status: number, body: unknown): void {
   res.end(JSON.stringify(body));
 }
 
-async function readJson(req: http.IncomingMessage): Promise<Record<string, unknown>> {
+function requirePath(value: unknown): string {
+  if (typeof value !== 'string' || !value || value.length > 1024) {
+    throw new HttpError(400, 'Name a file.');
+  }
+  return value;
+}
+
+function saveRequest(body: Record<string, unknown>): SaveRequest {
+  const s = body.splice as Record<string, unknown> | undefined;
+  const splice =
+    typeof s === 'object' &&
+    s !== null &&
+    Number.isInteger(s.from) &&
+    Number.isInteger(s.to) &&
+    typeof s.insert === 'string'
+      ? { from: s.from as number, to: s.to as number, insert: s.insert }
+      : undefined;
+  return {
+    path: requirePath(body.path),
+    ...(typeof body.rev === 'string' ? { rev: body.rev } : {}),
+    ...(splice ? { splice } : {}),
+    ...(typeof body.length === 'number' ? { length: body.length } : {}),
+    ...(typeof body.base === 'string' ? { base: body.base } : {}),
+    ...(typeof body.text === 'string' ? { text: body.text } : {}),
+    ...(body.prefer === 'mine' || body.prefer === 'theirs' ? { prefer: body.prefer } : {}),
+  };
+}
+
+async function readJson(
+  req: http.IncomingMessage,
+  max = MAX_BODY,
+): Promise<Record<string, unknown>> {
   const type = req.headers['content-type'] ?? '';
   // A JSON body only: a cross-site form post (text/plain, urlencoded) is not even parsed.
   if (!/^application\/json\b/i.test(type)) throw new HttpError(415, 'Send JSON.');
@@ -580,7 +643,7 @@ async function readJson(req: http.IncomingMessage): Promise<Record<string, unkno
   let size = 0;
   for await (const chunk of req) {
     size += (chunk as Buffer).length;
-    if (size > MAX_BODY) throw new HttpError(413, 'The request is too large.');
+    if (size > max) throw new HttpError(413, 'The request is too large.');
     chunks.push(chunk as Buffer);
   }
   try {

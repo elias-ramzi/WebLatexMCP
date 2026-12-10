@@ -8,6 +8,30 @@ import { commentsMessage, pickComments } from "./comments.js";
 
 const view = { /** @type {string | null} */ paper: null, /** @type {string | null} */ url: null, gen: 0, slow: 0, what: "" };
 
+/** What the Source tab does for the PDF (source.js sets them): open the line at a point, compile. */
+export const viewerHooks = {
+  /** @type {((at: { page: number, x: number, y: number }) => void) | null} */ source: null,
+  /** @type {(() => void) | null} */ compile: null,
+};
+
+/** @param {string} path */
+async function ask(path) {
+  const r = await fetch(path, { cache: "no-store" });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || "HTTP " + r.status);
+  return data;
+}
+/** @param {string} paper @param {{ page: number, x: number, y: number }} at @returns {Promise<{ file: string, line: number }>} */
+export function sourceAt(paper, at) {
+  return ask("/p/" + encodeURIComponent(paper) + "/synctex/edit?page=" + at.page + "&x=" + at.x + "&y=" + at.y);
+}
+/** Scroll the PDF to a source line, and mark it. @param {string} paper @param {string} file @param {number} line */
+export async function showInPdf(paper, file, line) {
+  const at = await ask("/p/" + encodeURIComponent(paper) + "/synctex/view?file=" + encodeURIComponent(file) + "&line=" + line);
+  if (view.paper !== paper || !view.url) throw new Error("the PDF is not shown");
+  $("#tx-frame").contentWindow.postMessage({ type: "wlm-goto", page: at.page, rects: at.rects }, new URL(view.url).origin);
+}
+
 /** The viewer comes through this page's own port, but under the other name of this machine: the browser
  *  then keeps the two apart (another origin), and no script in the viewer can read this page's token. */
 function viewerOrigin() {
@@ -107,12 +131,17 @@ export function wireViewer() {
     const frame = $("#tx-frame");
     if (frame && e.source === frame.contentWindow && view.url && e.origin === new URL(view.url).origin &&
         e.data && e.data.type === "wlm-send") { sendComments(e.data); return; }
+    if (frame && e.source === frame.contentWindow && view.url && e.origin === new URL(view.url).origin && e.data) {
+      const { type, page, x, y } = e.data;
+      if (type === "wlm-source" && viewerHooks.source && [page, x, y].every(Number.isFinite)) viewerHooks.source({ page, x, y });
+      if (type === "wlm-compile" && viewerHooks.compile) viewerHooks.compile();
+    }
     if (frame && e.source === frame.contentWindow && e.data &&
         (e.data.type === "wlm-ready" || e.data.type === "jz-ready")) {
       clearTimeout(view.slow);
       if (view.url) $("#tx-what").textContent = view.what;
       sendTheme();
-      if (view.url) frame.contentWindow.postMessage({ type: "wlm-host", claude: true }, new URL(view.url).origin);
+      if (view.url) frame.contentWindow.postMessage({ type: "wlm-host", claude: true, source: !!viewerHooks.source }, new URL(view.url).origin);
     }
   });
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => setTimeout(sendTheme, 50));

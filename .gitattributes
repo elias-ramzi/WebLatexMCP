@@ -9,3 +9,6 @@
 *.gif binary
 *.ico binary
 *.pdf binary
+
+# A generated bundle (`npm run build:editor`): no diff, and not counted as this repo's code.
+ui/vendor/codemirror.js linguist-generated -diff

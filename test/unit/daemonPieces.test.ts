@@ -85,6 +85,23 @@ describe('guardRequest', () => {
 });
 
 describe('parseSessionHeaders', () => {
+  it('reads a companion’s session, by the rules of a session’s own name', () => {
+    const of = 'x-web-latex-mcp-companion-of';
+    expect(parseSessionHeaders({ [of]: 'paper', 'x-web-latex-mcp-yields': '1' }, {})).toMatchObject(
+      {
+        requestedSessionId: 'paper',
+        companion: true,
+        yields: true,
+      },
+    );
+    expect(parseSessionHeaders({ [HEADER_SESSION]: 'paper' }, {}).companion).toBeUndefined();
+    expect(() => parseSessionHeaders({ [of]: 'shelves' }, {})).toThrow();
+    expect(() => parseSessionHeaders({ [of]: '../x' }, {})).toThrow(/not usable/);
+    expect(() => parseSessionHeaders({ [of]: 'a', [HEADER_SESSION]: 'a' }, {})).toThrow(
+      /both sent/,
+    );
+  });
+
   it('reads every per-connection setting', () => {
     const s = parseSessionHeaders(
       {

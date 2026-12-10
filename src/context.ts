@@ -33,7 +33,7 @@ import { locateViewerPdf } from './lib/pdfLocate.js';
 import type { PdfRenderService } from './services/pdfRender.js';
 import type { CommitIdentity } from './services/auth.js';
 import { ProjectLocks } from './lib/projectLocks.js';
-import { openScope } from './lib/openScopes.js';
+import { isScopeOpen, openScope } from './lib/openScopes.js';
 import { parseSessionId } from './config.js';
 import { quoteId } from './lib/projectId.js';
 import type { ServerConfig } from './types.js';
@@ -160,6 +160,14 @@ export interface SessionOptions {
   defaultProjectExplicit?: boolean;
   /** Credential variables for this scope only, consulted before the process env (§7.2). */
   credentialOverlay?: Readonly<Record<string, string>>;
+  /**
+   * Accompany the session `sessionId` rather than be one: what this scope writes is recorded as
+   * that session's, so its `commit` carries it, while this scope's baselines stay its own (the
+   * session must re-read a file changed here before it may overwrite it). The web UI's editor is
+   * one, beside the paper's Claude: the user's edits and Claude's are one commit. Does not hold the
+   * id, and may be open before, during or after the session itself.
+   */
+  companion?: boolean;
 }
 
 /** One session's `AppContext`, and how to end it. */
@@ -319,6 +327,16 @@ export function createSharedServices(
         throw new Error(`Document ${quoteId(relPath)} is too large to show.`);
       }
       return { path: relPath, text: read.content };
+    },
+    // The two directions of SyncTeX, for the web UI's editor beside the PDF. The same build as the
+    // PDF shown, as for a comment; null when there is none, or it was the surfaced copy.
+    sourceAt: async (id, page, x, y) => {
+      const { dir, located } = await viewerPdf(id);
+      return located?.synctexPdf ? synctex.resolve(located.synctexPdf, dir, page, x, y) : null;
+    },
+    pageOf: async (id, file, line) => {
+      const { dir, located } = await viewerPdf(id);
+      return located?.synctexPdf ? synctex.view(located.synctexPdf, dir, file, line) : null;
     },
     // The viewer resolves the source line itself, from the file it just read; store as given.
     addDocComment: (id, input) => comments.add(id, input),
@@ -483,13 +501,18 @@ export function createSessionContext(
   scopes?.set(projectManager, files);
   // Open from here until `close`: peers in this process read this session live while it is
   // (`src/lib/openScopes.ts`), however long it stays quiet.
-  const markClosed = openScope(config.workspaceRoot, config.sessionId);
+  const markClosed = openScope(config.workspaceRoot, config.sessionId, {
+    companion: opts.companion === true,
+  });
   // Not memoised: a write that lands after a close re-creates the record (see `release`), and a
   // second close must retract that one too.
   const close = async (): Promise<void> => {
     scopes?.delete(projectManager);
     tasks.close();
     markClosed();
+    // The record is the session's, not the scope's: whoever of it and its companions closes last
+    // retracts it, or the edits of the one still open would belong to nobody peers can see.
+    if (isScopeOpen(config.workspaceRoot, config.sessionId)) return;
     await Promise.all(sessions.trackedProjects().map((id) => sessions.release(id).catch(() => {})));
   };
   return { ctx, close };

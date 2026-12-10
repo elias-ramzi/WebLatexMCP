@@ -1053,6 +1053,35 @@ describe('the page', () => {
     expect(commentsMessage([{ ...a, quote: 'q'.repeat(5000) }], null).length).toBeLessThan(600);
   });
 
+  it('words a question about a selection of the Source tab', async () => {
+    const file = path.join(root, 'js', 'comments.js');
+    const { selectionMessage } = (await import(pathToFileURL(file).href)) as {
+      selectionMessage: (at: object, note: string) => string;
+    };
+    const at = { path: 'sec/a.tex', from: 3, to: 4, text: 'One.\nTwo.\n' };
+    expect(selectionMessage(at, ' Merge them. ')).toBe(
+      'In sec/a.tex:3-4\n> One.\n> Two.\n\nMerge them.',
+    );
+    expect(selectionMessage({ ...at, to: 3, text: 'x'.repeat(9999) }, 'n').length).toBeLessThan(
+      700,
+    );
+  });
+
+  it('ships the editor its build script makes from the versions installed', async () => {
+    const pkg = JSON.parse(await readFile('package.json', 'utf8')) as {
+      devDependencies: Record<string, string>;
+    };
+    const head = (await readFile(path.join(root, 'vendor', 'codemirror.js'), 'utf8')).split(
+      '\n',
+    )[0];
+    const named = Object.entries(pkg.devDependencies).filter(([n]) =>
+      /^@(codemirror|lezer)\//.test(n),
+    );
+    expect(named.length).toBeGreaterThan(5);
+    // `npm run build:editor` after changing one of them.
+    for (const [n, v] of named) expect(head).toContain(`${n}@${v}`);
+  });
+
   it('answers the viewer only from its own frame and origin', async () => {
     const js = (await sources()).js.get('viewer.js');
     expect(js).toMatch(

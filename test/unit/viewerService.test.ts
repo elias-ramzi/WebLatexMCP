@@ -100,6 +100,54 @@ describe('ViewerService', () => {
     expect(await r.text()).toContain('demo');
   });
 
+  it('answers the two directions of SyncTeX, and says what is wrong with a question', async () => {
+    const asked: unknown[] = [];
+    const v = new ViewerService({
+      ...({} as ViewerDeps),
+      knownIds: () => ['demo'],
+      sourceAt: async (id, page, x, y) => {
+        asked.push([id, page, x, y]);
+        return page === 1 ? { file: 'sec/a.tex', line: 7 } : null;
+      },
+      pageOf: async (id, file, line) => {
+        asked.push([id, file, line]);
+        return { page: 2, line, rects: [{ x: 1, y: 2, w: 3, h: 4 }] };
+      },
+    });
+    const at = (await v.start(0)) as string;
+    try {
+      const get = async (q: string): Promise<{ status: number; body: unknown }> => {
+        const r = await fetch(`${at}/p/demo/synctex/${q}`);
+        return { status: r.status, body: await r.json() };
+      };
+      expect(await get('edit?page=1&x=10.5&y=0')).toEqual({
+        status: 200,
+        body: { file: 'sec/a.tex', line: 7 },
+      });
+      expect(await get('view?file=sec%2Fa.tex&line=7')).toMatchObject({
+        status: 200,
+        body: { page: 2 },
+      });
+      expect((await get('edit?page=2&x=1&y=1')).status).toBe(404);
+      for (const bad of [
+        'edit?page=1&x=1',
+        'edit?page=0&x=1&y=1',
+        'edit?page=1&x=&y=1',
+        'view?file=a',
+        'view?line=1',
+      ]) {
+        expect((await get(bad)).status, bad).toBe(400);
+      }
+      expect(asked).toEqual([
+        ['demo', 1, 10.5, 0],
+        ['demo', 'sec/a.tex', 7],
+        ['demo', 2, 1, 1],
+      ]);
+    } finally {
+      await v.close();
+    }
+  });
+
   it('takes its frame’s colours when embedded, only from its parent and only colour values', async () => {
     const html = await (await fetch(`${base}/p/demo`)).text();
     expect(html).toContain(':root[data-embed] #bar');
@@ -110,7 +158,7 @@ describe('ViewerService', () => {
     // Claude buttons: only for a frame that says it has a Claude, and only ids are sent to it.
     expect(html).toContain('button.wlm-claude { display: none; }');
     expect(html).toContain('id="popclaude" class="wlm-claude"');
-    expect(script).toContain("e.data.type === 'wlm-host' && e.data.claude === true");
+    expect(script).toContain('if (e.data.claude !== true) return;');
     expect(script).toContain(
       "postMessage({ type: 'wlm-send', ids: list.map((c) => c.id), document: SURFACE }, claudeHost)",
     );
