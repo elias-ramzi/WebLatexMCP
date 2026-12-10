@@ -114,16 +114,22 @@ jobs:
       # each platform is sharded only until it stops being the critical path, and no further:
       #   windows is the slowest leg by far (~10x linux on git spawns, which is what these tests
       #     mostly do -- see vitest.config.ts's platform-scoped timeout), so it takes all three;
-      #   macos takes two, which puts it under windows' shard time; a third would raise the bill on
-      #     the 10x runner to shorten a leg that is no longer the one anybody waits for;
+      #   macos takes three, not two. Its runners are capped at ~2-3 concurrent for this repo, and
+      #     when two PRs push at once the demand exceeds that: on #295 one macos shard sat QUEUED
+      #     for 10+ minutes and was then CANCELLED while its sibling ran, and in #294's run both
+      #     shards ran in parallel in ~3m40s. Three shards fit the available concurrency, so the
+      #     leg finishes in one parallel wave of ~2min jobs instead of two serialized ~3m40s ones,
+      #     at the same total 10x-billed runner-minutes; past three the count-based split lottery
+      #     stops paying (measured above), so no fourth;
       #   ubuntu needs none -- unsharded it already finishes inside windows' shard time.
       # Re-measure before changing these. Adding or renaming a test file re-rolls the hash split,
       # so balance drifts on its own; `1/1` is a full run and is spelled out rather than special-cased.
       matrix:
         include:
           - { os: ubuntu-latest, shard: 1, shards: 1 }
-          - { os: macos-latest, shard: 1, shards: 2 }
-          - { os: macos-latest, shard: 2, shards: 2 }
+          - { os: macos-latest, shard: 1, shards: 3 }
+          - { os: macos-latest, shard: 2, shards: 3 }
+          - { os: macos-latest, shard: 3, shards: 3 }
           - { os: windows-latest, shard: 1, shards: 3 }
           - { os: windows-latest, shard: 2, shards: 3 }
           - { os: windows-latest, shard: 3, shards: 3 }
