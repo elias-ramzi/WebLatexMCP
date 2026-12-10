@@ -378,6 +378,15 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
   and a destination elsewhere falls back to the text check and is named in the refusal. The docs no
   longer claim that loading hyperref always gives an exact lookup.
 
+- **The web UI shows math in Claude's answers as written.** The stars and underscores of a formula
+  were read as Markdown emphasis, so `$a^*b^*$` lost its stars. Text inside `$...$`, `$$...$$`,
+  `\(...\)` and `\[...\]` is now left alone, and a display formula on several lines stays one block
+  even when a line begins with `+` or `-`. Emphasis, code, links and amounts such as "$5 and $6"
+  render as before.
+
+- **The web UI shows every link of a paragraph.** Only the links on its first line were links; those on
+  the lines after it showed as plain text.
+
 ### Security
 
 - **The viewer refuses requests that do not come from a loopback address.** A `Host` other than
