@@ -44,12 +44,20 @@ export async function showViewer(paper) {
 export function sendTheme() {
   const frame = $("#tx-frame");
   if (!frame || !frame.contentWindow || !view.url) return;
-  const cs = getComputedStyle(document.documentElement), v = (/** @type {string} */ k) => cs.getPropertyValue("--" + k).trim();
+  // each token as the page shows it (a token may be a light-dark() pair: its color in use), as #rrggbb
+  const probe = h("span", { hidden: true });
+  document.body.append(probe);
+  const v = (/** @type {string} */ k) => {
+    probe.style.color = "var(--" + k + ")";
+    const c = (getComputedStyle(probe).color.match(/[\d.]+/g) || []).slice(0, 3).map(Number);
+    return c.length === 3 ? "#" + c.map((x) => Math.round(x).toString(16).padStart(2, "0")).join("") : "";
+  };
   const bg = v("bg"), m = bg.match(/^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})/i);
   const light = m ? (0.2126 * parseInt(m[1], 16) + 0.7152 * parseInt(m[2], 16) + 0.0722 * parseInt(m[3], 16)) > 140
     : !matchMedia("(prefers-color-scheme: dark)").matches;
   const vars = { bg, panel: v("card"), text: v("fg"), muted: v("muted"), line: v("line"), accent: v("accent"),
     "accent-soft": v("soft"), run: v("ok"), pend: v("warn"), bad: v("bad"), ok: v("ok"), bar: v("soft") };
+  probe.remove();
   frame.contentWindow.postMessage({ type: "cc-theme", vars, scheme: light ? "light" : "dark" }, new URL(view.url).origin);
 }
 

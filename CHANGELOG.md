@@ -94,6 +94,16 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
   not on `dev` yet, and asks Claude for one pull request with the lot, merged once its checks pass.
   A live build that does not start falls back to a copy of the last one that did
   (`<workspace>/.ui/live-good/`). See [docs/ui.md](docs/ui.md#live-mode-see-each-change-at-once-ship-them-together).
+- **The web UI looks and behaves like today's cc-servers**, which had moved on since the page was
+  first built from it.
+  - Claude's questions, permission requests and plans show at the end of the conversation. Questions
+    come one at a time, with keys (1–9, Ctrl+Enter); **Needs your input** leads back to a card
+    scrolled out of sight, and a **↓** button to the end of the conversation.
+  - Resting on a paper shows a card with its state, name and remote. **⋯ → Details** is new, the menus
+    have keys, and the title is renamed in place.
+  - The browser's own dialogs and tooltips are gone, replaced by ones in the page's theme.
+  - The accent, Nord and Solarized colours have more contrast.
+  - **Esc** no longer interrupts Claude, as in cc-servers: the button in the message box does.
 - **In the web UI's dev mode, a change to the page no longer restarts the UI.** Only the browser tab
   reloads (a style sheet is swapped in place), within about two seconds and while the papers'
   Claudes keep working. Live mode also builds `src/` on save, by itself: a type error leaves the

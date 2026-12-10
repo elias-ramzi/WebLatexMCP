@@ -42,14 +42,17 @@ Each paper's Claude is a full Claude Code session:
   project. It also has the skills, commands and agents: type `/` in the box for the list.
 
 The web-latex-mcp tools are allowed outright: they keep to the server's sandbox. Any other call that
-Claude Code would ask you about comes to the page as a card:
+Claude Code would ask you about comes to the page as a card, at the end of the conversation:
 
 - **Allow** runs it once.
-- **Always allow** adds the rule Claude Code suggests (for example `Bash(latexmk:*)`).
-- **Deny** refuses it. Anything typed in the box goes to Claude as the reason, or as what to do
+- **Allow, and don't ask again** also adds the rule Claude Code suggests (for example `Bash(latexmk:*)`).
+- **Deny…** opens a box first: anything typed in it goes to Claude as the reason, or as what to do
   instead.
 
-Claude's questions (`AskUserQuestion`) and its plans (in Plan mode) get cards of their own.
+Claude's questions (`AskUserQuestion`) and its plans (in Plan mode) get cards of their own. Several
+questions show one at a time: **‹** and **›** go between them, **1**–**9** pick an answer, and
+**Ctrl+Enter** goes on, then sends. Scrolled away from a card, **Needs your input ⌄** over the message
+box goes back to it.
 
 The **mode** pill sets the permission mode for the paper, and it applies at once:
 
@@ -62,8 +65,8 @@ The **mode** pill sets the permission mode for the paper, and it applies at once
 
 The **model** pill picks the model and the effort, and takes effect from the next turn.
 
-A message sent while Claude works reaches it at its next step. **Esc**, or the ■ button, interrupts
-it. **Reset conversation…**, in the paper's menu (the **⌄** by its title, or its **⋯** in the side
+A message sent while Claude works reaches it at its next step. With the box empty, its button
+interrupts Claude instead (**Esc** does not, as in cc-servers). **Reset conversation…**, in the paper's menu (the **⌄** by its title, or its **⋯** in the side
 bar), starts afresh; the old conversation is set aside on disk, not deleted.
 
 ## The side bar
@@ -77,7 +80,8 @@ bar), starts afresh; the old conversation is set aside on disk, not deleted.
   files stay on disk, and adding it again under the same name picks them up.
 - **⋯ → Labels** tags a paper. The label chips under the search box filter the list.
 - Drag a paper, or a group's name, to reorder. **⋯ → Rename** gives a paper a title shown instead of
-  its id; the id itself does not change.
+  its id; the id itself does not change. Clicking the title over the conversation renames it too.
+- Rest the pointer on a paper for its state, its id and its remote. **⋯ → Details** shows the rest.
 - A paper's dot shows its Claude's state: working, waiting for you, idle, or off.
 
 **⤓ Pull**, in a git paper's header, fetches the latest version from its remote (Overleaf,
@@ -188,6 +192,10 @@ The page is built like cc-servers' (vanilla JS, no build step) and keeps its loo
 - the same CSS tokens and themes;
 - the same ids and classes (`#c-side`, `#c-log`, `#c-box`, …);
 - the same item format (`{k: "text"|"tool"|…}`).
+
+`ui/app.css` is cc-servers' own style sheet, cut down to the rules this page uses, then WebLatexMCP's
+rules at the end. To restyle a shared rule, add one at the end: those above can then be taken from
+cc-servers again as it changes.
 
 That way the two can merge. Until then, cc-servers' LaTeX tab can frame the viewer with `?embed=1`.
 The viewer then takes cc-servers' colours from its `cc-theme` message, the one cc-servers already

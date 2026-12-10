@@ -6,6 +6,7 @@
 // Live mode (`--dev --live`): the UI runs from a worktree Claude edits in place; Ship sends it as one PR.
 import { $, h, api, flash, S } from "./dom.js";
 import { md } from "./md.js";
+import { uiConfirm } from "./dialogs.js";
 
 export const DEV = ".dev";
 
@@ -201,12 +202,13 @@ export function wireDev() {
   if (store("min") === true) reduce(true);
   $("#dev-close").onclick = () => openDev(false);
   $("#dev-full").onclick = () => { location.hash = "#dev"; };
-  $("#dev-ship").onclick = () => {
-    if (!confirm("Ship the live changes? Claude opens one pull request into dev and merges it once its checks pass.")) return;
+  $("#dev-ship").onclick = async () => {
+    if (!await uiConfirm("Ship the live changes?\n\nClaude opens one pull request into dev and merges it once its checks pass.")) return;
     send(SHIP);
   };
-  $("#dev-reset").onclick = () => {
-    if (!confirm("Start over in a new conversation? This one is set aside (kept on disk).")) return;
+  $("#dev-reset").onclick = async () => {
+    if (!await uiConfirm("Start over in a new conversation?\n\nThis one is set aside (kept on disk).",
+      { ok: "Start over" })) return;
     api("POST", "/api/chat", { paper: DEV, reset: true }).then(() => {
       m.gen++; m.offset = 0; m.epoch = null; m.steps = null;
       $("#dev-log").replaceChildren(); $("#dev-work").hidden = true;

@@ -2,7 +2,9 @@
 // The side bar: the papers, in their groups (folders), each with its labels and the state of its
 // Claude. Ported from cc-servers' session side bar (renderSide, sideBlock, sideRow, sortable,
 // beginDrag): a group is what a project is there, a paper what a session is.
-import { $, h, api, dot, flash, sideStore, hue, S } from "./dom.js";
+import { $, h, api, dot, flash, sideStore, hue, menuInit, menuOpen, menuClose, ANCHORED, S } from "./dom.js";
+import { uiConfirm, uiPrompt, uiShowCopy, toClipboard, copyWithTick } from "./dialogs.js";
+import { chat } from "./chat.js";
 
 export const side = {
   /** @type {Set<string>} groups folded */ closed: new Set(),
@@ -24,33 +26,91 @@ export const side = {
 
 const NO_GROUP = "";
 const STATUS_DOT = { off: "ended", idle: "idle", starting: "busy", working: "busy", waiting: "waiting" };
-const STATUS_TEXT = { off: "", idle: "idle", starting: "starting", working: "working", waiting: "waiting for you" };
+const STATUS_TEXT = { off: "no conversation running", idle: "idle", starting: "starting", working: "working", waiting: "waiting for you" };
 
 /** @param {any} p */
 export function paperTitle(p) { return p.title || p.id; }
 
 /** @param {string} l */
 export function labelChip(l, on, onclick) {
-  const props = { class: "lab" + (on ? " on" : ""), style: "--h: " + hue(l), title: onclick ? "Show only " + l : l };
-  return onclick ? h("button", { type: "button", ...props, onclick }, l) : h("span", props, l);
+  const props = { class: "ap-chip" + (on ? " on" : ""), style: "--h: " + hue(l) }, color = h("i", { class: "ap-dot" });
+  return onclick ? h("button", { type: "button", title: on ? "Show every paper" : "Show only " + l,
+    "aria-pressed": on ? "true" : "false", ...props, onclick }, color, l) : h("span", props, color, l);
+}
+
+// ---- hover cards: a paper's details on a card of this page, beside its row, in place of the browser's
+// plain tooltip. Shown after a short rest of the pointer (at once when another card was just open).
+const hcard = { /** @type {any} */ el: null, /** @type {any} */ timer: 0, shownAt: 0 };
+function hideCard() {
+  clearTimeout(hcard.timer);
+  if (hcard.el && !hcard.el.hidden) { hcard.el.hidden = true; hcard.shownAt = Date.now(); }
+}
+/** @param {any} el @param {() => any[]} build */
+function hoverCard(el, build) {
+  el.addEventListener("mouseenter", () => {
+    clearTimeout(hcard.timer);
+    const quick = (hcard.el && !hcard.el.hidden) || Date.now() - hcard.shownAt < 300;
+    hcard.timer = setTimeout(() => showCard(el, build()), quick ? 60 : 450);
+  });
+  ["mouseleave", "mousedown", "dragstart"].forEach((ev) => el.addEventListener(ev, hideCard));
+}
+/** @param {any} el @param {any[]} content */
+function showCard(el, content) {
+  if (!el.isConnected || !el.matches(":hover") || side.drag || !$("#row-menu").hidden) return;
+  if (!hcard.el) {
+    hcard.el = h("div", { id: "hcard", role: "tooltip", hidden: true });
+    document.body.append(hcard.el);
+  }
+  const c = hcard.el;
+  c.replaceChildren(...content);
+  c.hidden = false;
+  c.style.animation = "none"; void c.offsetWidth; c.style.animation = "";  // its fade-in again
+  const r = el.getBoundingClientRect(), w = c.offsetWidth, ht = c.offsetHeight, pad = 12;
+  let x = r.right + 10, y = r.top - 4;
+  if (x + w > innerWidth - pad) {  // no room on the right: under the row
+    x = Math.max(pad, Math.min(r.left, innerWidth - w - pad));
+    y = r.bottom + 6;
+  }
+  if (y + ht > innerHeight - pad) y = Math.max(pad, innerHeight - ht - pad);
+  c.style.left = x + "px";
+  c.style.top = y + "px";
+}
+addEventListener("scroll", hideCard, true);
+addEventListener("blur", hideCard);
+addEventListener("hashchange", hideCard);
+/** A paper's card: its title, its Claude's state and its name, then where it comes from. @param {any} p */
+function paperCard(p, /** @type {string} */ kind, /** @type {string[]} */ words) {
+  const meta = [dot(kind)];
+  words.forEach((w, i) => {
+    if (i) meta.push(h("span", { class: "sep" }, "·"));
+    meta.push(h("span", { class: w === STATUS_TEXT.waiting ? "attn" : null }, w));
+  });
+  meta.push(h("span", { class: "sep" }, "·"), h("code", {}, p.id));
+  return [h("div", { class: "hc-t" }, paperTitle(p)), h("div", { class: "hc-m" }, meta),
+    p.gitUrl ? h("div", { class: "hc-l" }, "Remote") : null,
+    p.gitUrl ? h("div", { class: "hc-p" }, p.gitUrl) : null].filter(Boolean);
+}
+
+/** What a paper is, besides its Claude's state: a folder of this machine, or not there yet. @param {any} p */
+function paperPlace(p) {
+  return p.mode === "local" ? (p.cloned ? "local folder" : "folder missing") : p.cloned ? null : "not cloned yet";
 }
 
 /** @param {any} p */
 function sideRow(p) {
-  const kind = STATUS_DOT[p.status] || "ended";
-  const what = [p.title ? p.id : null, p.mode === "local" ? "local folder" : null,
-    p.cloned ? null : (p.mode === "local" ? "folder missing" : "not cloned yet"), STATUS_TEXT[p.status] || null]
-    .filter(Boolean).join(" · ");
-  const a = h("a", { class: "s-row" + (p.id === S.paper ? " active" : ""), href: "#paper/" + encodeURIComponent(p.id),
-    title: paperTitle(p) + (what ? "\n" + what : "") + (p.gitUrl ? "\n" + p.gitUrl : ""),
+  const kind = STATUS_DOT[p.status] || "ended", place = paperPlace(p);
+  const words = [STATUS_TEXT[p.status] || STATUS_TEXT.off, place].filter(Boolean);
+  const a = h("a", { class: "s-row" + (p.id === S.paper ? " active" : "") + (p.status === "starting" ? " starting" : ""),
+    href: "#paper/" + encodeURIComponent(p.id), "aria-description": words.join(", "),
     onclick: () => document.body.classList.remove("side-open") },
   h("span", { class: "txt" }, h("div", { class: "t" }, paperTitle(p)),
-    p.labels.length ? h("div", { class: "labs" }, p.labels.map((/** @type {string} */ l) => labelChip(l))) :
-      what ? h("div", { class: "sub" }, what) : null),
+    p.labels.length ? h("div", { class: "labs" }, p.labels.map((/** @type {string} */ l) => labelChip(l))) : null),
+  place ? h("span", { class: "hostb" }, p.mode === "local" && p.cloned ? "local" : place) : null,
   h("span", { class: "end" }, dot(kind),
     h("button", { type: "button", class: "more", title: "Rename, group, labels…", "aria-label": "Paper menu",
       onclick: (/** @type {any} */ e) => { e.preventDefault(); e.stopPropagation(); paperMenu(p, e.currentTarget); } },
     "⋯")));
+  hoverCard(a, () => paperCard(p, kind, /** @type {string[]} */ (words)));
   const li = h("li", { class: "s-li" }, a);
   sortable(a, li, "paper", p.id);
   return li;
@@ -129,23 +189,44 @@ export function renderSide() {
 }
 
 // ---- menus: the ⋯ of a paper or a group (cc-servers' #row-menu)
-/** @param {Element} anchor @param {(menu: any) => any[]} build */
-export function openMenu(anchor, build) {
+/**
+ * @param {any} anchor @param {(redraw: () => void) => any[]} build
+ * @param {() => any} [again] finds the anchor once the side bar has drawn it anew
+ */
+export function openMenu(anchor, build, again) {
   const m = $("#row-menu");
   const fill = () => m.replaceChildren(...build(fill).filter(Boolean));
+  hideCard();
   fill();
-  m.hidden = false;
-  const r = anchor.getBoundingClientRect();
-  m.style.left = Math.max(8, Math.min(r.left, window.innerWidth - m.offsetWidth - 8)) + "px";
-  const below = r.bottom + 4, above = r.top - m.offsetHeight - 4;
-  m.style.top = (below + m.offsetHeight < window.innerHeight - 8 || above < 8 ? below : above) + "px";
+  m._anchor = anchor;
+  m._again = again;
+  menuOpen(m, anchor, "--row-menu");
+  rowWatch.disconnect();
+  rowWatch.observe(document.body, { childList: true, subtree: true });
+  if (ANCHORED) return;
+  const r = anchor.getBoundingClientRect(), mw = m.offsetWidth, mh = m.offsetHeight;
+  m.style.left = Math.max(8, Math.min(r.left, innerWidth - mw - 8)) + "px";
+  m.style.top = (r.bottom + mh + 8 > innerHeight ? Math.max(8, r.top - mh - 4) : r.bottom + 4) + "px";
 }
-export function closeMenu() { $("#row-menu").hidden = true; }
-document.addEventListener("click", (e) => {
-  const m = $("#row-menu");
-  if (!m.hidden && !e.composedPath().includes(m)) closeMenu();
+export function closeMenu() { menuClose($("#row-menu")); }
+// while it is open, the element it is anchored to may be drawn again: then it moves to the new one, or it closes
+// (anchored to nothing, it would show in a corner)
+const rowWatch = new MutationObserver(() => {
+  const m = $("#row-menu"), a = m._anchor;
+  if (m.hidden || !a || a.isConnected) return;
+  const b = m._again && m._again();
+  if (b) { m._anchor = b; menuOpen(m, b, "--row-menu"); } else menuClose(m);
 });
-document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeMenu(); });
+menuInit($("#row-menu"), () => rowWatch.disconnect());
+/** The ⋯ of a paper (or a group) as the side bar shows it now. @param {string} id @param {string} cls */
+const moreOf = (id, cls) => () => [...document.querySelectorAll("#s-list [data-sort-id]")]
+  .filter((x) => /** @type {HTMLElement} */ (x).dataset.sortId === id).map((x) => x.querySelector(cls))[0] || null;
+document.addEventListener("keydown", (e) => {  // the menu's letters
+  const m = $("#row-menu"), a = document.activeElement;
+  if (m.hidden || e.ctrlKey || e.metaKey || e.altKey || (a && /^(INPUT|TEXTAREA)$/.test(a.tagName))) return;
+  const b = /^[a-z]$/i.test(e.key) && m.querySelector("[data-key='" + e.key.toUpperCase() + "']");
+  if (b) { e.preventDefault(); b.click(); }
+});
 
 /** @param {any} body @param {string} [ok] */
 export async function papersOp(body, ok) {
@@ -156,9 +237,9 @@ export async function papersOp(body, ok) {
   await side.refresh();
 }
 
-/** @param {string} label @param {() => void} go @param {string} [cls] */
-const item = (label, go, cls) => h("button", { type: "button", class: cls || "", role: "menuitem",
-  onclick: (/** @type {Event} */ e) => { e.stopPropagation(); go(); } }, label);
+/** @param {string} label @param {() => void} go @param {string} [cls] @param {string} [key] its letter */
+const item = (label, go, cls, key) => h("button", { type: "button", class: cls || "", role: "menuitem", "data-key": key,
+  onclick: (/** @type {Event} */ e) => { e.stopPropagation(); go(); } }, label, key ? h("span", { class: "k" }, key) : null);
 
 /** @param {any} p @param {Element} anchor */
 export function paperMenu(p, anchor) {
@@ -166,8 +247,8 @@ export function paperMenu(p, anchor) {
   openMenu(anchor, (redraw) => {
     const st = S.state;
     const rows = [
-      item("Rename…", () => { closeMenu(); renamePaper(p); }),
-      item("Move to group ›", () => { sub = sub === "group" ? "" : "group"; redraw(); }, "more-sub" + (sub === "group" ? " open" : "")),
+      item("Rename…", () => { closeMenu(); renamePaper(p); }, "", "R"),
+      item("Move to group", () => { sub = sub === "group" ? "" : "group"; redraw(); }, "more-sub" + (sub === "group" ? " open" : "")),
     ];
     if (sub === "group") {
       rows.push(...st.groups.map((/** @type {any} */ g) => item(g.name, () => { closeMenu();
@@ -176,7 +257,7 @@ export function paperMenu(p, anchor) {
         "sub tick" + (!p.group ? " on" : "")),
       item("New group…", async () => {
         closeMenu();
-        const name = prompt("Name of the new group:");
+        const name = await uiPrompt("New group", "", { ok: "Create", placeholder: "Its name" });
         if (!name || !name.trim()) return;
         try {
           const r = await api("POST", "/api/papers", { op: "group-add", name });
@@ -184,7 +265,7 @@ export function paperMenu(p, anchor) {
         } catch (e) { flash(/** @type {Error} */ (e).message, 6000); }
       }, "sub"));
     }
-    rows.push(item("Labels ›", () => { sub = sub === "labels" ? "" : "labels"; redraw(); },
+    rows.push(item("Labels", () => { sub = sub === "labels" ? "" : "labels"; redraw(); },
       "more-sub" + (sub === "labels" ? " open" : "")));
     if (sub === "labels") {
       const all = [...new Set([...st.labels, ...p.labels])].sort();
@@ -211,16 +292,44 @@ export function paperMenu(p, anchor) {
     }
     rows.push(h("hr", {}));
     if (side.resetPaper) {
-      rows.push(item("Reset conversation…", () => { closeMenu(); side.resetPaper?.(p.id, paperTitle(p)); }));
+      rows.push(item("Reset conversation…", () => { closeMenu(); side.resetPaper?.(p.id, paperTitle(p)); }, "", "N"));
     }
-    rows.push(item("Copy its name (" + p.id + ")", () => {
+    rows.push(item("Copy its name", () => {
       closeMenu();
-      (navigator.clipboard ? navigator.clipboard.writeText(p.id) : Promise.reject(new Error()))
-        .then(() => flash("Copied", 1500)).catch(() => prompt("The paper's name:", p.id));
-    }));
-    rows.push(item("Remove paper…", () => { closeMenu(); removePaper(p); }, "danger"));
+      toClipboard(p.id).then(() => flash("Copied: " + p.id, 1500)).catch(() => uiShowCopy("The paper's name", p.id));
+    }, "", "C"));
+    rows.push(item("Details", () => { closeMenu(); paperDetails(p); }, "", "I"));
+    rows.push(h("hr", {}), item("Remove paper…", () => { closeMenu(); removePaper(p); }, "danger", "D"));
     return rows;
-  });
+  }, anchor.closest("#s-list") ? moreOf(p.id, ".s-row .more") : undefined);
+}
+
+/** Details: what the title does not say (its name, where it comes from) and its conversation. @param {any} p */
+function paperDetails(p) {
+  const rows = [], r = chat.paper === p.id ? chat.last : null;
+  const add = (/** @type {string} */ k, /** @type {any} */ v) => {
+    if (v !== null && v !== undefined && v !== "") rows.push(h("dt", {}, k), h("dd", {}, v));
+  };
+  const copied = (/** @type {string} */ text, /** @type {string} */ what) => h("span", {}, h("code", {}, text), " ",
+    h("button", { type: "button", class: "ghost small", onclick: (/** @type {any} */ e) =>
+      copyWithTick(e.currentTarget, text, what) }, "copy"));
+  const g = S.state.groups.find((/** @type {any} */ x) => x.id === p.group);
+  add("Name", copied(p.id, "The paper's name"));
+  add("Kind", p.mode === "local" ? "a folder of this machine" : "a git project");
+  if (p.gitUrl) add("Remote", copied(p.gitUrl, "Its remote"));
+  if (!p.cloned) add("On disk", paperPlace(p));
+  add("Group", g && g.name);
+  add("Labels", p.labels.join(", "));
+  add("Claude", STATUS_TEXT[/** @type {keyof typeof STATUS_TEXT} */ (p.status)]);
+  if (r) {
+    add("Model", r.model);
+    if (r.context) add("Context", Math.round(100 * r.context.tokens / r.context.window) + "% used");
+    if (r.costUsd) add("Cost", "$" + r.costUsd.toFixed(2) + " this run");
+  }
+  $("#d-title").textContent = paperTitle(p);
+  $("#d-list").replaceChildren(...rows);
+  $("#d-close").onclick = () => $("#details-dlg").close();
+  $("#details-dlg").showModal();
 }
 
 /** The ⋯ menu's Remove: unregister_project forgets the paper; no file is deleted. @param {any} p */
@@ -228,7 +337,7 @@ async function removePaper(p) {
   const msg = "Remove " + JSON.stringify(paperTitle(p)) + " from the list?\n\nNothing is deleted: its files" +
     (p.path ? " (" + p.path + ")" : "") + " stay on disk, and adding it again under the name " +
     JSON.stringify(p.id) + " picks them up.";
-  if (!confirm(msg)) return;
+  if (!await uiConfirm(msg)) return;
   try {
     await api("POST", "/api/unregister", { paper: p.id });
     flash("Removed: " + p.id, 3000);
@@ -240,8 +349,9 @@ async function removePaper(p) {
 }
 
 /** @param {any} p */
-export function renamePaper(p) {
-  const t = prompt("Title shown for " + p.id + " (empty: its name):", p.title || "");
+export async function renamePaper(p) {
+  const t = await uiPrompt("Rename " + paperTitle(p) + "\n\nOnly the title shown here: its name stays " + p.id +
+    ". Empty: the name is shown.", p.title || "", { ok: "Rename", placeholder: p.id });
   if (t === null) return;
   papersOp({ op: "set", paper: p.id, title: t.trim() || null });
 }
@@ -249,22 +359,22 @@ export function renamePaper(p) {
 /** @param {any} g @param {Element} anchor */
 function groupMenu(g, anchor) {
   openMenu(anchor, () => [
-    item("Rename…", () => {
+    item("Rename…", async () => {
       closeMenu();
-      const name = prompt("Rename the group:", g.name);
+      const name = await uiPrompt("Rename the group", g.name, { ok: "Rename" });
       if (name && name.trim() && name !== g.name) papersOp({ op: "group-rename", id: g.id, name });
-    }),
-    item("Delete the group", () => {
+    }, "", "R"),
+    item("Delete the group…", async () => {
       closeMenu();
-      if (confirm("Delete the group " + JSON.stringify(g.name) + "? Its papers stay, in no group.")) {
+      if (await uiConfirm("Delete the group " + JSON.stringify(g.name) + "?\n\nIts papers stay, in no group.")) {
         papersOp({ op: "group-delete", id: g.id });
       }
-    }, "danger"),
-  ]);
+    }, "danger", "D"),
+  ], moreOf(g.id, ".s-phrow .add"));
 }
 
 export async function newGroup() {
-  const name = prompt("Name of the new group:");
+  const name = await uiPrompt("New group", "", { ok: "Create", placeholder: "Its name" });
   if (!name || !name.trim()) return;
   await papersOp({ op: "group-add", name }, "Group added: drag papers onto it");
 }
@@ -322,6 +432,7 @@ function beginDrag(e, item, kind, pressY) {
   const r0 = item.getBoundingClientRect(), grab = pressY - r0.top;
   const fromGroup = kind === "paper" ? groupOf(item) : null;
   side.drag = { item, kind, before: siblings() };
+  hideCard();
   item.classList.add("dragging");
   document.body.classList.add("reordering");
   /** @type {any} */
@@ -432,7 +543,10 @@ export function openAdd() {
   const seg = dlg.querySelectorAll(".seg button");
   const setKind = (/** @type {string} */ k) => {
     kind = k;
-    seg.forEach((/** @type {HTMLElement} */ b) => b.classList.toggle("on", b.dataset.kind === k));
+    seg.forEach((/** @type {HTMLElement} */ b) => {
+      b.classList.toggle("on", b.dataset.kind === k);
+      b.setAttribute("aria-selected", String(b.dataset.kind === k));
+    });
     $("#add-git-row").hidden = k !== "git";
     $("#add-path-row").hidden = k !== "local";
   };
@@ -441,7 +555,9 @@ export function openAdd() {
   ["#add-git", "#add-path", "#add-id", "#add-root"].forEach((s) => { $(s).value = ""; });
   $("#add-err").textContent = "";
   $("#add-cancel").onclick = () => dlg.close();
-  $("#add-go").onclick = async () => {
+  $("#add-form").onsubmit = async (/** @type {Event} */ e) => {
+    e.preventDefault();
+    if ($("#add-go").disabled) return;
     const body = {
       ...(kind === "git" ? { gitUrl: $("#add-git").value } : { path: $("#add-path").value }),
       project: $("#add-id").value, rootFile: $("#add-root").value,

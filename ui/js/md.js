@@ -187,4 +187,6 @@ function md(text) {
 // cc-servers asks gh for each pull request's state; WebLatexMCP shows the chips without it.
 export function hydratePrs() {}
 
-export { esc, linkNodes, mdInline, md, COPY_SVG };
+const CHECK_SVG = '<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
+
+export { esc, linkNodes, mdInline, md, COPY_SVG, CHECK_SVG };

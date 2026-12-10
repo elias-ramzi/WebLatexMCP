@@ -2,7 +2,7 @@ import { describe, expect, it, afterEach } from 'vitest';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { mkdtemp, readFile, rm, mkdir, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, mkdir, writeFile } from 'node:fs/promises';
 import {
   PaperMetaStore,
   UiInputError,
@@ -827,6 +827,52 @@ describe('UiServer', () => {
     expect(tokenMatches('abd', 'abc')).toBe(false);
     expect(tokenMatches(undefined, 'abc')).toBe(false);
     expect(pageCsp('n')).toContain('frame-src http://127.0.0.1:* http://localhost:*');
+  });
+});
+
+describe('the page', () => {
+  const root = path.resolve('ui');
+  async function sources(): Promise<{ html: string; css: string; js: Map<string, string> }> {
+    const js = new Map<string, string>();
+    for (const f of await readdir(path.join(root, 'js'))) {
+      js.set(f, await readFile(path.join(root, 'js', f), 'utf8'));
+    }
+    return {
+      html: await readFile(path.join(root, 'index.html'), 'utf8'),
+      css: await readFile(path.join(root, 'app.css'), 'utf8'),
+      js,
+    };
+  }
+
+  it('has every element its scripts look up by id', async () => {
+    const { html, js } = await sources();
+    const ids = new Set([...html.matchAll(/\bid="([\w-]+)"/g)].map((m) => m[1]));
+    const missing: string[] = [];
+    for (const [file, text] of js) {
+      for (const m of text.matchAll(/\$\(['"]#([\w-]+)/g)) {
+        if (!ids.has(m[1])) missing.push(`${file}: #${m[1]}`);
+      }
+    }
+    expect(missing).toEqual([]);
+  });
+
+  it('asks with its own dialogs, never the browser’s', async () => {
+    const { js } = await sources();
+    for (const [file, text] of js) {
+      expect(text.match(/(?<![\w.])(?:confirm|prompt|alert)\(/g) ?? [], file).toEqual([]);
+    }
+  });
+
+  it('declares every colour token and animation its style sheet uses', async () => {
+    const { css } = await sources();
+    const declared = new Set([...css.matchAll(/(?<![\w-])(--[\w-]+)\s*:/g)].map((m) => m[1]));
+    // set by a script, or with a fallback beside its use
+    const given = new Set([...css.matchAll(/var\((--[\w-]+)\s*,/g)].map((m) => m[1]));
+    const used = [...css.matchAll(/var\((--[\w-]+)/g)].map((m) => m[1]);
+    expect(used.filter((v) => !declared.has(v!) && !given.has(v))).toEqual([]);
+    const frames = new Set([...css.matchAll(/@keyframes ([\w-]+)/g)].map((m) => m[1]));
+    const animated = [...css.matchAll(/\bccs-[\w-]+/g)].map((m) => m[0]);
+    expect(animated.filter((a) => !frames.has(a))).toEqual([]);
   });
 });
 

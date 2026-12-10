@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>WebLatexMCP</title>
 <link rel="stylesheet" href="/static/app.css">
 <script nonce="__NONCE__">
@@ -12,7 +13,7 @@ try {
   const t = get("theme"), f = get("font"), z = get("size");
   if (t) document.documentElement.dataset.theme = t;
   if (f) document.documentElement.dataset.font = f;
-  if (z) document.documentElement.style.setProperty("--chat-size", z + "px");
+  if (z) document.documentElement.style.setProperty("--chat-size", z / 16 + "rem");
   if (get("off") === true) document.documentElement.classList.add("side-off-early");
 } catch (e) { /* no storage: the defaults */ }
 </script>
@@ -25,9 +26,9 @@ try {
         aria-label="Hide the side bar"><span data-icon="sidebar"></span></button>
       <span class="s-title">Papers</span>
     </div>
-    <button type="button" id="s-add-paper" title="Register a paper: a git URL (Overleaf, GitHub…) or a local folder">
+    <button type="button" id="s-add-paper" title="Add a paper&#10;A git project (Overleaf, GitHub…) or a folder of this machine.">
       <span class="plus">+</span> Add paper</button>
-    <button type="button" id="s-add-group" title="A group to put papers in (drag them onto it)">
+    <button type="button" id="s-add-group" title="New group&#10;Drag papers onto it.">
       <span class="ico" data-icon="folder"></span> New group</button>
     <div class="s-top">
       <input type="search" id="s-filter" placeholder="Filter papers" spellcheck="false" autocomplete="off"
@@ -41,7 +42,8 @@ try {
         title="Ask Claude to change WebLatexMCP: a PR into dev, merged when green; the page reloads"
         ><span data-icon="wrench"></span><span>Improve WebLatexMCP</span><span class="dot"></span></button>
       <span class="small" id="s-version" style="flex: 1"></span>
-      <button type="button" id="set-btn" title="Settings" aria-label="Settings"><span data-icon="gear"></span></button>
+      <button type="button" id="set-btn" title="Settings" aria-label="Settings"
+        aria-haspopup="dialog" aria-expanded="false"><span data-icon="gear"></span></button>
     </div>
   </aside>
   <div id="s-backdrop"></div>
@@ -51,7 +53,8 @@ try {
         <button id="c-side-btn" class="ghost ico" title="Show the side bar (Alt+S)" aria-label="Show the side bar">
           <span data-icon="sidebar"></span></button>
       </span>
-      <div class="titles"><div class="tline"><div id="c-title" title="Click to rename it"></div>
+      <div class="titles"><div class="tline"><div id="c-title" title="Click to rename it" role="button" tabindex="0"
+        aria-label="Rename this paper"></div>
         <button type="button" id="c-more" class="ghost chev" title="Group, labels, reset the conversation…"
           aria-label="Paper menu"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"
           stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg></button></div>
@@ -59,22 +62,31 @@ try {
       <span id="dev" class="chip" hidden>dev</span>
       <span id="c-badge" class="badge idle"></span>
       <button type="button" id="c-pull" class="ghost" hidden
-        title="Fetch the latest version from the remote (Overleaf, GitHub…), then recompile the PDF"
+        title="Pull&#10;Fetches the latest version from the remote (Overleaf, GitHub…), then recompiles the PDF."
         ><span aria-hidden="true">⤓</span> Pull</button>
       <button type="button" id="c-arts-btn" class="ghost" title="Show or hide the PDF (Alt+A)">PDF</button>
     </div>
-    <div id="c-scroll"><div id="c-log"></div>
+    <div id="c-scroll"><div id="c-log" role="log" aria-label="Conversation"></div>
+      <!-- Claude's question, permission request or plan: the conversation's last item, as on claude.ai -->
+      <div id="c-ask" hidden aria-live="polite"></div>
+      <div id="c-needs" hidden><span class="dot"></span>Needs your input</div>
       <div id="c-status" hidden><span class="spin dots4" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
-        <span id="c-status-txt"></span></div>
+        <span id="c-status-txt" aria-live="polite"></span></div>
     </div>
     <div class="c-bottom"><div>
-      <div id="c-ask" hidden aria-live="polite"></div>
-      <ul id="c-picker" hidden></ul>
+      <button type="button" id="c-down" hidden title="Go to the end of the conversation" aria-label="Go to the end"
+        ><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><svg viewBox="0 0 16 16" fill="none"
+        stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"
+        ><path d="M8 3v10M4 9l4 4 4-4"/></svg></button>
+      <button type="button" id="c-needs-jump" hidden title="Go to what Claude asks"><span class="dot"></span>Needs your
+        input <span aria-hidden="true">⌄</span></button>
+      <ul id="c-picker" role="listbox" aria-label="Slash commands" hidden></ul>
       <ul id="c-queue" hidden></ul>
       <form id="c-box">
         <button type="button" id="c-add" title="Slash commands: skills and commands (or type /)"
           aria-label="Commands" aria-haspopup="menu"><span data-icon="slash"></span></button>
-        <textarea id="c-input" rows="1" spellcheck="true" placeholder="Ask Claude about this paper"></textarea>
+        <textarea id="c-input" rows="1" spellcheck="true" placeholder="Ask Claude about this paper"
+          aria-label="Message to Claude" aria-autocomplete="list"></textarea>
         <div class="sendcol">
           <div class="sendrow">
             <button type="submit" class="primary" id="c-send" title="Send (Enter)" aria-label="Send">
@@ -87,8 +99,10 @@ try {
         <span class="pills">
           <button type="button" id="c-ctx-btn" class="pill" title="Context used" hidden>
             <span class="gauge"><span id="c-ctx-fill"></span></span><span id="c-ctx-pct"></span></button>
-          <button type="button" id="c-model-btn" class="pill" title="Model and effort, for this paper">Model</button>
-          <button type="button" id="c-mode-btn" class="pill" title="Permission mode">Mode</button>
+          <button type="button" id="c-model-btn" class="pill" title="Model and effort, for this paper"
+            aria-haspopup="menu" aria-expanded="false">Model</button>
+          <button type="button" id="c-mode-btn" class="pill" title="Permission mode, for this paper"
+            aria-haspopup="menu" aria-expanded="false">Mode</button>
         </span>
         <div id="c-pop" hidden role="menu"></div>
         <div id="c-pop2" hidden role="menu"></div>
@@ -113,7 +127,7 @@ try {
   </aside>
 </section>
 <div id="set-pop" hidden role="dialog" aria-label="Settings">
-  <h4>Settings</h4>
+  <h2>Settings</h2>
   <button type="button" class="set-sec" id="set-theme-head" aria-expanded="false" aria-controls="set-theme">
     <span class="lbl">Theme</span><span class="cur" id="set-theme-cur"></span><span class="chev">›</span></button>
   <div class="menu-list" id="set-theme" role="menu" hidden></div>
@@ -125,10 +139,17 @@ try {
   <div class="menu-list" id="set-size" role="menu" hidden></div>
 </div>
 <div id="row-menu" hidden role="menu"></div>
-<dialog id="add-dlg">
-  <h3>Add a paper</h3>
-  <div class="row"><span class="seg" role="tablist"><button type="button" class="on" data-kind="git">Git URL</button
-    ><button type="button" data-kind="local">Local folder</button></span></div>
+<dialog id="details-dlg" closedby="any" aria-labelledby="d-title">
+  <h3 id="d-title">Details</h3>
+  <dl id="d-list"></dl>
+  <div class="dlg-buttons"><button type="button" id="d-close">Close</button></div>
+</dialog>
+<dialog id="add-dlg" aria-labelledby="a-title">
+  <form id="add-form">
+  <h3 id="a-title">Add a paper</h3>
+  <div class="seg a-tabs" role="tablist" aria-label="Where it comes from">
+    <button type="button" role="tab" class="on" data-kind="git" aria-selected="true">From a git URL</button>
+    <button type="button" role="tab" data-kind="local" aria-selected="false">From a folder</button></div>
   <div class="row" id="add-git-row"><label for="add-git">Git URL</label>
     <input type="text" id="add-git" placeholder="https://git.overleaf.com/… or https://github.com/…" spellcheck="false"></div>
   <div class="row" id="add-path-row" hidden><label for="add-path">Folder</label>
@@ -142,7 +163,8 @@ try {
     (credential_portal).</div>
   <div class="dlg-err" id="add-err"></div>
   <div class="dlg-buttons"><button type="button" id="add-cancel">Cancel</button>
-    <button type="button" class="primary" id="add-go">Add</button></div>
+    <button type="submit" class="primary" id="add-go">Add</button></div>
+  </form>
 </dialog>
 <div id="dev-chat" class="mini" hidden role="dialog" aria-label="WebLatexMCP dev chat">
   <div class="d-head"><b>Improve WebLatexMCP</b><span class="sub" id="dev-sub"></span>
@@ -161,7 +183,7 @@ try {
     <button type="submit" id="dev-send" class="primary" title="Send (Enter)" aria-label="Send"
       ><span data-icon="enter"></span></button></form>
 </div>
-<div id="flash" hidden></div>
+<div id="flash" role="status" popover="manual" hidden></div>
 <script src="/static/js/reload.js"></script>
 <script type="module" src="/static/js/app.js"></script>
 </body>

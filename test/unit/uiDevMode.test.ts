@@ -46,7 +46,9 @@ import { existsSync } from 'node:fs';
 
 const dirs: string[] = [];
 afterEach(async () => {
-  for (const d of dirs.splice(0)) await rm(d, { recursive: true, force: true });
+  // retried: on Windows a compiler just stopped still holds the folder it ran in for a moment
+  for (const d of dirs.splice(0))
+    await rm(d, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 });
 async function tmp(): Promise<string> {
   // resolved: macOS's temp dir is under a link (/var -> /private/var), and repos are found resolved

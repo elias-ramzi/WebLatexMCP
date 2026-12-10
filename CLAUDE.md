@@ -901,7 +901,11 @@ surfaced copy even for a registered root with no build (`compile`'s hint says `s
   **supervisor**, whose first compile ends before the child starts (its writes would restart it).
 - **`ui/` keeps cc-servers' formatting and names** (prettier-ignored, `ui/**` lint rules relaxed):
   its CSS tokens, ids and classes, and the chat item shape (`chatItems.ts`) are cc-servers', so the
-  two can merge. Port code from there rather than restyling it.
+  two can merge. Port code from there rather than restyling it. `ui/app.css` is cc-servers' sheet
+  cut to the rules used here, then our own rules: change a shared rule at the end, never in place.
+  Its tokens are `light-dark()` pairs, so **a colour read for another page is resolved first**
+  (`sendTheme`'s probe; the viewer takes only plain colours). Ask with `uiConfirm`/`uiPrompt`
+  (`dialogs.js`), never the browser's; a menu is a popover through `menuOpen`.
 
 ### Payload budgets
 

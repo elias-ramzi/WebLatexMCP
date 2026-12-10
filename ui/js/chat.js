@@ -4,7 +4,9 @@
 // message box with its command picker, and the model, effort and mode pills. Ported from
 // cc-servers' chat view; what differs is the source: /api/chat of web-latex-mcp ui, fed by the
 // Agent SDK, instead of a transcript and a terminal.
-import { $, h, api, flash, ICONS, ago, when, sideStore, S } from "./dom.js";
+import { $, h, api, flash, ICONS, ago, when, sideStore, smooth, menuInit, menuOpen, menuClose, ANCHORED,
+  S } from "./dom.js";
+import { uiConfirm, copyWithTick } from "./dialogs.js";
 import { md, mdInline, linkNodes, COPY_SVG, hydratePrs } from "./md.js";
 
 export const chat = {
@@ -52,16 +54,22 @@ function closeSteps() {
 
 /** @param {any} it */
 function answerActs(it) {
-  const copy = h("button", { type: "button", title: "Copy", "aria-label": "Copy", onclick: () => {
-    (navigator.clipboard ? navigator.clipboard.writeText(it.text) : Promise.reject(new Error()))
-      .then(() => flash("Copied", 1500)).catch(() => prompt("The answer:", it.text));
-  } });
+  const copy = h("button", { type: "button", title: "Copy", "aria-label": "Copy",
+    onclick: () => copyWithTick(copy, it.text, "The answer") });
   copy.innerHTML = COPY_SVG;  // constant SVG
   const exact = it.t ? new Date(it.t).toLocaleString() : "";
   return h("div", { class: "m-acts" }, copy,
     it.t ? h("span", { class: "ago", "data-t": it.t, title: exact }, ago(it.t)) : null);
 }
+/** Under each of your messages, on hover as on claude.ai: copy it. @param {any} it */
+function userActs(it) {
+  const copy = h("button", { type: "button", title: "Copy", "aria-label": "Copy",
+    onclick: () => copyWithTick(copy, it.text, "The message") });
+  copy.innerHTML = COPY_SVG;  // constant SVG
+  return h("div", { class: "m-acts m-uacts" }, copy);
+}
 setInterval(() => {
+  if (document.hidden) return;
   document.querySelectorAll(".m-acts .ago[data-t]").forEach((e) => {
     e.textContent = ago(/** @type {HTMLElement} */ (e).dataset.t || "");
   });
@@ -89,7 +97,7 @@ function addItem(it) {
           b.style.animationDelay = (70 - (performance.now() - el._t0)) + "ms";
           b.addEventListener("animationend", () => b.classList.remove("arrive"), { once: true });
         }
-        el.replaceWith(b);
+        el.replaceWith(b, userActs(it));
         return;
       }
       el.remove();
@@ -114,7 +122,7 @@ function addItem(it) {
     log = g.body;
   } else if (it.k !== "result") closeSteps();
   if (it.k === "user") {
-    log.append(userBubble(it.text, when(it.t)));
+    log.append(userBubble(it.text, when(it.t)), userActs(it));
   } else if (it.k === "text") {
     const el = h("div", { class: "m-text" });
     el.innerHTML = md(it.text);  // md() escapes all of the text: see esc()
@@ -202,67 +210,132 @@ const ASK_VERB = { Bash: "run a command", Edit: "edit a file", MultiEdit: "edit 
   NotebookEdit: "edit a notebook", WebFetch: "fetch a page", WebSearch: "search the web", Read: "read a file",
   Glob: "list files", Grep: "search files" };
 
-/** @param {string} id @param {any} body */
+/** @param {string} id @param {any} body @returns {Promise<void>} */
 async function sendAnswer(id, body) {
   try {
     await api("POST", "/api/answer", { paper: chat.paper, id, ...body });
+    chat.askKey = "";
+    $("#c-ask").hidden = true;
+    syncNeeds();
   } catch (e) { flash(/** @type {Error} */ (e).message, 6000); }
-  chat.askKey = "";
   pollSoon();
 }
 
-/** @param {any} a @param {any} more */
+// Claude's questions (AskUserQuestion), as claude.ai shows them: one at a time, the question in the card's head
+// with "‹ 1 of 3 ›" to go between them, its options one per row (a round tick for one answer, a square one for
+// several, what an option means under it), "Other" last (a line to type in, once ticked), then Skip and Next, or
+// Send on the last one (Ctrl+Enter). 1-9 tick that option while the card has the focus.
+/** @param {any} a @param {any} more @returns {{ kids: any[], keys: (e: KeyboardEvent) => void }} */
 function askQuestions(a, more) {
+  /** @type {any[]} */
   const qs = (a.input && a.input.questions) || [];
+  const n = qs.length, steps = n > 1;
+  let sending = false, cur = 0;  // cur: the question shown
   /** @type {Set<string>[]} */
   const picks = qs.map(() => new Set());
-  /** @type {string[]} */
-  const others = qs.map(() => "");
-  const submit = h("button", { type: "button", class: "primary", disabled: true }, "Submit");
-  const ready = () => { submit.disabled = !qs.every((/** @type {any} */ q, /** @type {number} */ i) => picks[i].size || others[i].trim()); };
-  /** @type {any[]} */
-  const blocks = qs.map((/** @type {any} */ q, /** @type {number} */ i) => {
-    const name = "ask-" + a.id + "-" + i, multi = !!q.multiSelect;
+  const others = qs.map(() => ""), otherOn = qs.map(() => false);
+  const answered = (/** @type {number} */ i) => picks[i].size > 0 || (otherOn[i] && others[i].trim() !== "");
+  const answerOf = (/** @type {number} */ i) => {
+    const chosen = (qs[i].options || []).map((/** @type {any} */ o) => o.label).filter((/** @type {string} */ l) => picks[i].has(l));
+    if (otherOn[i] && others[i].trim()) chosen.push(others[i].trim());
+    return chosen.join(", ");
+  };
+  const qtext = h("div", { class: "qt" }), count = h("span", { class: "qcount" });
+  const prev = h("button", { type: "button", class: "ghost ico", "aria-label": "Previous question",
+    title: "Previous question", onclick: () => go(cur - 1) }, "‹");
+  const nextArrow = h("button", { type: "button", class: "ghost ico", "aria-label": "Next question",
+    title: "Next question", onclick: () => go(cur + 1) }, "›");
+  const nav = h("span", { class: "qnav", hidden: !steps }, prev, count, nextArrow);
+  const main = h("button", { type: "button", class: "primary" }, h("span", { class: "lbl" }),
+    h("kbd", {}, "Ctrl", h("span", {}, "⏎")));
+  const skip = h("button", { type: "button", class: "skip", title: "Answer none of them: Claude goes on",
+    onclick: () => sendAnswer(a.id, { decision: "deny" }) }, "Skip");
+  const left = h("span", { class: "qleft" });
+  const tick = (/** @type {any} */ row, /** @type {boolean} */ on) => row.classList.toggle("on", on);
+  const blocks = qs.map((q, i) => {
+    const name = "ask-" + a.id + "-" + i, multi = !!q.multiSelect, type = multi ? "checkbox" : "radio";
+    const otherText = h("input", { type: "text", placeholder: "Type your answer", "aria-label": "Other answer", hidden: true });
+    const otherBox = h("input", { type, name, value: "\u0000other" });
+    const otherRow = h("label", { class: "opt other" }, otherBox, h("span", { class: "ot" }, "Other", otherText));
     const rows = (q.options || []).map((/** @type {any} */ o) => {
-      const box = h("input", { type: multi ? "checkbox" : "radio", name, value: o.label });
-      const row = h("label", { class: "opt" }, box, h("span", {}, o.label,
+      const box = h("input", { type, name, value: o.label });
+      const row = h("label", { class: "opt" }, box, h("span", { class: "ot" }, o.label,
         o.description && o.description !== o.label ? h("span", { class: "d" }, o.description) : null));
       box.addEventListener("change", () => {
-        if (!multi) { picks[i].clear(); others[i] = ""; }
+        if (!multi) { picks[i].clear(); otherOn[i] = false; otherText.hidden = true; tick(otherRow, false); }
         if (box.checked) picks[i].add(o.label); else picks[i].delete(o.label);
-        blocks[i].querySelectorAll(".opt").forEach((/** @type {any} */ x) => x.classList.toggle("on", x.querySelector("input").checked));
-        if (!multi) blocks[i].querySelector(".other input[type=text]").value = "";
-        ready();
+        rows.slice(0, -1).forEach((/** @type {any} */ x) => tick(x, x.querySelector("input").checked));
+        draw();
       });
       return row;
     });
-    const otherText = h("input", { type: "text", placeholder: "Something else: type it", "aria-label": "Other answer" });
-    otherText.addEventListener("input", () => {
-      others[i] = otherText.value;
-      if (!multi && otherText.value) {
+    otherBox.addEventListener("change", () => {
+      otherOn[i] = otherBox.checked;
+      if (!multi && otherBox.checked) {
         picks[i].clear();
-        blocks[i].querySelectorAll(".opt input").forEach((/** @type {any} */ x) => { x.checked = false; });
-        blocks[i].querySelectorAll(".opt").forEach((/** @type {any} */ x) => x.classList.remove("on"));
+        rows.forEach((/** @type {any} */ x) => tick(x, false));
       }
-      ready();
+      tick(otherRow, otherBox.checked);
+      otherText.hidden = !otherBox.checked;
+      if (otherBox.checked) otherText.focus();
+      draw();
     });
-    rows.push(h("label", { class: "opt other" }, h("span", { class: "small" }, "✎"), otherText));
-    return h("div", { class: "q" }, h("div", { class: "qh" }, q.header ? h("span", { class: "chip" }, q.header) : null,
-      h("span", { class: "qt" }, q.question)), ...rows);
+    otherText.addEventListener("input", () => { others[i] = otherText.value; draw(); });
+    otherText.addEventListener("keydown", (/** @type {KeyboardEvent} */ e) => {
+      if (e.key !== "Enter" || e.isComposing || e.shiftKey || e.ctrlKey || e.metaKey) return;
+      e.preventDefault();
+      if (otherText.value.trim()) main.click();
+    });
+    rows.push(otherRow);
+    return h("div", { class: "q", hidden: i !== 0, role: steps ? "group" : null, "aria-label": q.question },
+      multi ? h("div", { class: "qnote" }, "Pick as many as you like") : null, h("div", { class: "qopts" }, ...rows));
   });
-  submit.onclick = () => {
+  /** @param {number} i */
+  function go(i) {
+    cur = Math.max(0, Math.min(n - 1, i));
+    blocks.forEach((b, j) => { b.hidden = j !== cur; });
+    draw();
+    // the next question's head in sight (a long one above a narrow window was left scrolled away)
+    const head = qtext.parentElement;
+    if (head && head.getBoundingClientRect().top < $("#c-scroll").getBoundingClientRect().top) {
+      head.scrollIntoView({ block: "start", behavior: smooth() });
+    }
+  }
+  function draw() {
+    const last = cur === n - 1, todo = qs.filter((_q, i) => !answered(i)).length;
+    qtext.textContent = qs[cur] ? qs[cur].question : "";
+    count.textContent = (cur + 1) + " of " + n;
+    prev.disabled = cur === 0;
+    nextArrow.disabled = last;
+    main.querySelector(".lbl").textContent = sending ? "Sending…" : last ? "Send" : "Next";
+    main.disabled = sending || (last && todo > 0);
+    skip.disabled = sending;
+    main.title = sending ? "Claude is given your answers"
+      : main.disabled ? (n > 1 ? "Answer every question first (" + todo + " left)" : "Pick an answer first")
+        : last ? "Send your answers to Claude" : "The next question";
+    left.textContent = last && todo > 0 && n > 1 ? todo + (todo > 1 ? " questions" : " question") + " not answered" : "";
+  }
+  main.onclick = () => {
+    if (main.disabled) return;
+    if (cur < n - 1) { go(cur + 1); return; }
     /** @type {Record<string, string>} */
     const answers = {};
-    qs.forEach((/** @type {any} */ q, /** @type {number} */ i) => {
-      const chosen = (q.options || []).map((/** @type {any} */ o) => o.label).filter((/** @type {string} */ l) => picks[i].has(l));
-      if (others[i].trim()) chosen.push(others[i].trim());
-      answers[q.question] = chosen.join(", ");
-    });
-    sendAnswer(a.id, { decision: "allow", answers });
+    qs.forEach((q, i) => { answers[q.question] = answerOf(i); });
+    sending = true;
+    draw();
+    sendAnswer(a.id, { decision: "allow", answers }).finally(() => { sending = false; draw(); });
   };
-  const skip = h("button", { type: "button", onclick: () => sendAnswer(a.id, { decision: "deny" }) }, "Skip");
-  return [h("div", { class: "ah" }, qs.length > 1 ? "Claude has " + qs.length + " questions" : "Claude asks", more),
-    ...blocks, h("div", { class: "btns" }, submit, skip)];
+  draw();
+  return {
+    kids: [h("div", { class: "qhead" }, qtext, nav), h("div", { class: "qbody" }, ...blocks),
+      h("div", { class: "btns" }, more, left, h("span", { class: "grow" }), skip, main)],
+    keys: (e) => {  // keys while the focus is in the card
+      if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.isComposing) { e.preventDefault(); main.click(); return; }
+      if (/** @type {Element} */ (e.target).matches("input[type=text], textarea") || e.ctrlKey || e.metaKey || e.altKey) return;
+      const k = Number(e.key), boxes = blocks[cur] ? blocks[cur].querySelectorAll(".opt > input") : [];
+      if (k >= 1 && k <= boxes.length) { e.preventDefault(); boxes[k - 1].click(); boxes[k - 1].focus(); }
+    },
+  };
 }
 
 const PLAN_MODES = [["acceptEdits", "Approve, accept edits"], ["default", "Approve, ask before edits"],
@@ -289,34 +362,84 @@ function permCard(a, more) {
     ? toolInput({ name: a.tool, input: inp })
     : a.tool === "WebFetch" ? [h("div", { class: "path" }, String(inp.url || "")), inp.prompt ? h("div", { class: "desc" }, String(inp.prompt)) : null]
       : toolInput({ name: a.tool, input: inp });
-  const why = h("input", { type: "text", placeholder: "Deny, and tell Claude why or what to do instead" });
-  const deny = () => sendAnswer(a.id, { decision: "deny", message: why.value.trim() || undefined });
-  why.addEventListener("keydown", (/** @type {KeyboardEvent} */ e) => { if (e.key === "Enter") { e.preventDefault(); deny(); } });
+  const text = h("textarea", { placeholder: "Tell Claude what to do instead (optional)", "aria-label": "What to do instead" });
+  const deny = h("div", { hidden: true }, text);
+  text.addEventListener("keydown", (/** @type {KeyboardEvent} */ e) => {
+    if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
+    e.preventDefault();
+    sendAnswer(a.id, { decision: "deny", message: text.value.trim() || undefined });
+  });
+  const always = a.always && a.always.length ? a.always.join(", ") : "";
   return [h("div", { class: "ah" }, "Claude wants to " + verb, h("span", { class: "tool" }, a.tool), more),
-    a.reason ? h("div", { class: "why" }, a.reason) : null,
+    a.reason ? h("div", { class: "desc" }, a.reason) : null,
     a.blockedPath ? h("div", { class: "path" }, "Outside the allowed folders: " + a.blockedPath) : null,
-    ...details,
+    ...details, deny,
     h("div", { class: "btns" },
       h("button", { type: "button", class: "primary", onclick: () => sendAnswer(a.id, { decision: "allow" }) }, "Allow"),
-      a.always ? h("button", { type: "button", title: "Adds: " + a.always.join(", "),
-        onclick: () => sendAnswer(a.id, { decision: "always" }) }, "Always allow") : null,
-      h("button", { type: "button", class: "danger", onclick: deny }, "Deny")),
-    a.always ? h("div", { class: "rules" }, "Always allow adds: " + a.always.join(", ")) : null,
-    h("div", { class: "deny-box" }, why)];
+      always ? h("button", { type: "button", title: "And allow from now on: " + always,
+        onclick: () => sendAnswer(a.id, { decision: "always" }) }, "Allow, and don't ask again") : null,
+      h("button", { type: "button", class: "danger", onclick: (/** @type {any} */ e) => {
+        if (deny.hidden) { deny.hidden = false; text.focus(); e.target.textContent = "Deny"; return; }
+        sendAnswer(a.id, { decision: "deny", message: text.value.trim() || undefined });
+      } }, "Deny…"),
+      always ? h("span", { class: "small" }, "don't ask again: " + always) : null)];
 }
 
-/** @param {any} r */
+/** The card is the conversation's last item. @param {any} r */
 function renderAsks(r) {
   const el = $("#c-ask"), asks = r.asks || [];
-  const key = asks.map((/** @type {any} */ a) => a.id).join(",");
+  const key = asks.length ? asks[0].id + ":" + asks.length : "";
   if (key === chat.askKey) return;
+  // (as it is when only the number of those after it changes: what is chosen or typed in it stays)
+  if (key && chat.askKey.split(":")[0] === asks[0].id) {
+    const n = el.querySelector(".more");
+    if (n) n.textContent = moreText(asks.length);
+    chat.askKey = key;
+    return;
+  }
   chat.askKey = key;
+  el.classList.remove("plan", "qcard");
+  el.onkeydown = null;
   el.hidden = !asks.length;
-  el.classList.toggle("plan", !!asks.length && asks[0].kind === "plan");
   if (!asks.length) { el.replaceChildren(); return; }
-  const a = asks[0], more = asks.length > 1 ? h("span", { class: "more" }, "1 of " + asks.length) : null;
-  el.replaceChildren(...(a.kind === "question" ? askQuestions(a, more) : a.kind === "plan" ? planCard(a, more)
-    : permCard(a, more)).filter(Boolean));
+  const a = asks[0], more = h("span", { class: "more" }, moreText(asks.length));
+  if (a.kind === "question") {
+    const card = askQuestions(a, more);
+    el.classList.add("qcard");
+    el.onkeydown = card.keys;
+    el.replaceChildren(...card.kids);
+    const first = el.querySelector(".opt > input");  // nothing else has the focus: the card takes it (1-9 work)
+    if (first && document.activeElement === document.body) first.focus({ preventScroll: true });
+    return;
+  }
+  el.classList.toggle("plan", a.kind === "plan");
+  el.replaceChildren(...(a.kind === "plan" ? planCard(a, more) : permCard(a, more)).filter(Boolean));
+}
+/** @param {number} n */
+function moreText(n) { return n > 1 ? (n - 1) + " more after this" : ""; }
+
+/** The view stays at the conversation's end while that is where you read. */
+function toEnd() { const sc = $("#c-scroll"); if (chat.stick) sc.scrollTop = sc.scrollHeight; }
+
+// "Needs your input" under the card, and over the box while it is out of sight
+function syncNeeds() {
+  const card = $("#c-ask"), on = !card.hidden;
+  $("#c-needs").hidden = !on;
+  let seen = false;
+  if (on) {
+    const r = card.getBoundingClientRect(), v = $("#c-scroll").getBoundingClientRect();
+    seen = r.bottom > v.top + 60 && r.top < v.bottom - 60;
+  }
+  $("#c-needs-jump").hidden = !on || seen;
+  syncDown();
+}
+// Scrolled up from the end: a round button over the box goes back down, as on claude.ai; while Claude works it shows
+// three dots in place of its arrow. "Needs your input ⌄" takes its place while a card waits out of sight.
+function syncDown() {
+  const sc = $("#c-scroll"), away = sc.scrollHeight - sc.scrollTop - sc.clientHeight > 160;
+  const b = $("#c-down");
+  b.hidden = !away || !$("#c-needs-jump").hidden;
+  b.classList.toggle("busy", !$("#c-status").hidden);
 }
 
 // ---- polling
@@ -359,6 +482,8 @@ export async function pollChat(first) {
   updateHead(r);
   updatePills(r);
   updateSendBtn();
+  updateBox(r);
+  toEnd();
   if (first && !r.items.length && !r.live) showIntro();
   const working = r.status === "working" || r.status === "starting" || r.status === "waiting";
   chat.timer = setTimeout(() => pollChat(), working ? 500 : 1500);
@@ -407,6 +532,7 @@ function renderStatus(r) {
   const working = r.status === "working" || r.status === "starting";
   const el = $("#c-status");
   el.hidden = !working;
+  syncDown();
   if (!working) { chat.spin = null; return; }
   const now = Date.now();
   if (!chat.spin || now - chat.spinAt > chat.spinFor) nextSpin(now);
@@ -414,6 +540,16 @@ function renderStatus(r) {
   if (r.busySince) parts.push(fmtElapsed(now - r.busySince));
   parts.push(r.status === "starting" ? "Starting Claude" : r.live ? "Writing" : "Working");
   $("#c-status-txt").textContent = parts.join("  ·  ");
+}
+
+/** What the message box says it is for, now. @param {any} r */
+function updateBox(r) {
+  const asks = r.asks || [], busy = r.status === "working" || r.status === "starting";
+  $("#c-input").placeholder = asks.length ? (asks[0].kind === "plan" ? "Approve Claude's plan above, or keep planning"
+    : "Answer Claude above first")
+    : busy ? "Claude is working  ·  Enter: it reads it at its next step"
+      : r.status === "off" && !chat.offset ? "Ask Claude about this paper  ·  / for the commands"
+        : "Reply to Claude  ·  Enter sends, Shift+Enter new line, / commands";
 }
 
 /** @param {any} r */
@@ -445,7 +581,8 @@ export async function chatSend() {
   growInput();
   pickerClose();
   const sc = $("#c-scroll");
-  sc.scrollTo({ top: sc.scrollHeight, behavior: "smooth" });
+  chat.stick = true;
+  sc.scrollTo({ top: sc.scrollHeight, behavior: smooth() });
   try {
     await api("POST", "/api/chat", { paper: chat.paper, text });
     pollSoon();
@@ -482,7 +619,7 @@ export function growInput() {
   t.style.height = Math.min(t.scrollHeight + 2, window.innerHeight * 0.4) + "px";
 }
 
-// One button for both, as in claude.ai: while Claude works and the box is empty, it stops it (Esc)
+// One button for both, as in claude.ai: while Claude works and the box is empty, it stops it
 function stopMode() {
   const r = chat.last;
   return !!r && !$("#c-input").value.trim() && (r.status === "working" || r.status === "starting" ||
@@ -491,8 +628,11 @@ function stopMode() {
 export function updateSendBtn() {
   const b = $("#c-send"), stop = stopMode();
   b.classList.toggle("stop", stop);
-  const r = chat.last, queues = !!r && r.status === "working";
-  b.title = stop ? "Interrupt (Esc): stops what Claude is doing"
+  const r = chat.last;
+  // while Claude works, a screen reader waits: its answer is read once done, not every piece of it as it comes
+  $("#c-log").setAttribute("aria-busy", String(!!r && r.status === "working"));
+  const queues = !!r && r.status === "working";
+  b.title = stop ? "Interrupt: stops what Claude is doing"
     : queues ? "Send (Enter): Claude reads it at its next step" : "Send (Enter)";
   b.setAttribute("aria-label", stop ? "Interrupt" : "Send");
   const icon = stop ? "stop" : "enter";
@@ -582,36 +722,83 @@ export function pickerKey(e) {
 }
 
 // ---- model, effort and mode menus (as claude.ai's)
-const pop = { /** @type {string | null} */ kind: null };
-export function closePop() { $("#c-pop").hidden = true; $("#c-pop2").hidden = true; pop.kind = null; }
+const pop = { /** @type {string | null} */ kind: null, /** @type {any[]} */ rows: [], hl: -1,
+  /** @type {any[] | null} the effort panel's rows, while it is open */ side: null, pinned: false };
+const POP_OPENERS = { model: "#c-model-btn", mode: "#c-mode-btn" };
+/** @param {string | null} kind */
+const opener = (kind) => $(POP_OPENERS[/** @type {keyof typeof POP_OPENERS} */ (kind)] || "#c-input");
+function popGone() {  // what the menu leaves behind once closed (by the page, or by the browser: a click outside, Esc)
+  if (pop.kind) opener(pop.kind).setAttribute("aria-expanded", "false");
+  pop.kind = null; pop.side = null; pop.pinned = false;
+  menuClose($("#c-pop2"));
+}
+export function closePop() {
+  const had = [$("#c-pop"), $("#c-pop2")].some((x) => x.contains(document.activeElement)), to = opener(pop.kind);
+  menuClose($("#c-pop2"));
+  menuClose($("#c-pop"));
+  popGone();
+  if (had) to.focus();  // it closed with focus in it: focus back where it came from
+}
+function sideAway() {  // the effort panel closes, unless a click opened it
+  if (pop.pinned || $("#c-pop2").hidden) return;
+  menuClose($("#c-pop2")); pop.side = null;
+  document.querySelectorAll("#c-pop .row.sub-on").forEach((b) => b.classList.remove("sub-on"));
+}
 /** @param {string} kind @param {string | null} head @param {any[]} rows */
 function showPop(kind, head, rows) {
-  pop.kind = kind;
-  const el = $("#c-pop");
-  const kids = head ? [h("div", { class: "ph" }, head)] : [];
+  pop.kind = kind; pop.rows = rows; pop.hl = -1;
+  const el = $("#c-pop"), kids = head ? [h("div", { class: "ph" }, head)] : [];
   rows.forEach((o, i) => {
     if (o.sep) kids.push(h("hr", {}));
-    kids.push(h("button", { type: "button", class: "row", role: "menuitem", onclick: (/** @type {Event} */ e) => {
-      e.stopPropagation(); o.go();
-    }, onmouseenter: o.side ? () => o.go() : () => { if (pop.kind === "model") $("#c-pop2").hidden = true; } },
+    const radio = o.on !== undefined;  // a choice among others (a model, a mode): its state for a screen reader too
+    kids.push(h("button", { type: "button", class: "row", role: radio ? "menuitemradio" : "menuitem",
+      "aria-checked": radio ? String(!!o.on) : null, "data-side": o.side ? "1" : null,
+      onclick: (/** @type {Event} */ e) => { e.stopPropagation(); if (o.side) pop.pinned = true; o.go(); },
+      onmouseenter: o.side ? () => { if ($("#c-pop2").hidden) { pop.pinned = false; o.go(); } } : () => sideAway() },
     h("span", { class: "what" }, o.label, o.desc ? h("span", { class: "d" }, o.desc) : null),
     o.val ? h("span", { class: "val" }, o.val + " ›") : null,
     h("span", { class: "ck" }, o.on ? "✓" : ""),
     h("span", { class: "num" }, o.num === undefined ? (i < 9 ? String(i + 1) : "") : o.num)));
   });
   el.replaceChildren(...kids);
-  el.hidden = false;
+  if (!ANCHORED) {  // above the pills, at their right
+    const t = $(".c-tools").getBoundingClientRect();
+    el.style.bottom = (innerHeight - t.top + 6) + "px";
+    el.style.right = (innerWidth - t.right) + "px";
+  }
+  menuOpen(el, opener(kind));
+  opener(kind).setAttribute("aria-expanded", "true");
+}
+// the menus' keys: 1-9 pick a row, ↑ ↓ and Enter go through them, Esc closes the effort panel, then the menu
+function popKeys(/** @type {KeyboardEvent} */ e) {
+  if (!pop.kind) return;
+  const side = !!pop.side;  // the effort panel is open: the keys go to it
+  const btns = /** @type {HTMLElement[]} */ ([...document.querySelectorAll(side ? "#c-pop2 .row" : "#c-pop .row")]);
+  if (e.key === "Escape") {
+    e.preventDefault();
+    if (side) { pop.pinned = false; sideAway(); } else closePop();
+  } else if (/^[1-9]$/.test(e.key)) {
+    const b = btns[Number(e.key) - 1];
+    if (b && b.dataset.side !== "1") { e.preventDefault(); b.click(); }
+  } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    e.preventDefault();
+    const at = btns.indexOf(/** @type {HTMLElement} */ (document.activeElement));
+    const i = at < 0 ? (e.key === "ArrowDown" ? 0 : btns.length - 1)
+      : (at + (e.key === "ArrowDown" ? 1 : btns.length - 1)) % btns.length;
+    btns.forEach((b, j) => b.classList.toggle("hl", i === j));
+    btns[i].focus();
+  }
 }
 
-const MODELS = [["", "Default", "Your account's default model"], ["fable", "Fable"], ["opus", "Opus"],
+const MODELS = [["", "Default", "The account's default model"], ["fable", "Fable"], ["opus", "Opus"],
   ["sonnet", "Sonnet"], ["haiku", "Haiku"]];
 const EFFORT_LABEL = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra", max: "Max" };
 const EFFORT_ROWS = ["low", "medium", "high", "xhigh", "max"];
 const MODE_ROWS = [
-  ["default", "Manual", "Ask before edits and commands", "manual mode"],
-  ["acceptEdits", "Accept edits", "Accept file edits; still ask for commands", "accept edits"],
-  ["plan", "Plan", "Make a plan before changing anything", "plan mode"],
   ["auto", "Auto", "Claude handles the permission decisions", "auto mode"],
+  ["default", "Manual", "Always ask before making changes", "manual mode"],
+  ["acceptEdits", "Accept edits", "Accept file edits; still ask for commands", "accept edits"],
+  ["plan", "Plan", "Make a plan before making changes", "plan mode"],
 ];
 
 /** @param {any} patch @param {string} label */
@@ -631,8 +818,14 @@ function modelLabel(m) {
   return known ? known[1] : m;
 }
 
+/** A pill clicked: whether that closes its menu (the press may have just done so: a click outside the menu). */
+function toggledOff(/** @type {string} */ kind) {
+  if (pop.kind !== kind) return false;
+  closePop();
+  return true;
+}
 export function openModelPop() {
-  if (pop.kind === "model") { closePop(); return; }
+  if (toggledOff("model")) return;
   const r = chat.last || {};
   const cur = r.model || "";
   showPop("model", null, [...MODELS.map(([id, label, desc]) => ({ label, desc,
@@ -643,32 +836,40 @@ export function openModelPop() {
 }
 function openEffortPanel() {
   const r = chat.last || {}, el = $("#c-pop2");
+  /** @type {any[]} */
   const kids = [h("div", { class: "ph" }, "Higher effort means more thorough answers, but takes longer and " +
     "uses your limits faster.")];
   ["", ...EFFORT_ROWS].forEach((e, i) => {
     kids.push(h("button", { type: "button", class: "row", role: "menuitemradio",
-      onclick: () => setSetting({ effort: e }, "Effort: " + (EFFORT_LABEL[/** @type {keyof typeof EFFORT_LABEL} */ (e)] || "default")) },
+      "aria-checked": String(e === (r.effort || "")), onclick: () => setSetting({ effort: e }, "Effort: " + (EFFORT_LABEL[/** @type {keyof typeof EFFORT_LABEL} */ (e)] || "default")) },
     h("span", { class: "what" }, e ? EFFORT_LABEL[/** @type {keyof typeof EFFORT_LABEL} */ (e)] : "Default",
       e === "medium" ? h("span", { class: "badge2" }, "Recommended") : null,
       e === "max" ? h("span", { class: "badge2 warn" }, "⚠ Uses your limits much faster") : null),
     h("span", { class: "ck" }, e === (r.effort || "") ? "✓" : ""), h("span", { class: "num small" }, String(i + 1))));
   });
   el.replaceChildren(...kids);
-  el.style.left = "";
-  el.style.right = ($("#c-pop").offsetWidth + 8) + "px";
-  el.hidden = false;
+  el.classList.add("beside-left");
+  if (!ANCHORED) {
+    const p = $("#c-pop").getBoundingClientRect();
+    el.style.bottom = (innerHeight - p.bottom) + "px";
+    el.style.right = (innerWidth - p.left + 8) + "px";
+  }
+  menuOpen(el, $("#c-pop"));
+  pop.side = kids.slice(1);
+  document.querySelectorAll("#c-pop .row").forEach((b) => b.classList.toggle("sub-on",
+    /** @type {HTMLElement} */ (b).dataset.side === "1"));
 }
 export function openModePop() {
-  if (pop.kind === "mode") { closePop(); return; }
+  if (toggledOff("mode")) return;
   const cur = (chat.last && chat.last.mode) || "default";
-  showPop("mode", "Permission mode, for this paper", MODE_ROWS.map(([id, label, desc, said]) => ({ label, desc,
+  showPop("mode", "Mode", MODE_ROWS.map(([id, label, desc, said]) => ({ label, desc,
     on: id === cur, go: () => setSetting({ mode: id }, said + " on") })));
 }
 
 /** @param {any} r */
 function updatePills(r) {
-  $("#c-model-btn").textContent = modelLabel(r.model) +
-    (r.effort ? " · " + (EFFORT_LABEL[/** @type {keyof typeof EFFORT_LABEL} */ (r.effort)] || r.effort) : "");
+  $("#c-model-btn").replaceChildren(r.model ? modelLabel(r.model) : "Model", r.effort ? h("span", { class: "sub" },
+    EFFORT_LABEL[/** @type {keyof typeof EFFORT_LABEL} */ (r.effort)] || r.effort) : "");
   const mode = MODE_ROWS.find(([id]) => id === (r.mode || "default"));
   $("#c-mode-btn").textContent = mode ? mode[1] : r.mode;
   const c = r.context, btn = $("#c-ctx-btn");
@@ -679,7 +880,7 @@ function updatePills(r) {
     fill.style.width = pct + "%";
     fill.className = pct >= 85 ? "bad" : pct >= 65 ? "warn" : "";
     $("#c-ctx-pct").textContent = pct + "%";
-    btn.title = "Context: " + fmtTokens(c.tokens) + " of " + fmtTokens(c.window) + " tokens" +
+    btn.title = "Context used\n" + fmtTokens(c.tokens) + " of " + fmtTokens(c.window) + " tokens" +
       (r.costUsd ? " · $" + r.costUsd.toFixed(2) + " this run" : "");
   }
 }
@@ -699,7 +900,9 @@ export function openChat(paper) {
   chat.pending = [];
   chat.last = null;
   chat.askKey = "";
+  chat.stick = true;
   $("#c-log").replaceChildren();
+  $("#c-ask").replaceChildren();
   $("#c-ask").hidden = true;
   $("#c-queue").hidden = true;
   $("#c-status").hidden = true;
@@ -717,8 +920,8 @@ export function openChat(paper) {
  */
 export async function resetChat(paper = chat.paper, name) {
   if (!paper) return;
-  if (!confirm("Reset the conversation" + (name ? " on " + name : " on this paper") +
-    "? Claude starts afresh; the current conversation is set aside (kept on disk).")) return;
+  if (!await uiConfirm("Reset the conversation" + (name ? " on " + name : " on this paper") +
+    "?\n\nClaude starts afresh; the current conversation is set aside (kept on disk).")) return;
   try { await api("POST", "/api/chat", { paper, reset: true }); } catch (e) {
     flash(/** @type {Error} */ (e).message, 6000); return;
   }
@@ -728,14 +931,27 @@ export async function resetChat(paper = chat.paper, name) {
 
 // ---- wiring
 export function wireChat() {
+  let lastTop = 0;
   $("#c-scroll").addEventListener("scroll", () => {
-    const sc = $("#c-scroll");
-    chat.stick = sc.scrollHeight - sc.scrollTop - sc.clientHeight < 80;
+    // only going up leaves the end: what grows under the view (the status line, a card, the queue) does not
+    const sc = $("#c-scroll"), up = sc.scrollTop < lastTop - 1;
+    lastTop = sc.scrollTop;
+    if (sc.scrollHeight - sc.scrollTop - sc.clientHeight < 80) chat.stick = true;
+    else if (up) chat.stick = false;
+    syncNeeds();
   }, { passive: true });
+  new MutationObserver(() => requestAnimationFrame(syncNeeds))
+    .observe($("#c-ask"), { attributes: true, attributeFilter: ["hidden"], childList: true });
+  $("#c-down").onclick = () => {
+    const sc = $("#c-scroll");
+    sc.scrollTo({ top: sc.scrollHeight, behavior: smooth() });
+  };
+  $("#c-needs-jump").onclick = () => $("#c-ask").scrollIntoView({ behavior: smooth(), block: "end" });
   if (window.ResizeObserver) {
-    const keep = () => { const sc = $("#c-scroll"); if (chat.stick) sc.scrollTop = sc.scrollHeight; };
+    const keep = () => { toEnd(); syncNeeds(); };
     new ResizeObserver(keep).observe($("#c-scroll"));
     new ResizeObserver(keep).observe($("#c-log"));
+    new ResizeObserver(keep).observe($("#c-ask"));
   }
   $("#c-box").addEventListener("submit", (/** @type {Event} */ e) => { e.preventDefault(); chatSend(); });
   $("#c-input").addEventListener("keydown", (/** @type {KeyboardEvent} */ e) => {
@@ -743,7 +959,6 @@ export function wireChat() {
     if (["ArrowUp", "ArrowDown", "Tab", "Escape"].includes(e.key) || (e.key === "Enter" && !e.shiftKey)) {
       if (pickerKey(e)) return;
     }
-    if (e.key === "Escape" && stopMode()) { e.preventDefault(); interrupt(); return; }
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); chatSend(); }
   });
   $("#c-input").addEventListener("input", () => { growInput(); updateSendBtn(); pickerUpdate(); saveDraft(); });
@@ -758,27 +973,32 @@ export function wireChat() {
     t.focus();
     pickerUpdate();
   };
-  $("#c-model-btn").onclick = (/** @type {Event} */ e) => { e.stopPropagation(); openModelPop(); };
-  $("#c-mode-btn").onclick = (/** @type {Event} */ e) => { e.stopPropagation(); openModePop(); };
-  document.addEventListener("click", (e) => {
-    if (pop.kind && !e.composedPath().some((x) => x === $("#c-pop") || x === $("#c-pop2"))) closePop();
+  menuInit($("#c-pop"), popGone);
+  menuInit($("#c-pop2"), () => { pop.side = null; pop.pinned = false; });
+  /** @type {any} */
+  let sideTimer = null;
+  ["#c-pop", "#c-pop2"].forEach((sel) => $(sel).addEventListener("mouseleave", () => {
+    clearTimeout(sideTimer);
+    sideTimer = setTimeout(() => {
+      if (!$("#c-pop").matches(":hover") && !$("#c-pop2").matches(":hover")) sideAway();
+    }, 250);
+  }));
+  [["model", openModelPop], ["mode", openModePop]].forEach(([kind, open]) => {
+    const b = opener(/** @type {string} */ (kind));
+    // the press that closes its menu (a click outside, as the browser judges it) must not open it again
+    let was = false;
+    b.addEventListener("pointerdown", () => { was = pop.kind === kind; });
+    b.onclick = (/** @type {MouseEvent} */ e) => {
+      e.stopPropagation();
+      const shut = was && e.detail > 0 && !pop.kind;
+      was = false;
+      if (!shut) /** @type {() => void} */ (open)();
+    };
   });
-  document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && pop.kind) closePop();
-    // Esc anywhere but in a field (and with no menu open) stops Claude, as in claude.ai
-    const a = document.activeElement;
-    const inField = a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && a !== $("#c-input");
-    if (e.key === "Escape" && a !== $("#c-input") && !inField && stopMode() && !pop.kind &&
-        $("#row-menu").hidden) {
-      interrupt();
-    }
-  });
+  document.addEventListener("keydown", popKeys);
   $("#c-log").addEventListener("click", (/** @type {any} */ e) => {  // a code block's copy button
     const b = e.target.closest(".code > .cp");
     if (!b) return;
-    const text = b.parentElement.querySelector("pre").innerText;
-    (navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject(new Error()))
-      .then(() => { b.classList.add("done"); setTimeout(() => b.classList.remove("done"), 1200); })
-      .catch(() => prompt("The code:", text));
+    copyWithTick(b, b.parentElement.querySelector("pre").textContent, "The code");
   });
 }

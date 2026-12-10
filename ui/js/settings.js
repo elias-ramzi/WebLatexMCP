@@ -1,14 +1,14 @@
 // @ts-check
 // Settings (theme, font, text size) and the bars' widths, ported from cc-servers: the same
 // themes, the same menus that open beside the settings, the same drag handles.
-import { $, h, sideStore } from "./dom.js";
+import { $, h, sideStore, menuInit, menuOpen, menuClose, ANCHORED } from "./dom.js";
 import { sendTheme } from "./viewer.js";
 
-const THEMES = [["", "System", "#888", "#ccc", "#e07a55"], ["light", "Light", "#f5f6f8", "#ffffff", "#c65f3d"],
+const THEMES = [["", "System", "#888", "#ccc", "#e07a55"], ["light", "Light", "#f5f6f8", "#ffffff", "#ba5737"],
   ["dark", "Dark", "#15171c", "#1e2128", "#e07a55"], ["claude-dark", "Claude dark", "#262624", "#1f1e1d", "#d97757"],
-  ["claude-light", "Claude light", "#faf9f5", "#ffffff", "#c6613f"], ["claude-code", "Claude Code", "#191919",
-    "#1f1f1f", "#d97757"], ["nord", "Nord", "#2e3440", "#3b4252", "#d08770"],
-  ["solarized", "Solarized", "#fdf6e3", "#eee8d5", "#cb4b16"],
+  ["claude-light", "Claude light", "#faf9f5", "#ffffff", "#ba5837"], ["claude-code", "Claude Code", "#191919",
+    "#1f1f1f", "#d97757"], ["nord", "Nord", "#2e3440", "#3b4252", "#dba493"],
+  ["solarized", "Solarized", "#fdf6e3", "#eee8d5", "#c24815"],
   ["midnight", "Midnight", "#000000", "#17171a", "#e07a55"]];
 const FONTS = [["", "Claude", "claude.ai/code's sans (Anthropic Sans, else the system's)"], ["system", "System", ""],
   ["serif", "Serif", ""], ["mono", "Monospace", ""]];
@@ -51,7 +51,8 @@ function setSection(head, list) {
   };
   const later = () => {
     clearTimeout(timer);
-    timer = setTimeout(() => { if (!hd.matches(":hover") && !ls.matches(":hover")) open(false); }, 200);
+    timer = setTimeout(() => { if (!hd.matches(":hover") && !ls.matches(":hover") && !ls.contains(document.activeElement)) open(false);
+    }, 200);
   };
   hd.addEventListener("mouseenter", () => open(true));
   ls.addEventListener("mouseenter", () => clearTimeout(timer));
@@ -63,7 +64,7 @@ function setSection(head, list) {
 /** @param {string} f */
 function applyFont(f) { if (f) document.documentElement.dataset.font = f; else delete document.documentElement.dataset.font; }
 /** @param {number} z */
-function applySize(z) { document.documentElement.style.setProperty("--chat-size", (z || 16) + "px"); }
+function applySize(z) { document.documentElement.style.setProperty("--chat-size", (z || 16) / 16 + "rem"); }  // in rem: the browser's own text size scales it too
 /** @param {any} list @param {any[]} rows @param {any} cur @param {(v: any) => void} pick @param {(v: any) => void} preview @param {() => void} restore */
 function menuRows(list, rows, cur, pick, preview, restore) {
   list.replaceChildren(...rows.map(([v, label, sub]) => h("button", { type: "button", role: "menuitemradio",
@@ -107,20 +108,23 @@ export function wireSettings() {
   setSection("#set-font-head", "#set-font");
   setSection("#set-size-head", "#set-size");
   setTheme(sideStore("theme") || "");
-  $("#set-btn").onclick = (/** @type {MouseEvent} */ e) => {
+  const pop = $("#set-pop"), btn = $("#set-btn");
+  menuInit(pop, () => btn.setAttribute("aria-expanded", "false"));
+  // the press that closes it (a click outside, as the browser judges it) must not open it again
+  let wasOpen = false;
+  btn.addEventListener("pointerdown", () => { wasOpen = !pop.hidden; });
+  btn.onclick = (/** @type {MouseEvent} */ e) => {
     e.stopPropagation();
-    const pop = $("#set-pop");
-    if (!pop.hidden) { pop.hidden = true; return; }
-    const r = /** @type {HTMLElement} */ (e.currentTarget).getBoundingClientRect();
+    const close = !pop.hidden || (wasOpen && e.detail > 0);
+    wasOpen = false;
+    if (close) { menuClose(pop); return; }
+    menuOpen(pop, btn);
+    btn.setAttribute("aria-expanded", "true");
+    if (ANCHORED) return;
+    const r = btn.getBoundingClientRect();
     pop.style.left = Math.max(8, Math.min(r.right - 260, window.innerWidth - 308)) + "px";
     pop.style.bottom = (window.innerHeight - r.top + 6) + "px";
-    pop.hidden = false;
   };
-  document.addEventListener("click", (e) => {
-    const pop = $("#set-pop");
-    if (!pop.hidden && !e.composedPath().includes(pop)) pop.hidden = true;
-  });
-  document.addEventListener("keydown", (e) => { if (e.key === "Escape") $("#set-pop").hidden = true; });
 
   setWidth("side", sideStore("side-w")); setWidth("tex", sideStore("tex-w"));
   [["side", "#side-rs", "#c-side"], ["tex", "#arts-rs", "#c-arts"]].forEach(([which, handle, bar]) => {
