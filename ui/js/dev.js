@@ -153,14 +153,17 @@ async function send(/** @type {string} */ given = "") {
 
 /** The dev state from /api/state: the button, the chip, the chat's availability. @param {any} st */
 export function updateDev(st) {
-  const d = st && st.dev;
+  const d = st && st.dev, b = (d && d.build) || {};
   document.body.classList.toggle("dev-on", !!d);
   $("#dev-btn").hidden = !d;
   $("#dev").hidden = !d;
   if (!d) { $("#dev-chat").hidden = true; return; }
   const live = d.live, waiting = live ? live.ahead + live.changed : 0;
-  $("#dev").textContent = (live ? "dev · live" : "dev") + (d.pending ? " · new build waits" : "");
+  $("#dev").textContent = (live ? "dev · live" : "dev") + (d.pending ? " · new build waits" : "") +
+    (b.problem ? " · build stopped" : b.errors ? " · " + b.errors + " type error" + (b.errors === 1 ? "" : "s") : "");
   $("#dev").title = d.error ? "Running the build before: " + d.error
+    : b.problem ? b.problem + " (npm run build does it by hand)"
+    : b.errors ? "Not built, the build before keeps running: " + (b.first || "")
     : d.pending ? "A new build is ready: the UI restarts on it once no chat is working"
       : live ? "Live mode: the UI runs from " + live.dir + " (" + live.branch + ")" +
         (live.problem ? ": " + live.problem : ", " + liveCount(live) + " not shipped")
@@ -172,7 +175,7 @@ export function updateDev(st) {
   $("#dev-ship").title = !live ? "" : busy ? "Wait for Claude's turn to end"
     : waiting ? "Ship " + liveCount(live) + ": one pull request into dev, merged when its checks pass"
       : "Nothing to ship: the live worktree is at dev";
-  $("#dev").classList.toggle("attn", !!d.error || !!d.pending);
+  $("#dev").classList.toggle("attn", !!d.error || !!d.pending || !!b.problem || !!b.errors);
   $("#dev-btn").disabled = !d.chat;
   $("#dev-btn").title = d.chat ? "Ask Claude to change WebLatexMCP: a PR into dev, merged when green; the page reloads"
     : "The dev chat is off: " + (d.problem || "");

@@ -93,17 +93,24 @@ the PDF to the other side, and dragging a bar's edge resizes it.
 ## Dev mode: improve the UI from the UI
 
 `web-latex-mcp ui --dev [--repo <checkout>] [--live [<worktree>]]` is for working on WebLatexMCP itself, as cc-servers'
-dev mode is for cc-servers. It adds two things:
+dev mode is for cc-servers. It adds three things:
 
 - **The UI restarts on each new build.** `ui --dev` runs the UI under a small supervisor. The UI
   watches the build it was started from: the CLI's path as started, links unresolved, so the dev
-  build's `current` link moving counts, and so do `ui/` and `dist/ui/` changing in a checkout you
+  build's `current` link moving counts, and so does `dist/` changing in a checkout you
   rebuild. A new build is started on the same port with the same token, and open pages reload
   themselves.
   - **It waits for the chats.** A restart ends every Claude, so it happens only once none is in a
     turn. Meanwhile the `dev` chip in the header says a new build waits.
   - **A failed start is rolled back.** A build that exits before it listens is not kept: the build
     that ran before starts again, and the `dev` chip says why.
+- **A page change only reloads the page.** The files of `ui/` are read from the disk, so a change
+  there restarts nothing and interrupts no Claude, even one at work. Open pages show it within
+  about two seconds: a style sheet is swapped in place, anything else reloads the page.
+  - Your drafts are kept. The reload waits while an answer, a note or the Add paper form is half
+    filled in.
+  - It also waits for the dev chat's turn to end, and for a restart that is due, since the two may
+    belong together.
 - **"Improve WebLatexMCP"**, at the bottom of the side bar, opens a small chat at the bottom left.
   - **Where it works:** a Claude run in your WebLatexMCP checkout, in Auto mode, told how to work on
     it. The checkout is `--repo`, else `$WEB_LATEX_MCP_DEV_REPO`, else the checkout the UI runs
@@ -126,10 +133,12 @@ worktree in place.
 - **The worktree** is `<checkout>/.claude/worktrees/live` unless you name one, on branch `ui-live`.
   When it is missing, the UI adds it off `origin/dev` (or on `ui-live` as it is, when that branch
   already exists), then installs and builds it before it starts. That first start takes a minute.
-- **A change shows when Claude's turn ends.** A change to the page (`ui/`) needs nothing more. For a
-  change to `src/`, Claude typechecks and builds the worktree. Either way the UI restarts on it
-  once no chat is working, and the page reloads. Claude commits each change on `ui-live` and pushes
-  nothing.
+- **A change shows when Claude's turn ends.** A change to the page (`ui/`) only reloads the page. For
+  a change to `src/`, the UI restarts on the new build once no chat is working. Claude commits each
+  change on `ui-live` and pushes nothing.
+- **`src/` is built on save**, whoever edits it: you, in your editor, or Claude. The supervisor runs
+  `tsc --watch` in the worktree. While there is a type error nothing is written and the build before
+  keeps running: the `dev · live` chip counts the errors and its tooltip shows the first.
 - **A build that does not start falls back.** The worktree is rebuilt in place, so there is no
   build before it to go back to. Each live build that starts is therefore copied to
   `<workspace>/.ui/live-good/`, and a broken one runs that copy instead, with the `dev · live` chip

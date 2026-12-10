@@ -7,8 +7,8 @@ import { getServerVersion } from '../lib/version.js';
 import { ChatError, type ChatManager } from './chatEngine.js';
 import { orderedIds, UiInputError, type PaperMetaStore } from './paperMeta.js';
 import type { ToolAnswer } from './daemonClient.js';
-import { DEV_CHAT } from './devMode.js';
-import type { LiveStatus } from './liveMode.js';
+import { DEV_CHAT, type PageRev } from './devMode.js';
+import type { BuildState, LiveStatus } from './liveMode.js';
 
 /**
  * The web UI's listener (`web-latex-mcp ui`): the page, its static files, and a JSON API under
@@ -52,6 +52,10 @@ export interface UiDevState {
   error?: string;
   /** A new build waits for the chats to finish their turns. */
   pending: () => boolean;
+  /** The page files on disk that open pages should show (`ui/js/reload.js` compares them). */
+  page?: () => PageRev;
+  /** Live mode: how the build on save went. */
+  build?: () => BuildState | undefined;
   /** Live mode (`--live`): what the worktree the UI runs from holds that is not shipped. */
   live?: () => Promise<LiveStatus>;
 }
@@ -256,6 +260,13 @@ export class UiServer {
       switch (route) {
         case 'GET /api/state':
           return await this.state();
+        // Each open page asks every second in dev mode: no call to the shared server here.
+        case 'GET /api/rev':
+          return {
+            dev: Boolean(this.opts.dev),
+            ...(this.opts.rev ? { rev: this.opts.rev } : {}),
+            ...this.opts.dev?.page?.(),
+          };
         case 'GET /api/chat': {
           const paper = await this.requirePaper(url.searchParams.get('paper'));
           const offset = Number(url.searchParams.get('offset') ?? 0);
@@ -362,6 +373,7 @@ export class UiServer {
     });
     const labels = [...new Set(papers.flatMap((p) => p.labels))].sort((a, b) => a.localeCompare(b));
     const dev = this.opts.dev;
+    const build = dev?.build?.();
     return {
       version: getServerVersion(),
       ...(this.opts.rev ? { rev: this.opts.rev } : {}),
@@ -374,6 +386,7 @@ export class UiServer {
             pending: dev.pending(),
             status: dev.repo ? this.opts.chats.status(DEV_CHAT) : 'off',
             ...(dev.live ? { live: await dev.live() } : {}),
+            ...(build ? { build } : {}),
           }
         : null,
       workspace: this.opts.workspaceRoot,

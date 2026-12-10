@@ -893,7 +893,12 @@ surfaced copy even for a registered root with no build (`compile`'s hint says `s
   when `ChatManager.active()` is false: a restart ends every Claude. A child that never reported
   `ready` is replaced by the last good build, and `ERROR_ENV` goes to that fallback only. The dev
   chat is the chat key `DEV_CHAT` (`.dev`: no project id starts with a dot), run in the checkout
-  with `devSystemPrompt`, and it has no default project.
+  with `devSystemPrompt`, and it has no default project. **A change in `ui/` never restarts**: it is
+  not in `sourceRev` (all of `dist/` is), but in `PageWatcher`'s rev, which `ui/js/reload.js` polls
+  at `/api/rev` (no daemon call there). It is held while the dev chat is in a turn or a restart is
+  pending. `reload.js` stays a plain script outside the modules, so a page whose `app.js` does not
+  parse still recovers. Live mode's `BuildWatcher` (`tsc --watch --noEmitOnError`) runs in the
+  **supervisor**, whose first compile ends before the child starts (its writes would restart it).
 - **`ui/` keeps cc-servers' formatting and names** (prettier-ignored, `ui/**` lint rules relaxed):
   its CSS tokens, ids and classes, and the chat item shape (`chatItems.ts`) are cc-servers', so the
   two can merge. Port code from there rather than restyling it.

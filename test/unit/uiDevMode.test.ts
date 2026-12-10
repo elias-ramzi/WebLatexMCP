@@ -2,7 +2,17 @@ import { describe, expect, it, afterEach } from 'vitest';
 import { EventEmitter } from 'node:events';
 import os from 'node:os';
 import path from 'node:path';
-import { mkdtemp, mkdir, realpath, rm, symlink, unlink, utimes, writeFile } from 'node:fs/promises';
+import {
+  mkdtemp,
+  mkdir,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  unlink,
+  utimes,
+  writeFile,
+} from 'node:fs/promises';
 import type { ChildProcess } from 'node:child_process';
 import {
   CHILD_ENV,
@@ -11,6 +21,8 @@ import {
   ERROR_ENV,
   findDevRepo,
   liveStep,
+  pageRev,
+  PageWatcher,
   RELOAD_EXIT,
   sourceRev,
   superviseUi,
@@ -18,6 +30,7 @@ import {
   WATCH_ENV,
 } from '../../src/ui/devMode.js';
 import {
+  BuildWatcher,
   buildEntry,
   defaultLiveDir,
   keepBuild,
@@ -25,6 +38,7 @@ import {
   liveStatus,
   liveSystemPrompt,
   prepareLive,
+  type BuildState,
   type LiveRun,
 } from '../../src/ui/liveMode.js';
 import { execCapture } from '../../src/lib/exec.js';
@@ -102,12 +116,17 @@ describe('the dev brief', () => {
 });
 
 describe('sourceRev', () => {
-  it('changes when a page file changes', async () => {
+  it('changes with any built file, and not with the page, which needs no restart', async () => {
     const entry = await build(await tmp());
+    const dist = path.dirname(entry);
+    await mkdir(path.join(dist, 'lib'));
+    await writeFile(path.join(dist, 'lib', 'exec.js'), '');
     const before = sourceRev(entry);
     expect(sourceRev(entry)).toBe(before);
     const later = new Date(Date.now() + 5000);
-    await utimes(path.join(path.dirname(entry), '..', 'ui', 'js', 'app.js'), later, later);
+    await utimes(path.join(dist, '..', 'ui', 'js', 'app.js'), later, later);
+    expect(sourceRev(entry)).toBe(before);
+    await utimes(path.join(dist, 'lib', 'exec.js'), later, later);
     expect(sourceRev(entry)).not.toBe(before);
   });
 
@@ -126,6 +145,49 @@ describe('sourceRev', () => {
       expect(sourceRev(entry)).not.toBe(before);
     },
   );
+});
+
+describe('pageRev', () => {
+  it('tells a style change from any other, and sees a file added or removed', async () => {
+    const ui = path.join(path.dirname(await build(await tmp())), '..', 'ui');
+    await writeFile(path.join(ui, 'app.css'), 'a{}');
+    const first = pageRev(ui);
+    expect(pageRev(ui)).toEqual(first);
+    await writeFile(path.join(ui, 'app.css'), 'a{color:red}');
+    const styled = pageRev(ui);
+    expect(styled.page).toBe(first.page);
+    expect(styled.style).not.toBe(first.style);
+    await writeFile(path.join(ui, 'js', 'new.js'), '');
+    const added = pageRev(ui);
+    expect(added.page).not.toBe(first.page);
+    expect(added.style).toBe(styled.style);
+    await rm(path.join(ui, 'js', 'new.js'));
+    expect(pageRev(ui)).toEqual(styled);
+  });
+});
+
+describe('PageWatcher', () => {
+  it('shows a change once it reads the same twice, and not while held', () => {
+    let disk = { page: 'p1', style: 's1' };
+    let held = false;
+    const w = new PageWatcher(
+      'dir',
+      () => held,
+      1000,
+      () => disk,
+    );
+    w.check();
+    disk = { page: 'p2', style: 's1' };
+    w.check();
+    expect(w.rev.page).toBe('p1');
+    held = true;
+    w.check();
+    w.check();
+    expect(w.rev.page).toBe('p1');
+    held = false;
+    w.check();
+    expect(w.rev.page).toBe('p2');
+  });
 });
 
 describe('DevReloader', () => {
@@ -308,6 +370,100 @@ describe('superviseUi', () => {
     }
     expect(await crashing).toBe(9);
   });
+});
+
+class FakeTsc extends EventEmitter {
+  stdout = Object.assign(new EventEmitter(), { setEncoding: () => undefined });
+  stderr = Object.assign(new EventEmitter(), { setEncoding: () => undefined });
+  killed = 0;
+  kill(): boolean {
+    this.killed++;
+    this.emit('close', null);
+    return true;
+  }
+}
+
+describe('BuildWatcher', () => {
+  it('waits for the first compile, then says how each one went', async () => {
+    const tsc = new FakeTsc();
+    const states: BuildState[] = [];
+    const w = new BuildWatcher(
+      'dir',
+      (s) => states.push(s),
+      () => tsc as unknown as ChildProcess,
+    );
+    let started = false;
+    const start = w.start().then(() => (started = true));
+    tsc.stdout.emit('data', '10:00:00 AM - Starting compilation in watch mode...\n');
+    await tick();
+    expect(started).toBe(false);
+    // cut anywhere, as a pipe may
+    tsc.stdout.emit('data', '10:00:09 AM - Found 0 errors. Watching for');
+    tsc.stdout.emit('data', ' file changes.\n');
+    await start;
+    tsc.stdout.emit(
+      'data',
+      'src/a.ts(1,2): error TS1005: first\r\nsrc/b.ts(3,4): error TS2304: second\r\n' +
+        '10:01:00 AM - Found 2 errors. Watching for file changes.\r\n',
+    );
+    tsc.stdout.emit('data', '10:02:00 AM - Found 0 errors. Watching for file changes.\n');
+    expect(states).toEqual([
+      { errors: 0 },
+      { errors: 2, first: 'src/a.ts(1,2): error TS1005: first' },
+      { errors: 0 },
+    ]);
+    w.stop();
+    expect(tsc.killed).toBe(1);
+    expect(states).toHaveLength(3); // a stop asked for is no problem to report
+  });
+
+  it('lets the UI start when the compiler cannot, and says why', async () => {
+    const tsc = new FakeTsc();
+    const w = new BuildWatcher(
+      'dir',
+      () => undefined,
+      () => tsc as unknown as ChildProcess,
+    );
+    const start = w.start();
+    tsc.stderr.emit('data', "Error: Cannot find module 'typescript'\n");
+    tsc.emit('close', 1);
+    await start;
+    expect(w.state).toEqual({
+      errors: 0,
+      problem: "The build on save stopped: Error: Cannot find module 'typescript'",
+    });
+  });
+
+  it('builds on save with the real compiler, and writes nothing on a type error', async () => {
+    const dir = await tmp();
+    await mkdir(path.join(dir, 'src'));
+    await symlink(path.resolve('node_modules'), path.join(dir, 'node_modules'), 'junction');
+    await writeFile(
+      path.join(dir, 'tsconfig.build.json'),
+      JSON.stringify({
+        compilerOptions: { outDir: 'dist', rootDir: 'src', types: [], strict: true },
+        include: ['src'],
+      }),
+    );
+    const src = path.join(dir, 'src', 'a.ts');
+    const out = path.join(dir, 'dist', 'a.js');
+    await writeFile(src, 'export const a: number = 1;\n');
+    const w = new BuildWatcher(dir, () => undefined);
+    try {
+      await w.start();
+      expect(w.state).toEqual({ errors: 0 });
+      expect(await readFile(out, 'utf8')).toContain('a = 1');
+      await writeFile(src, "export const a: number = 'two';\n");
+      await expect.poll(() => w.state.errors, { timeout: 30_000 }).toBe(1);
+      expect(w.state.first).toMatch(/^src\/a\.ts\(1,14\): error TS2322/);
+      expect(await readFile(out, 'utf8')).toContain('a = 1');
+      await writeFile(src, 'export const a: number = 3;\n');
+      await expect.poll(() => w.state.errors, { timeout: 30_000 }).toBe(0);
+      expect(await readFile(out, 'utf8')).toContain('a = 3');
+    } finally {
+      w.stop();
+    }
+  }, 90_000);
 });
 
 describe('live mode', () => {

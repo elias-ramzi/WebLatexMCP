@@ -94,6 +94,10 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
   not on `dev` yet, and asks Claude for one pull request with the lot, merged once its checks pass.
   A live build that does not start falls back to a copy of the last one that did
   (`<workspace>/.ui/live-good/`). See [docs/ui.md](docs/ui.md#live-mode-see-each-change-at-once-ship-them-together).
+- **In the web UI's dev mode, a change to the page no longer restarts the UI.** Only the browser tab
+  reloads (a style sheet is swapped in place), within about two seconds and while the papers'
+  Claudes keep working. Live mode also builds `src/` on save, by itself: a type error leaves the
+  running build alone and shows on the `dev · live` chip.
 - **The viewer takes its frame's colours when embedded** (`?embed=1`): it reads the `cc-theme`
   message that cc-servers sends to the apps it frames.
 - **Ctrl+Enter (⌘+Enter on a Mac) saves a viewer comment**, in the new-comment box and when

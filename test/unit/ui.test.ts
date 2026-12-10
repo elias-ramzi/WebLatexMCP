@@ -774,14 +774,25 @@ describe('UiServer', () => {
     const st = await req(plain.port, { path: '/api/state', headers: auth });
     expect(st.body.dev).toBeNull();
     expect(st.body.rev).toBeUndefined();
+    expect((await req(plain.port, { path: '/api/rev', headers: auth })).body).toEqual({
+      dev: false,
+    });
     const off = await req(plain.port, { path: `/api/chat?paper=${DEV_CHAT}`, headers: auth });
     expect(off.status).toBe(404);
     expect(off.body.error).toMatch(/dev mode only/);
     await plain.srv.close();
 
     let pending = false;
-    const dev = await server({ rev: 'build-1', dev: { repo: '/r', pending: () => pending } });
+    const page = { page: 'p1', style: 's1' };
+    const dev = await server({
+      rev: 'build-1',
+      dev: { repo: '/r', pending: () => pending, page: () => page, build: () => undefined },
+    });
     pending = true;
+    const rev = await req(dev.port, { path: '/api/rev', headers: auth });
+    expect(rev.body).toEqual({ dev: true, rev: 'build-1', page: 'p1', style: 's1' });
+    expect(dev.calls).toEqual([]);
+    expect((await req(dev.port, { path: '/api/rev' })).status).toBe(401);
     const st2 = await req(dev.port, { path: '/api/state', headers: auth });
     expect(st2.body.rev).toBe('build-1');
     expect(st2.body.dev).toEqual({ chat: true, repo: '/r', pending: true, status: 'off' });
@@ -802,11 +813,12 @@ describe('UiServer', () => {
     await noRepo.srv.close();
 
     const live = { dir: '/r/wt', branch: 'ui-live', ahead: 2, changed: 1 };
+    const build = { errors: 1, first: 'src/a.ts(1,1): error TS1005: x' };
     const liveUi = await server({
-      dev: { repo: '/r/wt', pending: () => false, live: async () => live },
+      dev: { repo: '/r/wt', pending: () => false, live: async () => live, build: () => build },
     });
     const st4 = await req(liveUi.port, { path: '/api/state', headers: auth });
-    expect(st4.body.dev).toMatchObject({ chat: true, repo: '/r/wt', live });
+    expect(st4.body.dev).toMatchObject({ chat: true, repo: '/r/wt', live, build });
     await liveUi.srv.close();
   });
 

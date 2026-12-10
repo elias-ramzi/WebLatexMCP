@@ -1,12 +1,13 @@
 import path from 'node:path';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, renameSync, rmSync, symlinkSync } from 'node:fs';
 import { execCapture } from '../lib/exec.js';
 import { isWebLatexCheckout } from './devMode.js';
 
 /**
  * `web-latex-mcp ui --dev --live [<dir>]`: the UI runs from a worktree of the checkout, and the dev
- * chat edits that worktree in place. A page change shows when Claude's turn ends and a UI server
- * change after a build, with no pull request and no dev update in between. Changes pile up as
+ * chat edits that worktree in place. A page change reloads the page and a UI server change is built
+ * on save (`BuildWatcher`), with no pull request and no dev update in between. Changes pile up as
  * commits on the worktree's branch until the user ships them: then Claude opens one pull request
  * into dev for the lot and merges it once its checks pass.
  *
@@ -103,6 +104,98 @@ export async function prepareLive(opts: {
   return entry;
 }
 
+/** The state of the build on save, as the supervisor tells it to the UI it runs. */
+export interface BuildState {
+  /** Type errors in the last compile: nothing was written, the build before keeps running. */
+  errors: number;
+  /** The first of them, as the compiler words it. */
+  first?: string;
+  /** The compiler is not running, and why. */
+  problem?: string;
+}
+
+/**
+ * `tsc --watch` over the live worktree, run by the supervisor so it outlives the UI's restarts.
+ * `--noEmitOnError`: a file saved half-written leaves the build that runs alone. A compiler that
+ * cannot start or stops is said on the page and never ends the UI (`npm run build` still works).
+ */
+export class BuildWatcher {
+  state: BuildState = { errors: 0 };
+  private child: ChildProcess | undefined;
+  private first: string | undefined;
+  private rest = '';
+  private settle: () => void = () => undefined;
+
+  constructor(
+    private readonly dir: string,
+    private readonly onState: (state: BuildState) => void,
+    private readonly spawnTsc: (dir: string) => ChildProcess = defaultTsc,
+  ) {}
+
+  /** Start it; resolves once the first compile is over, so the UI does not start under it. */
+  start(): Promise<void> {
+    return new Promise((resolve) => {
+      this.settle = resolve;
+      const child = this.spawnTsc(this.dir);
+      this.child = child;
+      let stderr = '';
+      child.stdout?.setEncoding('utf8');
+      child.stdout?.on('data', (text: string) => this.read(text));
+      child.stderr?.setEncoding('utf8');
+      child.stderr?.on('data', (text: string) => {
+        stderr = (stderr + text).slice(-2000);
+      });
+      const ended = (why: string): void => {
+        if (this.child !== child) return;
+        this.child = undefined;
+        this.set({ errors: 0, problem: `The build on save stopped: ${why}` });
+      };
+      child.once('error', (err) => ended(err.message));
+      child.once('close', (code) => {
+        const said = stderr.split('\n').find((l) => /Error\b/.test(l));
+        ended(said?.trim() ?? `exit status ${code}`);
+      });
+    });
+  }
+
+  stop(): void {
+    const child = this.child;
+    this.child = undefined;
+    child?.kill();
+    this.settle();
+  }
+
+  private read(text: string): void {
+    const lines = (this.rest + text).split(/\r?\n/);
+    this.rest = lines.pop() ?? '';
+    for (const line of lines) {
+      if (/\berror TS\d+: /.test(line)) this.first ??= line.trim();
+      const done = /Found (\d+) errors?\. Watching for file changes\./.exec(line);
+      if (!done) continue;
+      this.set({ errors: Number(done[1]), ...(this.first ? { first: this.first } : {}) });
+      this.first = undefined;
+    }
+  }
+
+  private set(state: BuildState): void {
+    this.state = state;
+    this.onState(state);
+    this.settle();
+  }
+}
+
+function defaultTsc(dir: string): ChildProcess {
+  return spawn(
+    process.execPath,
+    [
+      path.join(dir, 'node_modules', 'typescript', 'bin', 'tsc'),
+      ...['-p', 'tsconfig.build.json', '--watch', '--noEmitOnError', '--preserveWatchOutput'],
+      ...['--pretty', 'false'],
+    ],
+    { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true },
+  );
+}
+
 /** What a build needs at its root to run the UI: its code, the page, and the plugin its chats load. */
 const KEPT = ['package.json', 'dist', 'ui', 'docs', '.claude', '.claude-plugin'];
 
@@ -179,10 +272,11 @@ runs from the worktree ${dir}, on branch ${LIVE_BRANCH}, and you change it there
   checkout.
 - After each change, make it live:
   - a change to the page only (ui/): nothing to do;
-  - a change to src/: \`npm --prefix ${dir} run typecheck\`, fix what it says, then
-    \`npm --prefix ${dir} run build\`.
-  The UI starts again on it once no chat is working: this one included, so it happens when your
-  turn ends, and the page reloads itself. A build that does not start falls back to the last live
+  - a change to src/: \`npm --prefix ${dir} run typecheck\`, and fix what it says. It is built on
+    save, and only without type errors (\`npm --prefix ${dir} run build\` does it by hand, if the
+    page says the build on save stopped).
+  When your turn ends the page shows its own changes by itself; for a change to src/ the UI starts
+  again, once no other chat is working either. A build that does not start falls back to the last live
   build that did, and the page says why: fix it and build again.
 - Commit each change on ${LIVE_BRANCH} with a short message; do not push. Changes outside src/ui/ and
   ui/ reach the shared server only once shipped: say so when you make one.

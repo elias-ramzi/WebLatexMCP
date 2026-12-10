@@ -11,8 +11,6 @@ import { DEV, openDev, restoreDev, updateDev, wireDev } from "./dev.js";
 if (document.documentElement.classList.contains("side-off-early")) document.body.classList.add("side-off");
 fillIcons();
 
-/** @type {string | null} */
-let rev0 = null;
 async function refresh() {
   const wasDev = !!(S.state && S.state.dev);
   try {
@@ -22,11 +20,6 @@ async function refresh() {
     flash(wasDev ? "The UI is restarting on a new build…"
       : "The UI server does not answer: " + /** @type {Error} */ (e).message, 6000);
     return;
-  }
-  // a new build answers (dev mode restarted the UI): load the page that goes with it
-  if (S.state.rev) {
-    if (rev0 === null) rev0 = S.state.rev;
-    else if (S.state.rev !== rev0) { location.reload(); return; }
   }
   $("#s-version").textContent = "web-latex-mcp " + S.state.version;
   updateDev(S.state);
