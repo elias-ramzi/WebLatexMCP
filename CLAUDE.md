@@ -425,8 +425,10 @@ surfaced copy even for a registered root with no build (`compile`'s hint says `s
   `set-url` plus the default refspec if none; write failures quote git's scrubbed first stderr line
   (`originWriteFailure`).
 - **Sync is ff-only; `push` never force-pushes.** `syncPull` = `fetch --prune` + `merge --ff-only`;
-  divergence → `action: 'diverged'`. Direct `push` pull-rebases and pushes, retrying non-ff up to
-  `PUSH_RETRY_ROUNDS` (3) then `remote-moved`; branch mode rebases and lands ff-only, once. **Every
+  divergence → `action: 'diverged'`. Direct `push` fetches once, rebases onto that
+  `origin/<branch>` **without fetching again** (`pullRebase` is local: its caller has just fetched) and
+  pushes — two round trips, test-pinned — retrying non-ff up to `PUSH_RETRY_ROUNDS` (3), each round
+  fetching anew, then `remote-moved`; branch mode rebases and lands ff-only, once. **Every
   explicit fetch prunes** (`fetchOrigin`). A missing upstream is decided first (`remoteBranchAbsence`;
   only a branch with `branch.<b>.merge` can be missing — an unpushed review branch is `ahead`):
   `project_sync` → `remote-branch-missing` + `note`, `status` → `remoteBranchMissing`/`remoteBranchNote`,
@@ -746,6 +748,12 @@ surfaced copy even for a registered root with no build (`compile`'s hint says `s
   snapshot, build and comparison — keep that span. Names budgeted on both channels summed
   (`SOURCE_CHANGES_NAMES_BUDGET`, `OVERLAY_UNREAD_NAMES_BUDGET`, 2000; `sourceChangedHint`,
   `overlayNeverReadHint`).
+- **A variant starts from the main build's state, and a failure never does** (`src/lib/variantSeed.ts`):
+  `seedVariantOut` copies the root job's auxiliary files and the relocated `.fdb_latexmk` into an empty
+  `out/` (latexmk only, same engine, not under `clean`) — **never the PDF, `.log`, `.fls` or SyncTeX**,
+  which would pass for the variant's own. Any build that started warm and failed is redone from an
+  emptied `out/`, so an overlay's errors always come from a clean build. A seed that cannot be made
+  means a cold build, never an error.
 - Variants: at most `MAX_VARIANTS`, newest by per-project `seq` (no `seq` sorts below, by `usedAt`;
   renumber before `MAX_SAFE_INTEGER`); eviction failures go to stderr + `hint`, never fail the compile.
   PDF tools read a `variant` build only, never falling back.

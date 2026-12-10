@@ -191,6 +191,43 @@ const OVERLAY = [
 ];
 
 describe('compile with an overlay', () => {
+  it('judges an overlay that fails on inherited state by a build from nothing', async () => {
+    const { client, clone, requests, behaviour } = await setup();
+    const main = buildDir(clone);
+    await mkdir(main, { recursive: true, mode: 0o700 });
+    await writeFile(path.join(main, 'main.aux'), '\\gone');
+    await writeFile(
+      path.join(main, 'main.fdb_latexmk'),
+      `["pdflatex"] 1 "main.tex" "${toPosix(main)}/main.pdf" "main" 2 0\n`,
+    );
+    // Fails for as long as the main build's .aux is in the variant's out/, as TeX does on an
+    // .aux that uses a macro the overlay removed.
+    const inherited: boolean[] = [];
+    behaviour.duringBuild = async () => {
+      const aux = path.join(requests.at(-1)!.outDir!, 'main.aux');
+      const there = await stat(aux).then(
+        () => true,
+        () => false,
+      );
+      inherited.push(there);
+      behaviour.failEarly = there;
+    };
+    const overlaid = { rootFile: 'main.tex', overlay: OVERLAY };
+    const res = await client.callTool({ name: 'compile', arguments: overlaid });
+    expect((res.structuredContent as unknown as CompileOut).success, textOf(res)).toBe(true);
+    expect(inherited).toEqual([true, false]);
+
+    // `clean` asks for a build from nothing, so it inherits nothing and is not retried.
+    inherited.length = 0;
+    const cleaned = {
+      rootFile: 'main.tex',
+      clean: true,
+      overlay: [{ file: 'notes.tex', edits: [{ oldString: 'Notes', newString: 'Note' }] }],
+    };
+    await client.callTool({ name: 'compile', arguments: cleaned });
+    expect(inherited).toEqual([false]);
+  });
+
   it('compiles the edited text in a variant and leaves the source, main build and session alone', async () => {
     const { client, clone, workspace, requests } = await setup();
     // A main build already on disk: the overlay must not touch it.

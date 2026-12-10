@@ -274,6 +274,16 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
 
 ### Changed
 
+- **An overlay compile starts from the main build instead of from nothing.** Each what-if used to
+  converge the whole document from an empty directory; the main build's auxiliary files and latexmk's
+  state are now copied in first, so only what the overlay changed is rebuilt: on a 24-page paper,
+  one engine pass instead of four for a one-word overlay, with the same result. An overlay that fails
+  from that start is built again from nothing before its errors are reported, and `clean: true` still
+  builds from nothing.
+- **`push` reaches the remote twice instead of five times** (one fetch, one push). Against Overleaf
+  each trip is over a second, and pushes took about 6 s. It fetched again for each of two rebases; it now rebases
+  onto what it fetched, and a commit landing in between is still caught by the push itself and
+  retried, up to 3 rounds. `project_sync` with `mode: "rebase"` saves its second fetch too.
 - **The shared server's log stamps each line with its time.** Every line of
   `<workspace>/.daemon/daemon.log` now starts with its UTC time, as in
   `2026-11-27T16:00:12.552Z [web-latex-mcp] session "session-1a2b3c4d" closed (idle)`, so it lines

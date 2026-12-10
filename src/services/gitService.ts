@@ -1924,9 +1924,9 @@ export class GitService {
   }
 
   /**
-   * Safe push (default mode). Commits pending work (if a message is given), rebases onto the
-   * latest remote, rebases once more immediately before pushing to shrink the sync-lag window,
-   * then pushes. Never force-pushes. A rebase conflict aborts the rebase and is reported as
+   * Safe push (default mode). Commits pending work (if a message is given), fetches, rebases onto
+   * the latest remote, then pushes; a push that loses the race to a newer remote commit fetches and
+   * rebases again ({@link pushWithRetry}). Never force-pushes. A rebase conflict aborts the rebase and is reported as
    * `status: 'conflict'` with both sides of each hunk — it is never auto-resolved.
    */
   async safePush(
@@ -1959,14 +1959,9 @@ export class GitService {
     const first = await this.pullRebase(dir, git, gitUrl, auth, branch);
     if (!first.ok) return this.conflictResult(gitUrl, first.report);
 
-    if ((await this.aheadBehindOf(git)).ahead === 0) {
-      return this.nothingToPush(gitUrl, branch, committedSha);
-    }
-
-    // Second rebase right before the push: catch anything that landed in the meantime.
-    const second = await this.fetchAndRebase(git, dir, gitUrl, auth, branch);
-    if (!second.ok) return this.conflictResult(gitUrl, second.report);
-
+    // Pushed straight away, with no second fetch: a commit landing since the one above makes the
+    // push a non-fast-forward, which `pushWithRetry` answers with the same fetch and rebase — so
+    // that round trip is paid only when something did land.
     const ab = await this.aheadBehindOf(git);
     if (ab.ahead === 0) return this.nothingToPush(gitUrl, branch, committedSha);
 
@@ -2818,7 +2813,7 @@ export class GitService {
     const after = await this.aheadBehindOf(git, branch);
     let incoming = before.behind;
     try {
-      // `pull --rebase` fetches again, so count against the tip it actually rebased onto.
+      // Count against the tip it actually rebased onto.
       incoming =
         Number((await git.raw(['rev-list', '--count', `${preHead}..origin/${branch}`])).trim()) ||
         0;
@@ -3053,23 +3048,20 @@ export class GitService {
     }
   }
 
-  /** Fetch origin, then `pull --rebase origin <branch>`, reporting any conflict (and aborting). */
-  private async fetchAndRebase(
-    git: SimpleGit,
-    dir: string,
-    gitUrl: string,
-    auth: AuthConfig,
-    branch: string,
-  ): Promise<RebaseOutcome> {
-    await this.fetchOrigin(dir, gitUrl, auth);
-    return this.pullRebase(dir, git, gitUrl, auth, branch);
-  }
-
   /**
-   * THE pull-rebase: `pull --rebase origin <branch>` under {@link tryRebase}, so a conflict is
-   * reported in full and aborted (clone back to its pre-rebase state) and any other failure clears a
-   * dangling rebase before propagating. Every caller that replays local commits onto the remote
-   * goes through here — `safePush` (both rebases and every retry round), `resolvePush`'s retry
+   * THE pull-rebase: what `pull --rebase origin <branch>` does after its fetch, under
+   * {@link tryRebase}, so a conflict is reported in full and aborted (clone back to its pre-rebase
+   * state) and any other failure clears a dangling rebase before propagating.
+   *
+   * **The caller has just fetched** ({@link fetchOrigin}); this rebases onto the `origin/<branch>`
+   * that fetch left and opens no connection of its own. It used to be a literal `pull --rebase`,
+   * which fetched again: with the second fetch `safePush` made before pushing, one push was five
+   * round trips to the remote (over a second each on Overleaf), where two suffice. `--fork-point` is
+   * what `pull --rebase` passes, so the replayed commits are the same ones. The one case left to the
+   * real `pull` is a missing `origin/<branch>`: it fails with git's own wording for that.
+   *
+   * Every caller that replays local commits onto the remote
+   * goes through here — `safePush` (its rebase and every retry round), `resolvePush`'s retry
    * rounds, and `project_sync`'s mode "rebase" ({@link syncRebase}) — so the sync rebase and the
    * push rebase cannot drift apart. The caller refuses a tree with tracked modifications first
    * ({@link assertNoTrackedModifications}).
@@ -3081,8 +3073,12 @@ export class GitService {
     auth: AuthConfig,
     branch: string,
   ): Promise<RebaseOutcome> {
-    return this.tryRebase(dir, git, branch, `origin/${branch}`, () =>
-      this.withAuth(dir, gitUrl, auth, ['pull', '--rebase', 'origin', branch]),
+    const upstream = `origin/${branch}`;
+    const fetched = (await this.revParseOrNull(git, `refs/remotes/${upstream}`)) !== null;
+    return this.tryRebase(dir, git, branch, upstream, () =>
+      fetched
+        ? git.raw(['rebase', '--fork-point', `refs/remotes/${upstream}`])
+        : this.withAuth(dir, gitUrl, auth, ['pull', '--rebase', 'origin', branch]),
     );
   }
 

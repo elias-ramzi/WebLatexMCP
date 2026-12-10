@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import os from 'node:os';
 import path from 'node:path';
 import { mkdtemp, rm, readFile, writeFile, mkdir, stat } from 'node:fs/promises';
@@ -62,6 +62,29 @@ describe('safe push (pull-rebase + branch review) against a bare-repo stand-in',
     }
     return true;
   }
+
+  it('reaches the remote twice per push: one fetch, one push', async () => {
+    const { remote, git, files, dir } = await setup({ 'main.tex': 'one\ntwo\n', 'b.tex': 'b\n' });
+    const ops = vi.spyOn(git as unknown as { withAuth: (...a: unknown[]) => unknown }, 'withAuth');
+    const sent = (): string[] => ops.mock.calls.map((c) => (c[3] as string[])[0]!);
+
+    await files.applyEdits(dir, 'main.tex', [{ oldString: 'two', newString: 'TWO' }]);
+    await git.commit(dir, { message: 'edit two' });
+    expect((await git.safePush(dir, remote.url, { username: 'git' })).status).toBe('pushed');
+    expect(sent()).toEqual(['fetch', 'push']);
+
+    // Rebasing over a collaborator's commit needs no further trip either.
+    ops.mockClear();
+    await pushCommit(remote, { 'b.tex': 'theirs\n' }, 'their edit');
+    await files.applyEdits(dir, 'main.tex', [{ oldString: 'one', newString: 'ONE' }]);
+    await git.commit(dir, { message: 'edit one' });
+    const over = await git.safePush(dir, remote.url, { username: 'git' });
+    expect(over.status).toBe('pushed');
+    expect(over.rebasedOver).toHaveLength(1);
+    expect(sent()).toEqual(['fetch', 'push']);
+    expect(await readFromRemote(remote, 'b.tex')).toBe('theirs\n');
+    expect(await readFromRemote(remote, 'main.tex')).toBe('ONE\nTWO\n');
+  });
 
   it('pushes a local ahead-only commit (clean push)', async () => {
     const { remote, git, files, dir } = await setup({ 'main.tex': 'one\ntwo\n' });

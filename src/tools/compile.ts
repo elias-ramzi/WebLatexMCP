@@ -47,6 +47,7 @@ import {
   MAX_VARIANTS,
 } from '../lib/variants.js';
 import type { SourceCheck } from '../lib/variants.js';
+import { discardVariantOut, seedVariantOut } from '../lib/variantSeed.js';
 import {
   buildRoot,
   engineNotFoundHint,
@@ -56,6 +57,7 @@ import {
   shellEscapeRequested,
   tikzShellEscapeHint,
 } from '../services/compiler.js';
+import type { CompileRequest } from '../services/compiler.js';
 import { quoteId } from '../lib/projectId.js';
 import { editItemSchema } from '../lib/editItemSchema.js';
 import type { CompilerKind } from '../types.js';
@@ -706,6 +708,8 @@ export async function runCompile(
             contents: Map<string, string>;
             outDir: string;
             workDir: string;
+            /** Whether `outDir` already holds state a build can fail on (see variantSeed.ts). */
+            warm: boolean;
             sourceChanges: () => Promise<SourceCheck>;
           }
         | undefined;
@@ -743,6 +747,17 @@ export async function runCompile(
           contents,
           skip,
         });
+        // Start from the main build's converged state rather than from nothing: one engine pass
+        // instead of four for a typical what-if. `clean` asks for a build from nothing.
+        const warm =
+          backend.kind === 'latexmk' && !clean
+            ? await seedVariantOut({
+                projectDir: dir,
+                paths,
+                rootFile: root,
+                engine: engine ?? 'pdflatex',
+              })
+            : false;
         // Snapshot the source AFTER staging (on win32 staging hard-links and unlinks source
         // files, which moves their change time) and compare right after the build, before
         // eviction does the same. Some routes from the farm back into the source are not the
@@ -755,7 +770,7 @@ export async function runCompile(
           skip: [ctx.config.workspaceRoot],
           skipTree: [buildRoot()],
         });
-        variant = { handle, contents, outDir: paths.out, workDir: paths.src, sourceChanges };
+        variant = { handle, contents, outDir: paths.out, workDir: paths.src, warm, sourceChanges };
       }
       // Shell escape is off unless the caller opted in — for every compile, not only a
       // variant (#213): the backend passes latexmk `-no-shell-escape` whenever neither flag is
@@ -767,7 +782,7 @@ export async function runCompile(
         { shellEscape, restrictedShellEscape },
         backend.kind,
       );
-      const outcome = await backend.compiler.compile({
+      const request: CompileRequest = {
         projectDir: dir,
         rootFile: root,
         engine,
@@ -778,7 +793,23 @@ export async function runCompile(
         ...(variant ? { workDir: variant.workDir, outDir: variant.outDir } : {}),
         ...(run.signal ? { signal: run.signal } : {}),
         ...(run.onProgress ? { onProgress: run.onProgress } : {}),
-      });
+      };
+      let outcome = await backend.compiler.compile(request);
+      // A variant that started warm and failed may have failed on what it inherited (an .aux using
+      // a package the overlay removed), so the overlay is judged by a build from nothing. A timeout,
+      // a cancelled call and an engine that is not installed say nothing about the inherited state.
+      if (
+        variant?.warm &&
+        !outcome.success &&
+        !outcome.timedOut &&
+        !outcome.missingEngine &&
+        !run.signal?.aborted &&
+        (await discardVariantOut(variantPaths(dir, variant.handle)))
+      ) {
+        const firstSec = outcome.durationSec;
+        outcome = await backend.compiler.compile(request);
+        outcome = { ...outcome, durationSec: firstSec + outcome.durationSec };
+      }
       const sourceCheck = variant ? await variant.sourceChanges() : undefined;
       const changedSource = sourceCheck?.changed;
       // Why it could not be checked, for the variant line: a cause that stays (a committed

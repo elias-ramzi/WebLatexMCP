@@ -125,8 +125,8 @@ detect; no `pull --rebase` can rebase onto a commit that doesn't exist yet.
 
 We cannot eliminate this, only shrink the window:
 
-- **Keep the push window short.** The tool fetches and `pull --rebase`s
-  _immediately_ before the actual `git push`, so the gap between "this is the
+- **Keep the push window short.** The tool fetches and rebases onto what it fetched
+  (what `pull --rebase` does) _immediately_ before the actual `git push`, so the gap between "this is the
   current `main`" and "pushed" is as small as possible.
 - **For high-stakes pushes, coordinate timing.** Before a large or structural push,
   it is worth asking collaborators to pause web edits for a moment, or pushing when
