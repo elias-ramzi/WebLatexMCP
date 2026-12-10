@@ -307,6 +307,11 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
 
 ### Changed
 
+- **CI runs the test suite on macOS in three shards instead of two.** macOS runners for this repo
+  are capped at roughly 2-3 concurrent, so when two PRs push at once the fourth macOS job queued
+  for 10+ minutes and was cancelled mid-queue (seen on #295). Three shards fit the available
+  concurrency, so the leg finishes in one parallel wave at the same total runner time. The
+  `Test (macos-latest, shard n/2)` required contexts on `dev` become `shard n/3`.
 - **An overlay compile starts from the main build instead of from nothing.** Each what-if used to
   converge the whole document from an empty directory; the main build's auxiliary files and latexmk's
   state are now copied in first, so only what the overlay changed is rebuilt: on a 24-page paper,
