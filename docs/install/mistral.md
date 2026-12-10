@@ -1,7 +1,9 @@
 # WebLatexMCP with Mistral
 
 WebLatexMCP is a standard MCP server over **stdio**, so it works with Mistral's **Vibe Code CLI**
-with no code changes — only registration.
+with no code changes — only registration. Verified end-to-end: the registration below is exercised
+by `test/integration/mistralVibe.test.ts` (stdio handshake, tool/resource listing, env-based
+project registration).
 
 > **Which Mistral surface?** Use the **Vibe Code CLI** (the terminal agent): it launches local
 > processes over stdio, which is what this server speaks. **Le Chat** MCP Connectors are a different
