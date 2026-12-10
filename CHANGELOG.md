@@ -11,6 +11,13 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
 
 ### Added
 
+- **Mistral (Vibe Code CLI) verified end-to-end.** The `[[mcp_servers]]` registration from
+  [docs/install/mistral.md](docs/install/mistral.md) is now covered by
+  `test/integration/mistralVibe.test.ts`, which spawns the server the way Vibe does and drives the
+  stdio handshake: the ready line on stderr, every tool the guide names, the `guide://` resources
+  and MCP instructions, and the `WEB_LATEX_MCP_PROJECTS` env registration. The Mistral guide moves
+  out of the pending list.
+
 - **Long compiles run as background tasks (#290).** A client on protocol 2026-07-28 that supports
   MCP tasks (Claude Code) gets `compile` back at once as a task, which it polls and can cancel,
   instead of a call that holds the conversation for the whole build. The task's status names the

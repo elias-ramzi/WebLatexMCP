@@ -86,13 +86,16 @@ full reference, including per-host token resolution and the cross-platform notes
   a **custom connector** is not the answer: the Claude apps reach only remote servers over HTTPS, and
   this one holds your git token, writes your working tree, and pushes.
 
-## Other MCP clients — pending verification
+## Other MCP clients
 
-The server speaks standard MCP over stdio, so any MCP-capable client should work. These guides are
-written but **not yet verified end-to-end** — the tested setups are Claude Code and Claude Desktop.
-Reports welcome:
+The server speaks standard MCP over stdio, so any MCP-capable client should work.
+
+- [**Mistral**](mistral.md) — the Vibe Code CLI, **verified end-to-end** (the `[[mcp_servers]]`
+  registration, the stdio handshake, and the tools/resources the guide names are covered by
+  `test/integration/mistralVibe.test.ts`). Le Chat connectors are remote-only, so they can't
+  reach a local stdio server.
+
+These guides are written but **not yet verified end-to-end** — reports welcome:
 
 - [**Gemini**](gemini.md) — Gemini CLI and Gemini Code Assist (IDE agent mode).
 - [**GitHub Copilot**](copilot.md) — Copilot agent mode in VS Code (and Visual Studio 2022).
-- [**Mistral**](mistral.md) — the Vibe Code CLI (Le Chat connectors are remote-only, so they can't
-  reach a local stdio server).
