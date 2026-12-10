@@ -18,3 +18,7 @@ updates:
     groups:
       actions:
         patterns: ['*']
+    ignore:
+      # v2 breaks the TeX smoke job on a warm cache only, so its own PR passes (ci.yml, tex-smoke).
+      - dependency-name: awalsh128/cache-apt-pkgs-action
+        update-types: ['version-update:semver-major']
