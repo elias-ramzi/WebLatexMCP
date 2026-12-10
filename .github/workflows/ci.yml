@@ -188,10 +188,10 @@ jobs:
       # lastpage or lipsum.) Cached with
       # cache-apt-pkgs-action so warm runs restore the .debs instead of re-downloading; bump
       # `version` to bust the cache.
-      # Stay on v1 (dependabot.yml skips v2). v2 caches the packages' own files only, not what
-      # dpkg's triggers write after an install: the lists of formats, font maps and hyphenation
-      # patterns. Running the triggers' commands by hand is not enough: update-language refuses,
-      # since the dpkg database is not restored either. A cache miss passes, every hit fails.
+      # Held at v1 (dependabot.yml ignores its majors): what v2.0.3 restores lacks the fmtutil.cnf
+      # entries `fmtutil-sys` below rebuilds the formats from, so every warm run failed with "I
+      # can't find the format file `pdflatex.fmt'", while a cold one, as in the PR that bumped it,
+      # passed. To move to v2, see it pass on a run that says "Cache hit".
       - name: Set up TeX Live
         uses: awalsh128/cache-apt-pkgs-action@553a35bb8ebd9fcabcb1c9451aa4c98e1b4ca8a9 # v1.6.3
         with:
@@ -206,8 +206,6 @@ jobs:
       # `/usr/bin/bibtex` itself: texlive-binaries ships only `bibtex.original` and its post-install
       # makes the command an update-alternatives link, so a cache hit has no `bibtex` and latexmk
       # stops at the bibliography step with no .blg.
-      # The last check stops here, with the reason, what would otherwise be every smoke failing:
-      # `fmtutil-sys --all` exits 0 even when it builds no format.
       - name: Refresh TeX Live databases
         run: |
           sudo mktexlsr
@@ -217,9 +215,5 @@ jobs:
             sudo update-alternatives --install /usr/bin/bibtex bibtex /usr/bin/bibtex.original 100
           fi
           bibtex --version | head -1
-          if ! test -s /var/lib/texmf/web2c/pdftex/pdflatex.fmt; then
-            echo '::error::TeX Live has no pdflatex format: the restored packages are incomplete.'
-            exit 1
-          fi
       - run: npm ci
       - run: npm run test:smoke
