@@ -178,6 +178,12 @@ describe('ViewerService', () => {
     expect(html).toContain('resolve_comments with the ids you handled');
   });
 
+  it('opens external PDF links outside the viewer without an opener or referrer', async () => {
+    const html = await (await fetch(`${base}/p/demo?embed=1`)).text();
+    expect(html).toContain('externalLinkTarget: pdfjsViewer.LinkTarget.BLANK');
+    expect(html).toContain("externalLinkRel: 'noopener noreferrer'");
+  });
+
   it('serves a viewer module script that parses (guards against JS syntax regressions)', async () => {
     const html = await (await fetch(`${base}/p/demo`)).text();
     const script = /<script type="module">([\s\S]*?)<\/script>/.exec(html)?.[1];

@@ -477,7 +477,12 @@ const dot = document.getElementById('dot');
 const msg = document.getElementById('msg');
 
 const eventBus = new pdfjsViewer.EventBus();
-const linkService = new pdfjsViewer.PDFLinkService({ eventBus });
+// External annotations open outside the viewer. Internal destinations still use the link service.
+const linkService = new pdfjsViewer.PDFLinkService({
+  eventBus,
+  externalLinkTarget: pdfjsViewer.LinkTarget.BLANK,
+  externalLinkRel: 'noopener noreferrer',
+});
 const pdfViewer = new pdfjsViewer.PDFViewer({
   container, viewer: document.getElementById('viewer'), eventBus, linkService,
 });
