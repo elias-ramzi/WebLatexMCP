@@ -21,10 +21,13 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
   tools as its only tools (listed and called over the daemon's `/mcp`, with the paper as default
   project), asking as cards on the page for every call but the read-only ones. Behind the page,
   agents are one abstraction (`src/ui/agents.ts`): the Claude Agent SDK is one backend
-  (`src/ui/agents/claude.ts`), Mistral another (`src/ui/agents/mistral.ts`), and adding a third is
-  one file plus one registry entry. `/api/state` now reports `agents` (the phone API keeps `sdk` as
+  (`src/ui/agents/claude.ts`), and Mistral is another (`src/ui/agents/mistral.ts`). `/api/state` now reports `agents` (the phone API keeps `sdk` as
   the default agent's state for older app builds), `POST /api/chat` takes `agent`, and the model
-  menu offers the chosen agent's models. See [The chat's agents](docs/ui.md#the-chats-agents-claude-or-mistral).
+  menu offers the chosen agent's models. See [The chat's agents](docs/ui.md#the-chats-agents).
+
+- **Codex MCP setup and smoke check.** The [Codex guide](docs/install/codex.md) documents
+  stdio registration. The smoke check uses Codex's MCP client to discover tools, register a
+  temporary local project, and read a LaTeX file in shared-server or standalone mode.
 
 - **Mistral (Vibe Code CLI) verified end-to-end.** The `[[mcp_servers]]` registration from
   [docs/install/mistral.md](docs/install/mistral.md) is now covered by
