@@ -11,6 +11,10 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
 
 ### Added
 
+- **Codex MCP setup and smoke check.** The [Codex guide](docs/install/codex.md) documents
+  stdio registration. The smoke check uses Codex's MCP client to discover tools, register a
+  temporary local project, and read a LaTeX file in shared-server or standalone mode.
+
 - **Mistral (Vibe Code CLI) verified end-to-end.** The `[[mcp_servers]]` registration from
   [docs/install/mistral.md](docs/install/mistral.md) is now covered by
   `test/integration/mistralVibe.test.ts`, which spawns the server the way Vibe does and drives the

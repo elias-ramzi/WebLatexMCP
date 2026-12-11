@@ -1,7 +1,6 @@
 # Installation guides
 
-The [README](../../README.md#install) has the two one-liners — the plugin for Claude Code, the `.mcpb`
-for Claude Desktop. This page has everything they leave out.
+The [README](../../README.md#install) has quick setup for Claude Code, Claude Desktop, and Codex.
 
 In a hurry, start at one of these:
 
@@ -90,6 +89,8 @@ full reference, including per-host token resolution and the cross-platform notes
 
 The server speaks standard MCP over stdio, so any MCP-capable client should work.
 
+- [**Codex**](codex.md) — local CLI and IDE extension setup, with a smoke check that uses the
+  Codex CLI to discover tools and read a local LaTeX file.
 - [**Mistral**](mistral.md) — the Vibe Code CLI, **verified end-to-end** (the `[[mcp_servers]]`
   registration, the stdio handshake, and the tools/resources the guide names are covered by
   `test/integration/mistralVibe.test.ts`). Le Chat connectors are remote-only, so they can't

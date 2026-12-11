@@ -66,6 +66,17 @@ Download **`web-latex-mcp.mcpb`** from the
 Desktop window (or **Settings → Extensions → Install Extension**). No cloning, building, or JSON editing —
 Desktop shows a short, all-optional form (tokens, clone folder).
 
+### Codex CLI and IDE extension
+
+With Node.js 20+ and npm installed, register the server in Codex:
+
+```bash
+codex mcp add web-latex-mcp -- npx -y web-latex-mcp
+```
+
+Open a new Codex session, run `/mcp`, and ask Codex to call `server_info` on WebLatexMCP.
+See the [Codex setup and verification guide](docs/install/codex.md).
+
 ### Then, from the chat
 
 Hand over a token and add your project. The token goes through a local page straight into your **OS
