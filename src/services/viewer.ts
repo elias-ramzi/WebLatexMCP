@@ -310,6 +310,19 @@ const SEND_COMMENTS_JS = `
 let sending = null; // comment id -> note at the time of this send
 const sentNotes = new Map();
 const isSent = (c) => sentNotes.get(c.id) === c.note;
+function commentShortcut(e, save, send, cancel) {
+  if (e.isComposing) return;
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    e.stopPropagation();
+    cancel();
+  } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey || e.shiftKey)) {
+    e.preventDefault();
+    if (e.repeat) return;
+    if (agentHost && (e.ctrlKey || e.metaKey)) send();
+    else save();
+  }
+}
 function sendAllComments(saved) {
   if (!agentHost || sending) return;
   sending = new Map(lastComments.map((c) => [c.id, c.note]));
@@ -337,6 +350,8 @@ onAgent = (answer) => {
     const ask = document.getElementById('askclaude');
     ask.replaceChildren(document.querySelector('#popsend svg').cloneNode(true), ' Send all');
     ask.title = 'Send all open comments to the agent';
+    document.getElementById('popnote').placeholder =
+      'Describe the change you want… (⇧⏎ to save, Ctrl/⌘+⏎ to send, Esc to cancel)';
   } else {
     if (answer.ok === true && sending && Array.isArray(answer.ids)) {
       for (const id of answer.ids) if (sending.has(id)) sentNotes.set(id, sending.get(id));
@@ -455,7 +470,7 @@ ${COMMENT_CSS}
 <button class="wlm-fab" id="fab">💬 Comment</button>
 <div class="wlm-pop" id="pop">
   <div class="q" id="popq"></div>
-  <textarea id="popnote" placeholder="Describe the change you want… (Ctrl+⏎ or ⇧⏎ to save, Esc to cancel)"></textarea>
+  <textarea id="popnote" placeholder="Describe the change you want… (⇧⏎ to save, Esc to cancel)"></textarea>
   <div class="row"><button id="popdel" class="wlm-del" title="Delete the comment (↶ Undo in the panel brings it back)">Delete</button><button id="popcancel">Cancel</button><button id="popsave">Save</button>${POP_SEND}</div>
 </div>
 <div class="wlm-panel" id="panel">
@@ -719,14 +734,11 @@ document.getElementById('popdel').onclick = async () => {
   } catch { flash('delete failed'); }
   refreshComments();
 };
-/** Ctrl+Enter (⌘+Enter on a Mac) or Shift+Enter: save the note. Plain Enter is a newline. */
-function isSaveKey(e) {
-  return e.key === 'Enter' && !e.isComposing && (e.ctrlKey || e.metaKey || e.shiftKey);
-}
-popnote.addEventListener('keydown', (e) => {
-  if (isSaveKey(e)) { e.preventDefault(); document.getElementById('popsave').click(); }
-  else if (e.key === 'Escape') { e.preventDefault(); document.getElementById('popcancel').click(); }
-});
+popnote.addEventListener('keydown', (e) => commentShortcut(e,
+  () => document.getElementById('popsave').click(),
+  () => document.getElementById('popsend').click(),
+  () => document.getElementById('popcancel').click(),
+));
 /** Save what the popup holds: the comment as stored, or null when there is none. */
 async function savePop() {
   let saved = null;
@@ -1013,28 +1025,34 @@ function startEdit(item, c) {
   ta.focus();
   ta.setSelectionRange(ta.value.length, ta.value.length);
   const done = () => { editingId = null; refreshComments(); };
-  // As in the new-comment box: Ctrl/⌘+Enter (or Shift+Enter) saves, Escape cancels.
-  ta.addEventListener('keydown', (e) => {
-    if (isSaveKey(e)) { e.preventDefault(); save.click(); }
-    else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); done(); }
-  });
+  ta.addEventListener('keydown', (e) => commentShortcut(e, () => save.click(), () => saveEdit(true), done));
   cancel.onclick = done;
   del.onclick = async () => {
     del.disabled = true;
     try { await fetch(cbase() + '/' + encodeURIComponent(c.id) + '/delete', { method: 'POST' }); } catch {}
     done();
   };
-  save.onclick = async () => {
+  save.onclick = () => saveEdit(false);
+  async function saveEdit(send) {
+    if (save.disabled || (send && sending)) return;
     const text = ta.value.trim();
     if (!text) { ta.focus(); return; }
+    save.disabled = true;
     try {
-      await fetch(cbase() + '/' + encodeURIComponent(c.id) + '/update', {
+      const r = await fetch(cbase() + '/' + encodeURIComponent(c.id) + '/update', {
         method: 'POST', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ note: text }),
       });
-    } catch {}
+      if (!r.ok) throw new Error('update failed');
+    } catch {
+      flash('update failed');
+      save.disabled = false;
+      ta.focus();
+      return;
+    }
     done();
-  };
+    if (send) sendAllComments({ id: c.id, note: text });
+  }
 }
 // --- The editor beside this page (EMBED_JS): double-click -> its source line, and back. ---
 document.addEventListener('dblclick', (e) => {
@@ -1189,7 +1207,7 @@ ${COMMENT_CSS}
 <button class="wlm-fab" id="fab">💬 Comment</button>
 <div class="wlm-pop" id="pop">
   <div class="q" id="popq"></div>
-  <textarea id="popnote" placeholder="Describe the change you want… (Ctrl+⏎ or ⇧⏎ to save, Esc to cancel)"></textarea>
+  <textarea id="popnote" placeholder="Describe the change you want… (⇧⏎ to save, Esc to cancel)"></textarea>
   <div class="row"><button id="popdel" class="wlm-del" title="Delete the comment (↶ Undo in the panel brings it back)">Delete</button><button id="popcancel">Cancel</button><button id="popsave">Save</button>${POP_SEND}</div>
 </div>
 <div class="wlm-panel" id="panel">
@@ -1369,14 +1387,11 @@ document.getElementById('popdel').onclick = async () => {
   } catch { flash('delete failed'); }
   refreshComments();
 };
-/** Ctrl+Enter (⌘+Enter on a Mac) or Shift+Enter: save the note. Plain Enter is a newline. */
-function isSaveKey(e) {
-  return e.key === 'Enter' && !e.isComposing && (e.ctrlKey || e.metaKey || e.shiftKey);
-}
-popnote.addEventListener('keydown', (e) => {
-  if (isSaveKey(e)) { e.preventDefault(); document.getElementById('popsave').click(); }
-  else if (e.key === 'Escape') { e.preventDefault(); document.getElementById('popcancel').click(); }
-});
+popnote.addEventListener('keydown', (e) => commentShortcut(e,
+  () => document.getElementById('popsave').click(),
+  () => document.getElementById('popsend').click(),
+  () => document.getElementById('popcancel').click(),
+));
 /** Save what the popup holds: the comment as stored, or null when there is none. */
 async function savePop() {
   let saved = null;
@@ -1696,28 +1711,34 @@ function startEdit(item, c) {
   ta.focus();
   ta.setSelectionRange(ta.value.length, ta.value.length);
   const done = () => { editingId = null; refreshComments(); };
-  // As in the new-comment box: Ctrl/⌘+Enter (or Shift+Enter) saves, Escape cancels.
-  ta.addEventListener('keydown', (e) => {
-    if (isSaveKey(e)) { e.preventDefault(); save.click(); }
-    else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); done(); }
-  });
+  ta.addEventListener('keydown', (e) => commentShortcut(e, () => save.click(), () => saveEdit(true), done));
   cancel.onclick = done;
   del.onclick = async () => {
     del.disabled = true;
     try { await fetch(cbase() + '/' + encodeURIComponent(c.id) + '/delete', { method: 'POST' }); } catch {}
     done();
   };
-  save.onclick = async () => {
+  save.onclick = () => saveEdit(false);
+  async function saveEdit(send) {
+    if (save.disabled || (send && sending)) return;
     const text = ta.value.trim();
     if (!text) { ta.focus(); return; }
+    save.disabled = true;
     try {
-      await fetch(cbase() + '/' + encodeURIComponent(c.id) + '/update', {
+      const r = await fetch(cbase() + '/' + encodeURIComponent(c.id) + '/update', {
         method: 'POST', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ note: text }),
       });
-    } catch {}
+      if (!r.ok) throw new Error('update failed');
+    } catch {
+      flash('update failed');
+      save.disabled = false;
+      ta.focus();
+      return;
+    }
     done();
-  };
+    if (send) sendAllComments({ id: c.id, note: text });
+  }
 }
 const SURFACE = DOC;
 ${SEND_COMMENTS_JS}setInterval(refreshComments, 3000);

@@ -811,25 +811,45 @@ describe('ViewerService document view', () => {
     }
   });
 
-  it('saves a comment on Ctrl/⌘+Enter (and Shift+Enter), new or edited, on both pages', async () => {
+  it('saves a comment with Shift+Enter and sends it with Ctrl/⌘+Enter on both pages', async () => {
     reset();
     for (const page of [`${base}/p/demo`, `${base}/p/demo/doc${q('review.md')}`]) {
       const html = await (await fetch(page)).text();
       const script = /<script[^>]*>([\s\S]*?)<\/script>/.exec(html)?.[1] ?? '';
-      const isSaveKey = new Function(
-        `${/function isSaveKey\(e\) \{[\s\S]*?\n\}/.exec(script)?.[0]}; return isSaveKey;`,
-      )() as (e: Record<string, unknown>) => boolean;
-      expect(isSaveKey({ key: 'Enter', ctrlKey: true })).toBe(true);
-      expect(isSaveKey({ key: 'Enter', metaKey: true })).toBe(true);
-      expect(isSaveKey({ key: 'Enter', shiftKey: true })).toBe(true);
-      expect(isSaveKey({ key: 'Enter' })).toBeFalsy();
-      expect(isSaveKey({ key: 'Enter', ctrlKey: true, isComposing: true })).toBeFalsy();
-      // the new-comment box and the edit box both use it
-      expect(script).toContain(
-        "if (isSaveKey(e)) { e.preventDefault(); document.getElementById('popsave').click(); }",
+      const shortcut = /function commentShortcut\(e, save, send, cancel\) \{[\s\S]*?\n\}/.exec(
+        script,
+      )?.[0];
+      expect(shortcut).toBeDefined();
+      const run = new Function(
+        'agentHost',
+        'e',
+        'save',
+        'send',
+        'cancel',
+        `${shortcut}; commentShortcut(e, save, send, cancel);`,
       );
-      expect(script).toContain('if (isSaveKey(e)) { e.preventDefault(); save.click(); }');
-      expect(html).toContain('Ctrl+⏎ or ⇧⏎ to save');
+      const action = (event: Record<string, unknown>, host: string | null = 'http://localhost') => {
+        const calls: string[] = [];
+        run(
+          host,
+          { key: 'Enter', preventDefault() {}, stopPropagation() {}, ...event },
+          () => calls.push('save'),
+          () => calls.push('send'),
+          () => calls.push('cancel'),
+        );
+        return calls;
+      };
+      expect(action({ shiftKey: true })).toEqual(['save']);
+      expect(action({ ctrlKey: true })).toEqual(['send']);
+      expect(action({ metaKey: true })).toEqual(['send']);
+      expect(action({ ctrlKey: true }, null)).toEqual(['save']);
+      expect(action({ ctrlKey: true, isComposing: true })).toEqual([]);
+      expect(action({ ctrlKey: true, repeat: true })).toEqual([]);
+      expect(action({})).toEqual([]);
+      expect(action({ key: 'Escape' })).toEqual(['cancel']);
+      expect(script).toContain("() => document.getElementById('popsend').click()");
+      expect(script).toContain('() => saveEdit(true)');
+      expect(script).toContain('Ctrl/⌘+⏎ to send');
     }
   });
 
