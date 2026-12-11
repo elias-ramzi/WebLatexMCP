@@ -29,18 +29,18 @@ and nothing else: no clone, no build. (To run from a local checkout instead, poi
 
 ## What works in a cloud session, and what doesn't
 
-| Capability                                                                  | In a cloud session | Why                                                                                                                                        |
-| --------------------------------------------------------------------------- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| `read_file` / `write_file` / `edit_file` / `list_files` / `status` / `diff` | ✅                 | Ordinary filesystem work in the sandbox                                                                                                   |
-| `project_sync` / `commit` / `push` / `discard` / `reset_to_remote`          | ✅                 | Real git, with a token from the session environment (see [Tokens](#tokens))                                                                |
-| `compile`                                                                   | ✅                 | Once TeX is installed in the session environment (see [TeX](#tex))                                                                        |
-| `render_pages`                                                              | ✅                 | `@napi-rs/canvas` ships a prebuilt linux-x64 binary — **this is how you look at the PDF from a browser or phone**                          |
-| `list_references` / `check_citations`                                       | ✅                 | Local parsing, no network                                                                                                                  |
-| `search_references` / `add_citation`                                        | ✅\*               | \*If the sandbox has an egress allowlist, add `dblp.org`, `api.crossref.org`, `api.openalex.org` (see [Network](#network))                  |
-| `doctor`                                                                    | ✅                 | Worth running first in a fresh session                                                                                                     |
-| `viewer`                                                                    | ❌                 | It binds `127.0.0.1` inside a sandbox you have no route to. `render_pages` is the replacement                                              |
-| `credential_portal`                                                         | ❌                 | Same reason — the page is loopback-only. Put the token in the session's environment instead                                                |
-| Your clone surviving the session                                            | ⚠️                 | Cloud sandboxes are reclaimed after a period of inactivity. **`push` before you stop**, or the work is gone with the sandbox                |
+| Capability                                                                  | In a cloud session | Why                                                                                                                          |
+| --------------------------------------------------------------------------- | ------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
+| `read_file` / `write_file` / `edit_file` / `list_files` / `status` / `diff` | ✅                 | Ordinary filesystem work in the sandbox                                                                                      |
+| `project_sync` / `commit` / `push` / `discard` / `reset_to_remote`          | ✅                 | Real git, with a token from the session environment (see [Tokens](#tokens))                                                  |
+| `compile`                                                                   | ✅                 | Once TeX is installed in the session environment (see [TeX](#tex))                                                           |
+| `render_pages`                                                              | ✅                 | `@napi-rs/canvas` ships a prebuilt linux-x64 binary — **this is how you look at the PDF from a browser or phone**            |
+| `list_references` / `check_citations`                                       | ✅                 | Local parsing, no network                                                                                                    |
+| `search_references` / `add_citation`                                        | ✅\*               | \*If the sandbox has an egress allowlist, add `dblp.org`, `api.crossref.org`, `api.openalex.org` (see [Network](#network))   |
+| `doctor`                                                                    | ✅                 | Worth running first in a fresh session                                                                                       |
+| `viewer`                                                                    | ❌                 | It binds `127.0.0.1` inside a sandbox you have no route to. `render_pages` is the replacement                                |
+| `credential_portal`                                                         | ❌                 | Same reason — the page is loopback-only. Put the token in the session's environment instead                                  |
+| Your clone surviving the session                                            | ⚠️                 | Cloud sandboxes are reclaimed after a period of inactivity. **`push` before you stop**, or the work is gone with the sandbox |
 
 ## 1. Start the session from this repository
 
