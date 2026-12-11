@@ -1,0 +1,16 @@
+# Project-level Vibe config: any Vibe session started from this repository — local or
+# cloud — picks this up and registers the WebLatexMCP server. No clone or build needed;
+# `npx -y` fetches the published package (requires Node >= 20 and registry.npmjs.org).
+#
+# No tokens and no projects here on purpose: this file is committed. Add your project
+# from the chat (register_project) or set WEB_LATEX_MCP_PROJECTS / WEB_LATEX_MCP_DEFAULT_PROJECT
+# in the session's environment, and put git tokens in the session's secrets
+# (OVERLEAF_GIT_TOKEN / GITHUB_TOKEN) — see docs/install/vibe-cloud.md.
+
+[[mcp_servers]]
+name = "web-latex-mcp"
+transport = "stdio"
+command = "npx"
+args = ["-y", "web-latex-mcp"]
+startup_timeout_sec = 30
+tool_timeout_sec = 120

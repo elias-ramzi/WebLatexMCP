@@ -504,6 +504,16 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
 - A project registered with `tokenEnv` naming an inherited object key (`toString`, `constructor`)
   no longer crashes credential lookup.
 
+- **Run the server in a Vibe cloud session straight from this repo.** A committed project-level
+  [`.vibe/config.toml`](.vibe/config.toml) registers `web-latex-mcp` via `npx -y web-latex-mcp`, so any
+  Vibe session started from the repository — local or cloud — loads the server with no clone and no
+  build (Node ≥ 20 and `registry.npmjs.org` are enough). The file deliberately carries no `env`
+  block: TOML stores it literally and the file is committed, so tokens belong in the session's
+  secrets and projects are added from the chat (`register_project`). The new
+  [Vibe cloud guide](docs/install/vibe-cloud.md) covers the cloud specifics: TeX in the
+  environment's setup script, the egress allowlist for the git host and the bibliography backends,
+  `render_pages` in place of the loopback-only `viewer`, and `push` before the sandbox is reclaimed.
+
 ## [0.9.0] - 2026-10-05
 
 ### Added

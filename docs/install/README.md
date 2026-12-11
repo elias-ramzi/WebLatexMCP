@@ -85,6 +85,10 @@ full reference, including per-host token resolution and the cross-platform notes
   setup script installs TeX) works from claude.ai/code or the Claude mobile app. The guide also says why
   a **custom connector** is not the answer: the Claude apps reach only remote servers over HTTPS, and
   this one holds your git token, writes your working tree, and pushes.
+- ☁️ [**A Vibe cloud session**](vibe-cloud.md) — this repo ships a project-level
+  [`.vibe/config.toml`](../../.vibe/config.toml), so a Vibe session started from the repo — local or
+  cloud — registers the server via `npx` with no build. Tokens go in the session's secrets, TeX in the
+  environment's setup script, and `render_pages` replaces the loopback-only viewer.
 
 ## Other MCP clients
 
