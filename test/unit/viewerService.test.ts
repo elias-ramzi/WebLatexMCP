@@ -155,12 +155,12 @@ describe('ViewerService', () => {
     expect(script).toContain("get('embed') === '1' && window.parent !== window");
     expect(script).toContain("e.source !== window.parent || !e.data || e.data.type !== 'cc-theme'");
     expect(script).toContain("window.parent.postMessage({ type: 'wlm-ready' }, '*')");
-    // Claude buttons: only for a frame that says it has a Claude, and only ids are sent to it.
-    expect(html).toContain('button.wlm-claude { display: none; }');
-    expect(html).toContain('id="popclaude" class="wlm-claude"');
+    // The send arrow appears only with a chat host and sends a request for the whole document.
+    expect(html).toContain('button.wlm-send { display: none; }');
+    expect(html).toContain('id="popsend" class="wlm-send"');
     expect(script).toContain('if (e.data.claude !== true) return;');
     expect(script).toContain(
-      "postMessage({ type: 'wlm-send', ids: list.map((c) => c.id), document: SURFACE }, claudeHost)",
+      "postMessage({ type: 'wlm-send', all: true, document: SURFACE }, agentHost)",
     );
     const colour = /const COLOUR = (\/.*\/);/.exec(script)?.[1] as string;
     const re = new Function(`return ${colour}`)() as RegExp;
@@ -172,7 +172,7 @@ describe('ViewerService', () => {
     );
   });
 
-  it("scopes the PDF page's Ask Claude prompt to PDF comments and the ids handled", async () => {
+  it("scopes the PDF page's clipboard prompt to PDF comments and the ids handled", async () => {
     const html = await (await fetch(`${base}/p/demo`)).text();
     expect(html).toContain('call list_comments with pdfOnly: true');
     expect(html).toContain('resolve_comments with the ids you handled');
@@ -905,7 +905,7 @@ describe('ViewerService document view', () => {
     }
   });
 
-  it("scopes the document page's Ask Claude prompt to that document, JSON-quoted", async () => {
+  it("scopes the document page's clipboard prompt to that document, JSON-quoted", async () => {
     reset();
     const html = await (await fetch(`${base}/p/demo/doc${q('review.md')}`)).text();
     const script = pageScript(html).body;

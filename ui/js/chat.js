@@ -589,7 +589,7 @@ export async function chatSend() {
   }
 }
 
-/** Send text to the paper's Claude without touching the message box (the viewer's Claude buttons).
+/** Send text to the paper's agent without touching the message box.
  *  @param {string} text */
 export async function chatSay(text) {
   if (!chat.paper) throw new Error("no paper is open");

@@ -1202,7 +1202,7 @@ describe('the page', () => {
       expect((await readFile(path.join(root, n))).length, n).toBeGreaterThan(0);
   });
 
-  it('words the message of a comment’s Claude button from the comments themselves', async () => {
+  it('words the agent message from stored comments', async () => {
     const file = path.join(root, 'js', 'comments.js');
     const { pickComments, commentsMessage } = (await import(pathToFileURL(file).href)) as {
       pickComments: (list: unknown, ids: unknown) => Array<{ id: string }>;
@@ -1230,6 +1230,28 @@ describe('the page', () => {
     expect(two).toContain('#2 page 3 (no source line found: locate it by its quote)\nCut this.');
     expect(two).toContain('resolve_comments with ids ["c1","c2"]');
     expect(commentsMessage([{ ...a, quote: 'q'.repeat(5000) }], null).length).toBeLessThan(600);
+  });
+
+  it('includes all open comments in a direct send and requests a tool lookup for oversized batches', async () => {
+    const file = path.join(root, 'js', 'comments.js');
+    const { openComments, allCommentsMessage } = (await import(pathToFileURL(file).href)) as {
+      openComments: (list: unknown) => Array<{ id: string; note: string }>;
+      allCommentsMessage: (comments: unknown[], doc: string | null) => string;
+    };
+    const notes = Array.from({ length: 51 }, (_, n) => ({
+      id: 'c' + n,
+      number: n + 1,
+      page: 1,
+      note: 'Review point ' + n,
+    }));
+    expect(openComments([...notes, { id: 'invalid' }])).toEqual(notes);
+    const message = allCommentsMessage(notes, null);
+    expect(message).toContain('Review point 0');
+    expect(message).toContain('Review point 50');
+    expect(message).toContain('"c50"]');
+    expect(allCommentsMessage([{ ...notes[0], note: 'x'.repeat(100_000) }], 'review.md')).toContain(
+      'list_comments (document: "review.md")',
+    );
   });
 
   it('words a question about a selection of the Source tab', async () => {

@@ -139,7 +139,7 @@ try {
       <div id="src-note" hidden></div>
       <div id="src-ed" hidden></div>
       <div id="src-none" hidden></div>
-      <button type="button" id="src-ask" class="claude-btn" title="Ask Claude about the selection" aria-label="Ask Claude about the selection" hidden></button>
+      <button type="button" id="src-ask" class="agent-send" title="Ask the agent about the selection" aria-label="Ask the agent about the selection" hidden></button>
     </div>
   </aside>
 </section>
@@ -147,10 +147,10 @@ try {
   <input type="text" id="src-find" placeholder="Find a file" autocomplete="off" spellcheck="false" aria-label="Find a file">
   <div id="src-list"></div>
 </div>
-<div id="src-say" hidden role="dialog" aria-label="Ask Claude about the selection">
+<div id="src-say" hidden role="dialog" aria-label="Ask the agent about the selection">
   <div id="src-say-at"></div>
   <textarea id="src-say-note" rows="3" placeholder="What should Claude do with it? (Ctrl+Enter sends)"></textarea>
-  <div class="src-btns"><button type="button" id="src-say-go" class="claude-btn"></button></div>
+  <div class="src-btns"><button type="button" id="src-say-go" class="agent-send" title="Send to the agent" aria-label="Send to the agent"></button></div>
 </div>
 <div id="set-pop" hidden role="dialog" aria-label="Settings">
   <h2>Settings</h2>

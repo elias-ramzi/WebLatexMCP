@@ -128,20 +128,14 @@ conversation is set aside on disk, not deleted.
 
 ## Comments on the PDF
 
-Select text in the PDF, press **💬 Comment** and write a note, as in the browser viewer. The
-Claude button (the white spark on orange) sends it to the paper's Claude, beside you:
+Select text in the PDF or Markdown viewer, press **💬 Comment**, and write a note. The **↑** button
+sends every open comment on the current document to the paper's selected agent. In the note popup
+it saves the note first. **Send all** at the top of the list does the same, and **Save** alone keeps
+a comment for later.
 
-- **in the note's box**, it saves the note and sends it at once;
-- **in the list** (💬 in the PDF's bar), it sends that comment. Its spark is an outline once Claude
-  has the comment, and is filled again when you edit the note;
-- **Send all**, over the list, sends every comment Claude has not had yet.
-
-The message shows in the chat: each comment with its place in the source, the text you selected and
-your note. Claude makes the change, compiles, and the comment closes once the build succeeds. While
-Claude works, it reads the message at its next step. **Save** alone keeps a comment for later.
-
-In a browser tab of its own the viewer has no Claude beside it: there, **📋 Ask Claude** copies a
-prompt to paste.
+The chat message includes the source location, selected text, and note for each comment. If the
+batch is too large for one chat message, the agent receives a request to read the open comments
+with `list_comments`. In a standalone viewer tab, **Copy prompt** puts a prompt on the clipboard.
 
 ## The Source tab: edit the files yourself
 
@@ -152,7 +146,7 @@ prompt to paste.
   `\input{…}` opens that file.
 - **It saves as you type**, about a second after you stop. The word beside the name says so.
 - **Compile** (or **Ctrl+S**, anywhere in the page) saves, then compiles. Errors are listed over the
-  panel and marked on their lines; a click opens the line, and **Ask Claude** hands them over.
+  panel and marked on their lines; a click opens the line, and the **↑** button hands them over.
 - **Double-click in the PDF** to open the source of that line. **Show in PDF** (Ctrl+Enter) goes the
   other way and marks the line. Both follow the last compile: after adding or removing lines,
   compile first, or the line can be off by as many.
