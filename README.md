@@ -16,7 +16,7 @@
 &nbsp;
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](#license)
 
-**Works with** &nbsp; [![Claude](https://img.shields.io/badge/Claude-D97757?logo=anthropic&logoColor=white)](docs/install/README.md) &nbsp; [![Mistral](https://img.shields.io/badge/Mistral-FA520F?logo=mistralai&logoColor=white)](docs/install/mistral.md) &nbsp; [![Codex](https://img.shields.io/badge/Codex-412991)](docs/install/codex.md)
+**Works with** &nbsp; [![Claude](https://img.shields.io/badge/Claude-D97757?logo=anthropic&logoColor=white)](docs/install/README.md) &nbsp; [![Mistral](https://img.shields.io/badge/Mistral-FA520F?logo=mistralai&logoColor=white)](docs/install/mistral.md) &nbsp; [![Codex](assets/codex-badge.svg)](docs/install/codex.md)
 
 **Pending**
 &nbsp;
