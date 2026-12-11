@@ -71,7 +71,8 @@ one (the page still lists the papers and shows their PDFs):
 - **Codex** uses the [Codex CLI](https://learn.chatgpt.com/docs/app-server) on the machine running
   the UI. Install a recent Codex CLI, run `codex login` as the user running the UI, and restart
   the UI with `codex` on its PATH. Select **Codex** in the agent menu. The UI supplies the MCP
-  connection and uses the model configured in Codex by default.
+  connection. The model menu lists the models available through the signed-in Codex CLI, with
+  **Default** using the model configured in Codex.
 
 All three connect to the shared server's `/mcp` with the paper as their default project. Each
 backend translates its conversation into chat messages and permission cards. The interface lives

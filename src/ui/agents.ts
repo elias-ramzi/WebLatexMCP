@@ -97,6 +97,7 @@ export interface AgentBackend {
   label: string;
   /** The models the page offers for this agent. */
   models: AgentModel[];
+  listModels?(): Promise<AgentModel[]>;
   /** The effort levels this agent understands, if any. */
   efforts?: string[];
   /** Why this agent cannot run now, or undefined when it can. */

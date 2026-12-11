@@ -639,18 +639,20 @@ export class ChatManager {
 
   /** Every agent the page can offer, with why one cannot run when it cannot. */
   async agentsState(): Promise<Record<string, AgentState>> {
-    const out: Record<string, AgentState> = {};
-    for (const b of this.backends.values()) {
+    const entries = await Promise.all([...this.backends.values()].map(async (b) => {
       const error = await b.unavailable().catch((err: unknown) => (err as Error).message);
-      out[b.id] = {
+      const models = !error && b.listModels
+        ? await b.listModels().catch(() => b.models)
+        : b.models;
+      return [b.id, {
         ok: !error,
         label: b.label,
-        models: b.models,
+        models,
         ...(b.efforts ? { efforts: b.efforts } : {}),
         ...(error ? { error } : {}),
-      };
-    }
-    return out;
+      }] as const;
+    }));
+    return Object.fromEntries(entries);
   }
 
   endpointNow(): Promise<DaemonEndpoint> {

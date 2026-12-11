@@ -10,6 +10,7 @@ import {
 import type {
   AgentBackend,
   AgentMessage,
+  AgentModel,
   AgentSession,
   AgentStartContext,
   UserInput,
@@ -496,12 +497,102 @@ class CodexSession implements AgentSession {
   };
 }
 
-export function codexBackend(launch: typeof spawnCodex = spawnCodex): AgentBackend {
+/** Query the signed-in CLI without starting a thread or its MCP servers. */
+async function discoverModels(): Promise<AgentModel[]> {
+  const child = spawn('codex', ['app-server'], {
+    stdio: ['pipe', 'pipe', 'ignore'],
+    windowsHide: true,
+  });
+  const reader = createInterface({ input: child.stdout });
+  // A missing executable or broken pipe ends the scan and leaves Default available.
+  child.on('error', () => reader.close());
+  child.stdin.on('error', () => reader.close());
+  const timeout = setTimeout(() => {
+    reader.close();
+    child.kill();
+  }, 8000);
+  const send = (message: JsonObject): void => {
+    child.stdin.write(JSON.stringify(message) + '\n');
+  };
+  const models = new Map<string, AgentModel>();
+  try {
+    send({
+      id: 1,
+      method: 'initialize',
+      params: { clientInfo: { name: 'web-latex-mcp-ui', version: '1.0.0' } },
+    });
+    let cursor: string | undefined;
+    for await (const line of reader) {
+      const message = object(JSON.parse(line));
+      if (message.id !== 1 && message.id !== 2) continue;
+      if (message.error) throw new Error('Codex did not return its model catalog.');
+      if (message.id === 1) {
+        send({ method: 'initialized' });
+      } else {
+        const { data, nextCursor } = object(message.result);
+        if (!Array.isArray(data)) throw new Error('Codex returned an invalid model catalog.');
+        for (const value of data) {
+          const model = object(value);
+          const id = model.model ?? model.id;
+          if (model.hidden || typeof id !== 'string' || !id) continue;
+          models.set(id, {
+            id,
+            label: typeof model.displayName === 'string' ? model.displayName : id,
+            ...(typeof model.description === 'string' ? { desc: model.description } : {}),
+          });
+        }
+        if (typeof nextCursor !== 'string' || !nextCursor || nextCursor === cursor) {
+          return [...models.values()];
+        }
+        cursor = nextCursor;
+      }
+      send({
+        id: 2,
+        method: 'model/list',
+        params: { includeHidden: false, ...(cursor ? { cursor } : {}) },
+      });
+    }
+    throw new Error('Codex exited before returning its model catalog.');
+  } finally {
+    clearTimeout(timeout);
+    reader.close();
+    child.stdin.end();
+    child.kill();
+  }
+}
+
+export function codexBackend(
+  launch: typeof spawnCodex = spawnCodex,
+  fetchModels: typeof discoverModels = discoverModels,
+): AgentBackend {
   let available: Promise<string | undefined> | undefined;
+  const defaults: AgentModel[] = [
+    { id: '', label: 'Default', desc: 'The model configured in Codex' },
+  ];
+  let catalog = defaults;
+  let refresh: Promise<AgentModel[]> | undefined;
+  let refreshAfter = 0;
   return {
     id: 'codex',
     label: 'Codex',
-    models: [{ id: '', label: 'Default', desc: 'The model configured in Codex' }],
+    models: defaults,
+    listModels() {
+      if (Date.now() < refreshAfter) return Promise.resolve(catalog);
+      refresh ??= fetchModels()
+        .then((models) => {
+          catalog = [...defaults, ...models];
+          refreshAfter = Date.now() + 5 * 60_000;
+          return catalog;
+        })
+        .catch(() => {
+          refreshAfter = Date.now() + 30_000;
+          return catalog;
+        })
+        .finally(() => {
+          refresh = undefined;
+        });
+      return refresh;
+    },
     efforts: ['low', 'medium', 'high', 'xhigh'],
     unavailable() {
       available ??= exec('codex', ['--version'], { timeout: 5000 }).then(

@@ -851,7 +851,8 @@ async function setSetting(patch, label) {
 /** The model the pill names: the one set for this paper, else the one the agent runs. @param {string} [m] */
 function modelLabel(m) {
   if (!m) return "Default";
-  const known = agentModels(chat.last).find(([id]) => id && m.toLowerCase().includes(id));
+  const known = agentModels(chat.last).find(([id]) => id === m)
+    || agentModels(chat.last).find(([id]) => id && m.toLowerCase().includes(id));
   return known ? known[1] : m;
 }
 
@@ -866,7 +867,7 @@ export function openModelPop() {
   const r = chat.last || {};
   const cur = r.model || "";
   const rows = agentModels(r).map(([id, label, desc]) => ({ label, desc,
-    on: id ? cur.toLowerCase().includes(id) : !cur,
+    on: id ? (curAgent(r) === "codex" ? cur === id : cur.toLowerCase().includes(id)) : !cur,
     go: () => setSetting({ model: id }, "Model: " + label + (r.status === "working" ? " (after this turn)" : "")) }));
   if (hasEffort(r)) rows.push({ label: "Effort",
     val: EFFORT_LABEL[/** @type {keyof typeof EFFORT_LABEL} */ (r.effort)] || "Default", sep: true,

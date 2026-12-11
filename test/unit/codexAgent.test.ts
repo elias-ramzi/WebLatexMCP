@@ -67,13 +67,35 @@ async function fixture(meta: AgentStartContext['meta'] = {}) {
 }
 
 describe('Codex UI agent', () => {
+  it('offers the account catalog alongside Default and coalesces model lookups', async () => {
+    const model = { id: 'gpt-test', label: 'GPT Test' };
+    const catalog = vi.fn(async () => [model]);
+    const backend = codexBackend(undefined, catalog);
+    const [first, second] = await Promise.all([backend.listModels!(), backend.listModels!()]);
+    expect(first).toEqual([
+      { id: '', label: 'Default', desc: 'The model configured in Codex' },
+      model,
+    ]);
+    expect(second).toEqual(first);
+    expect(await backend.listModels!()).toEqual(first);
+    expect(catalog).toHaveBeenCalledOnce();
+  });
+
+  it('keeps Default available when discovery fails', async () => {
+    const backend = codexBackend(undefined, async () => {
+      throw new Error('model/list unavailable');
+    });
+    expect(await backend.listModels!()).toEqual(backend.models);
+  });
+
   it('resumes a thread, streams replies and MCP output, and keeps messages queued across turns', async () => {
-    const f = await fixture({ sessionId: 'thread-1', effort: 'high' });
+    const f = await fixture({ sessionId: 'thread-1', model: 'gpt-test', effort: 'high' });
     try {
       expect(f.thread).toMatchObject({
         method: 'thread/resume',
         params: {
           threadId: 'thread-1',
+          model: 'gpt-test',
           approvalsReviewer: 'user',
           developerInstructions: 'Use the shared project tools.',
         },
