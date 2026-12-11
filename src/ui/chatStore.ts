@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { appendFile, readFile, rename } from 'node:fs/promises';
+import { DEFAULT_AGENT } from './agents.js';
 import type { ChatItem } from './chatItems.js';
 import { ensureUiDir, uiDir, writeFileAtomic } from './uiFiles.js';
 
@@ -9,7 +10,7 @@ import { ensureUiDir, uiDir, writeFileAtomic } from './uiFiles.js';
  *
  * - `<key>.jsonl`: its items, one per line, appended as they come — what the page shows, read
  *   back from an offset (`read`), as cc-servers reads a transcript;
- * - `<key>.json`: the Agent SDK session it resumes, and the model and effort chosen.
+ * - `<key>.json`: the session it resumes, and the agent, model and effort chosen.
  *
  * `<key>` is a hash of the project id: an id is a directory name, not always a safe file name on
  * every platform, and the id itself is kept inside the `.json`. `reset` sets the conversation
@@ -18,13 +19,15 @@ import { ensureUiDir, uiDir, writeFileAtomic } from './uiFiles.js';
 
 export interface ChatMeta {
   paper: string;
-  /** The SDK session to resume; absent until the first turn. */
+  /** The session to resume; absent until the first turn. */
   sessionId?: string;
+  /** The agent this paper chats through (`claude` unless chosen otherwise). */
+  agent?: string;
   model?: string;
   effort?: string;
-  /** Claude Code's permission mode for this paper. */
+  /** The permission mode for this paper. */
   mode?: string;
-  /** The folder the session ran in: Claude Code resumes a conversation only from there. */
+  /** The folder the session ran in: a backend resumes a conversation only from there. */
   cwd?: string;
 }
 
@@ -85,6 +88,7 @@ export class ChatStore {
         m = {
           paper,
           ...(typeof raw.sessionId === 'string' ? { sessionId: raw.sessionId } : {}),
+          ...(typeof raw.agent === 'string' ? { agent: raw.agent } : {}),
           ...(typeof raw.model === 'string' ? { model: raw.model } : {}),
           ...(typeof raw.effort === 'string' ? { effort: raw.effort } : {}),
           ...(typeof raw.mode === 'string' ? { mode: raw.mode } : {}),
@@ -135,8 +139,16 @@ export class ChatStore {
     return { ...(await this.load(paper)).meta };
   }
 
-  async setMeta(paper: string, patch: Partial<Omit<ChatMeta, 'paper'>>): Promise<ChatMeta> {
+  async setMeta(
+    paper: string,
+    patch: Partial<Omit<ChatMeta, 'paper'>>,
+    expectedAgent?: string,
+  ): Promise<ChatMeta> {
     const c = await this.load(paper);
+    // A turn finishing after an agent switch must not restore the previous agent's session ID.
+    if (expectedAgent !== undefined && (c.meta.agent ?? DEFAULT_AGENT) !== expectedAgent) {
+      return { ...c.meta };
+    }
     for (const [k, v] of Object.entries(patch) as Array<[keyof ChatMeta, string | undefined]>) {
       if (v === undefined || v === '') delete c.meta[k];
       else (c.meta as unknown as Record<string, string>)[k] = v;

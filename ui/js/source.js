@@ -502,10 +502,10 @@ export function wireSource() {
   menuInit($("#src-menu"));
   menuInit($("#src-say"));
   const ask = $("#src-ask");
-  ask.innerHTML = ICONS.spark;
+  ask.innerHTML = ICONS.send;
   ask.addEventListener("mousedown", (/** @type {Event} */ e) => e.preventDefault());  // the selection stays
   ask.onclick = askAbout;
-  $("#src-say-go").innerHTML = ICONS.spark + " Send";
+  $("#src-say-go").innerHTML = ICONS.send;
   $("#src-say-go").onclick = sendAbout;
   $("#src-say-note").onkeydown = (/** @type {KeyboardEvent} */ e) => {
     if (e.key === "Enter" && !e.isComposing && (e.ctrlKey || e.metaKey)) { e.preventDefault(); sendAbout(); }

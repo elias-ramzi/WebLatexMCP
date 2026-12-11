@@ -5,12 +5,12 @@ import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { resolveWorkspace, quoteEnvValue } from '../config.js';
 import { openBrowser } from '../lib/openBrowser.js';
-import { ChatManager, packageRoot, uiSessionId } from './chatEngine.js';
+import { ChatManager, uiSessionId } from './chatEngine.js';
 import { ChatStore } from './chatStore.js';
 import { DaemonClient } from './daemonClient.js';
 import { PaperMetaStore } from './paperMeta.js';
 import { SourceFiles } from './sourceFiles.js';
-import { readUiInfo, removeUiInfo, writeUiInfo } from './uiFiles.js';
+import { packageRoot, readUiInfo, removeUiInfo, writeUiInfo } from './uiFiles.js';
 import { UiServer, type UiDevState } from './uiServer.js';
 import {
   CHILD_ENV,
@@ -57,8 +57,8 @@ export const UI_USAGE =
   '  npx web-latex-mcp ui [--port <n>] [--no-open] [--to <workspace>]\n' +
   '                     [--remote [<address>]] [--remote-port <n>]\n' +
   '                     [--dev [--repo <dir>] [--live [<dir>]]]\n' +
-  '      the web UI: your papers, a Claude chat beside the live PDF (needs\n' +
-  '      @anthropic-ai/claude-agent-sdk for the chat); Ctrl+C stops it. --remote:\n' +
+  '      the web UI: your papers and a chat (Claude, Mistral, or Codex) beside\n' +
+  '      the live PDF; Ctrl+C stops it. --remote:\n' +
   '      the iPhone app can connect, from your private networks. --dev: it\n' +
   '      restarts on each new build, and "Improve WebLatexMCP" changes it.\n' +
   '      --live: it runs from a worktree that chat edits in place, shipped on demand\n';
@@ -454,8 +454,13 @@ export async function runUi(args: string[], io: UiIo): Promise<number> {
       );
     } else io.out('Pair another one from Settings → iPhone in the page.\n');
   }
-  const sdkProblem = await chats.unavailable();
-  if (sdkProblem) io.err(`web-latex-mcp ui: the chat is off: ${sdkProblem}\n`);
+  const agents = await chats.agentsState();
+  const off = Object.values(agents).filter((a) => !a.ok);
+  if (off.length === 1) io.err(`web-latex-mcp ui: ${off[0]!.label} chat is off: ${off[0]!.error}\n`);
+  else if (off.length > 1) {
+    io.err('web-latex-mcp ui: every chat agent is off: ' +
+      off.map((a) => `${a.label}: ${a.error}`).join('; ') + '\n');
+  }
   if (parsed.open) await openBrowser(url);
 
   const reason = await new Promise<'stop' | 'reload'>((resolve) => {

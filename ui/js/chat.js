@@ -1,9 +1,10 @@
 // @ts-check
-// A paper's conversation with Claude: the items (cc-servers' addItem, stepsGroup, toolInput,
-// userBubble), the working line, the cards Claude asks with (questions, plans, permissions), the
-// message box with its command picker, and the model, effort and mode pills. Ported from
-// cc-servers' chat view; what differs is the source: /api/chat of web-latex-mcp ui, fed by the
-// Agent SDK, instead of a transcript and a terminal.
+// A paper's conversation with its agent (Claude, Mistral, … — /api/state's `agents` says which
+// run): the items (cc-servers' addItem, stepsGroup, toolInput, userBubble), the working line, the
+// cards the agent asks with (questions, plans, permissions), the message box with its command
+// picker, and the agent, model, effort and mode pills. Ported from cc-servers' chat view; what
+// differs is the source: /api/chat of web-latex-mcp ui, fed by the UI's agent backends, instead of
+// a transcript and a terminal.
 import { $, h, api, flash, ICONS, ago, when, sideStore, smooth, menuInit, menuOpen, menuClose, ANCHORED,
   S } from "./dom.js";
 import { uiConfirm, copyWithTick } from "./dialogs.js";
@@ -345,7 +346,7 @@ function planCard(a, more) {
   const body = h("div", { class: "m-text plan-md" });
   body.innerHTML = md(String((a.input && a.input.plan) || ""));
   const note = h("textarea", { placeholder: "What should change in the plan? (Keep planning sends it to Claude)" });
-  return [h("div", { class: "ah" }, "Claude's plan", more), body,
+  return [h("div", { class: "ah" }, agentLabel(curAgent(chat.last)) + "'s plan", more), body,
     h("div", { class: "btns" }, ...PLAN_MODES.map(([mode, label], i) => h("button", { type: "button",
       class: i === 0 ? "primary" : "", onclick: () => sendAnswer(a.id, { decision: "allow", mode }) }, label))),
     note,
@@ -362,7 +363,7 @@ function permCard(a, more) {
     ? toolInput({ name: a.tool, input: inp })
     : a.tool === "WebFetch" ? [h("div", { class: "path" }, String(inp.url || "")), inp.prompt ? h("div", { class: "desc" }, String(inp.prompt)) : null]
       : toolInput({ name: a.tool, input: inp });
-  const text = h("textarea", { placeholder: "Tell Claude what to do instead (optional)", "aria-label": "What to do instead" });
+  const text = h("textarea", { placeholder: "Tell " + agentLabel(curAgent(chat.last)) + " what to do instead (optional)", "aria-label": "What to do instead" });
   const deny = h("div", { hidden: true }, text);
   text.addEventListener("keydown", (/** @type {KeyboardEvent} */ e) => {
     if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
@@ -370,7 +371,7 @@ function permCard(a, more) {
     sendAnswer(a.id, { decision: "deny", message: text.value.trim() || undefined });
   });
   const always = a.always && a.always.length ? a.always.join(", ") : "";
-  return [h("div", { class: "ah" }, "Claude wants to " + verb, h("span", { class: "tool" }, a.tool), more),
+  return [h("div", { class: "ah" }, agentLabel(curAgent(chat.last)) + " wants to " + verb, h("span", { class: "tool" }, a.tool), more),
     a.reason ? h("div", { class: "desc" }, a.reason) : null,
     a.blockedPath ? h("div", { class: "path" }, "Outside the allowed folders: " + a.blockedPath) : null,
     ...details, deny,
@@ -484,24 +485,32 @@ export async function pollChat(first) {
   updateSendBtn();
   updateBox(r);
   toEnd();
-  if (first && !r.items.length && !r.live) showIntro();
+  if (first && !r.items.length && !r.live) showIntro(r);
   const working = r.status === "working" || r.status === "starting" || r.status === "waiting";
   chat.timer = setTimeout(() => pollChat(), working ? 500 : 1500);
 }
 
-/** The chat's empty state: what to ask, and whether the chat can run at all. */
-function showIntro() {
+/** The agents /api/state offers: id → { ok, label, models, efforts?, error? }. */
+function agentsInfo() { return (S.state && S.state.agents) || {}; }
+/** The label of an agent id, as the page names it. @param {string | undefined} id */
+function agentLabel(id) { return (id && agentsInfo()[id] && agentsInfo()[id].label) || id || "Agent"; }
+/** The id of the agent this paper chats through now. @param {any} r */
+function curAgent(r) { return (r && r.agent) || "claude"; }
+
+/** The chat's empty state: what to ask, and whether the agent can run at all. @param {any} r */
+function showIntro(r) {
   const st = S.state, p = st && st.papers.find((/** @type {any} */ x) => x.id === chat.paper);
   if (!p) return;
-  const sdk = st.sdk && !st.sdk.ok
-    ? h("div", { class: "err", id: "c-sdk" }, h("span", {}, "The chat is off: " + st.sdk.error)) : null;
+  const a = agentsInfo()[curAgent(r)];
+  const off = a && !a.ok
+    ? h("div", { class: "err", id: "c-sdk" }, h("span", {}, "The " + agentLabel(curAgent(r)) + " chat is off: " + a.error)) : null;
   $("#c-log").append(h("div", { class: "home" }, h("h2", {}, p.title || p.id),
-    h("p", {}, "Claude works on this paper with every Claude Code tool and the web-latex-mcp ones; the PDF " +
+    h("p", {}, agentLabel(curAgent(r)) + " works on this paper with the web-latex-mcp tools; the PDF " +
       "beside the chat reloads on each compile. Try:"),
     h("ul", {}, h("li", {}, "“Compile and tell me what the warnings mean”"),
       h("li", {}, "“Tighten the abstract to 150 words”"), h("li", {}, h("code", {}, "/review-writing"),
         " or ", h("code", {}, "/hunt-typo"), " (type / for the commands)")),
-    sdk));
+    off));
 }
 
 const STATUS = { off: ["idle", "idle"], idle: ["ok", "idle"], starting: ["busy", "starting"],
@@ -538,18 +547,21 @@ function renderStatus(r) {
   if (!chat.spin || now - chat.spinAt > chat.spinFor) nextSpin(now);
   const parts = [];
   if (r.busySince) parts.push(fmtElapsed(now - r.busySince));
-  parts.push(r.status === "starting" ? "Starting Claude" : r.live ? "Writing" : "Working");
+  parts.push(r.status === "starting" ? "Starting " + agentLabel(curAgent(r)) : r.live ? "Writing" : "Working");
   $("#c-status-txt").textContent = parts.join("  ·  ");
 }
 
 /** What the message box says it is for, now. @param {any} r */
 function updateBox(r) {
   const asks = r.asks || [], busy = r.status === "working" || r.status === "starting";
-  $("#c-input").placeholder = asks.length ? (asks[0].kind === "plan" ? "Approve Claude's plan above, or keep planning"
-    : "Answer Claude above first")
-    : busy ? "Claude is working  ·  Enter: it reads it at its next step"
-      : r.status === "off" && !chat.offset ? "Ask Claude about this paper  ·  / for the commands"
-        : "Reply to Claude  ·  Enter sends, Shift+Enter new line, / commands";
+  const who = agentLabel(curAgent(r));
+  const box = $("#c-input");
+  box.placeholder = asks.length ? (asks[0].kind === "plan" ? "Approve " + who + "'s plan above, or keep planning"
+    : "Answer " + who + " above first")
+    : busy ? who + " is working  ·  Enter: it reads it at its next step"
+      : r.status === "off" && !chat.offset ? "Ask " + who + " about this paper  ·  / for the commands"
+        : "Reply to " + who + "  ·  Enter sends, Shift+Enter new line, / commands";
+  box.setAttribute("aria-label", "Message to " + who);
 }
 
 /** @param {any} r */
@@ -577,7 +589,7 @@ export async function chatSend() {
   }
 }
 
-/** Send text to the paper's Claude without touching the message box (the viewer's Claude buttons).
+/** Send text to the paper's agent without touching the message box.
  *  @param {string} text */
 export async function chatSay(text) {
   if (!chat.paper) throw new Error("no paper is open");
@@ -738,7 +750,7 @@ export function pickerKey(e) {
 // ---- model, effort and mode menus (as claude.ai's)
 const pop = { /** @type {string | null} */ kind: null, /** @type {any[]} */ rows: [], hl: -1,
   /** @type {any[] | null} the effort panel's rows, while it is open */ side: null, pinned: false };
-const POP_OPENERS = { model: "#c-model-btn", mode: "#c-mode-btn" };
+const POP_OPENERS = { agent: "#c-agent-btn", model: "#c-model-btn", mode: "#c-mode-btn" };
 /** @param {string | null} kind */
 const opener = (kind) => $(POP_OPENERS[/** @type {keyof typeof POP_OPENERS} */ (kind)] || "#c-input");
 function popGone() {  // what the menu leaves behind once closed (by the page, or by the browser: a click outside, Esc)
@@ -804,10 +816,21 @@ function popKeys(/** @type {KeyboardEvent} */ e) {
   }
 }
 
+/** The Claude models, until /api/state's agents say which the page offers. */
 const MODELS = [["", "Default", "The account's default model"], ["fable", "Fable"], ["opus", "Opus"],
   ["sonnet", "Sonnet"], ["haiku", "Haiku"]];
+/** The models the current agent offers, as [id, label, desc] rows. @param {any} r */
+function agentModels(r) {
+  const m = agentsInfo()[curAgent(r)] && agentsInfo()[curAgent(r)].models;
+  if (m && m.length) return m.map((x) => [x.id, x.label, x.desc || ""]);
+  return curAgent(r) === "claude" ? MODELS : [];
+}
+/** Whether the current agent has effort levels. @param {any} r */
+function hasEffort(r) {
+  const e = agentsInfo()[curAgent(r)] && agentsInfo()[curAgent(r)].efforts;
+  return Array.isArray(e) && e.length > 0;
+}
 const EFFORT_LABEL = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra", max: "Max" };
-const EFFORT_ROWS = ["low", "medium", "high", "xhigh", "max"];
 const MODE_ROWS = [
   ["auto", "Auto", "Claude handles the permission decisions", "auto mode"],
   ["default", "Manual", "Always ask before making changes", "manual mode"],
@@ -825,10 +848,11 @@ async function setSetting(patch, label) {
   pollSoon();
 }
 
-/** The model the pill names: the one set for this paper, else the one Claude runs. @param {string} [m] */
+/** The model the pill names: the one set for this paper, else the one the agent runs. @param {string} [m] */
 function modelLabel(m) {
   if (!m) return "Default";
-  const known = MODELS.find(([id]) => id && m.toLowerCase().includes(id));
+  const known = agentModels(chat.last).find(([id]) => id === m)
+    || agentModels(chat.last).find(([id]) => id && m.toLowerCase().includes(id));
   return known ? known[1] : m;
 }
 
@@ -842,18 +866,34 @@ export function openModelPop() {
   if (toggledOff("model")) return;
   const r = chat.last || {};
   const cur = r.model || "";
-  showPop("model", null, [...MODELS.map(([id, label, desc]) => ({ label, desc,
-    on: id ? cur.toLowerCase().includes(id) : !cur,
-    go: () => setSetting({ model: id }, "Model: " + label + (r.status === "working" ? " (after this turn)" : "")) })),
-  { label: "Effort", val: EFFORT_LABEL[/** @type {keyof typeof EFFORT_LABEL} */ (r.effort)] || "Default", sep: true,
-    num: "", side: true, go: openEffortPanel }]);
+  const rows = agentModels(r).map(([id, label, desc]) => ({ label, desc,
+    on: id ? (curAgent(r) === "codex" ? cur === id : cur.toLowerCase().includes(id)) : !cur,
+    go: () => setSetting({ model: id }, "Model: " + label + (r.status === "working" ? " (after this turn)" : "")) }));
+  if (hasEffort(r)) rows.push({ label: "Effort",
+    val: EFFORT_LABEL[/** @type {keyof typeof EFFORT_LABEL} */ (r.effort)] || "Default", sep: true,
+    num: "", side: true, go: openEffortPanel });
+  showPop("model", null, rows);
+}
+
+/** The agent menu: every agent /api/state offers, with why one that cannot run is listed. */
+export function openAgentPop() {
+  if (toggledOff("agent")) return;
+  const r = chat.last || {};
+  const cur = curAgent(r);
+  showPop("agent", "Agent", Object.entries(agentsInfo()).map(([id, a]) => ({
+    label: a.label || id, desc: a.ok ? (id === cur ? "chatting now" : undefined) : a.error,
+    on: id === cur,
+    go: a.ok
+      ? () => setSetting({ agent: id }, agentLabel(id) + (r.status === "working" ? " (after this turn)" : ""))
+      : () => { closePop(); flash(a.error || "That agent cannot run.", 7000); },
+  })));
 }
 function openEffortPanel() {
   const r = chat.last || {}, el = $("#c-pop2");
   /** @type {any[]} */
   const kids = [h("div", { class: "ph" }, "Higher effort means more thorough answers, but takes longer and " +
     "uses your limits faster.")];
-  ["", ...EFFORT_ROWS].forEach((e, i) => {
+  ["", ...(agentsInfo()[curAgent(r)]?.efforts || [])].forEach((e, i) => {
     kids.push(h("button", { type: "button", class: "row", role: "menuitemradio",
       "aria-checked": String(e === (r.effort || "")), onclick: () => setSetting({ effort: e }, "Effort: " + (EFFORT_LABEL[/** @type {keyof typeof EFFORT_LABEL} */ (e)] || "default")) },
     h("span", { class: "what" }, e ? EFFORT_LABEL[/** @type {keyof typeof EFFORT_LABEL} */ (e)] : "Default",
@@ -882,7 +922,8 @@ export function openModePop() {
 
 /** @param {any} r */
 function updatePills(r) {
-  $("#c-model-btn").replaceChildren(r.model ? modelLabel(r.model) : "Model", r.effort ? h("span", { class: "sub" },
+  $("#c-agent-btn").textContent = agentLabel(curAgent(r));
+  $("#c-model-btn").replaceChildren(r.model ? modelLabel(r.model) : "Model", r.effort && hasEffort(r) ? h("span", { class: "sub" },
     EFFORT_LABEL[/** @type {keyof typeof EFFORT_LABEL} */ (r.effort)] || r.effort) : "");
   const mode = MODE_ROWS.find(([id]) => id === (r.mode || "default"));
   $("#c-mode-btn").textContent = mode ? mode[1] : r.mode;
@@ -997,7 +1038,7 @@ export function wireChat() {
       if (!$("#c-pop").matches(":hover") && !$("#c-pop2").matches(":hover")) sideAway();
     }, 250);
   }));
-  [["model", openModelPop], ["mode", openModePop]].forEach(([kind, open]) => {
+  [["agent", openAgentPop], ["model", openModelPop], ["mode", openModePop]].forEach(([kind, open]) => {
     const b = opener(/** @type {string} */ (kind));
     // the press that closes its menu (a click outside, as the browser judges it) must not open it again
     let was = false;

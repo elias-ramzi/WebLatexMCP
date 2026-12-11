@@ -155,12 +155,12 @@ describe('ViewerService', () => {
     expect(script).toContain("get('embed') === '1' && window.parent !== window");
     expect(script).toContain("e.source !== window.parent || !e.data || e.data.type !== 'cc-theme'");
     expect(script).toContain("window.parent.postMessage({ type: 'wlm-ready' }, '*')");
-    // Claude buttons: only for a frame that says it has a Claude, and only ids are sent to it.
-    expect(html).toContain('button.wlm-claude { display: none; }');
-    expect(html).toContain('id="popclaude" class="wlm-claude"');
+    // The send arrow appears only with a chat host and sends a request for the whole document.
+    expect(html).toContain('button.wlm-send { display: none; }');
+    expect(html).toContain('id="popsend" class="wlm-send"');
     expect(script).toContain('if (e.data.claude !== true) return;');
     expect(script).toContain(
-      "postMessage({ type: 'wlm-send', ids: list.map((c) => c.id), document: SURFACE }, claudeHost)",
+      "postMessage({ type: 'wlm-send', all: true, document: SURFACE }, agentHost)",
     );
     const colour = /const COLOUR = (\/.*\/);/.exec(script)?.[1] as string;
     const re = new Function(`return ${colour}`)() as RegExp;
@@ -172,10 +172,16 @@ describe('ViewerService', () => {
     );
   });
 
-  it("scopes the PDF page's Ask Claude prompt to PDF comments and the ids handled", async () => {
+  it("scopes the PDF page's clipboard prompt to PDF comments and the ids handled", async () => {
     const html = await (await fetch(`${base}/p/demo`)).text();
     expect(html).toContain('call list_comments with pdfOnly: true');
     expect(html).toContain('resolve_comments with the ids you handled');
+  });
+
+  it('opens external PDF links outside the viewer without an opener or referrer', async () => {
+    const html = await (await fetch(`${base}/p/demo?embed=1`)).text();
+    expect(html).toContain('externalLinkTarget: pdfjsViewer.LinkTarget.BLANK');
+    expect(html).toContain("externalLinkRel: 'noopener noreferrer'");
   });
 
   it('serves a viewer module script that parses (guards against JS syntax regressions)', async () => {
@@ -805,25 +811,45 @@ describe('ViewerService document view', () => {
     }
   });
 
-  it('saves a comment on Ctrl/⌘+Enter (and Shift+Enter), new or edited, on both pages', async () => {
+  it('saves a comment with Shift+Enter and sends it with Ctrl/⌘+Enter on both pages', async () => {
     reset();
     for (const page of [`${base}/p/demo`, `${base}/p/demo/doc${q('review.md')}`]) {
       const html = await (await fetch(page)).text();
       const script = /<script[^>]*>([\s\S]*?)<\/script>/.exec(html)?.[1] ?? '';
-      const isSaveKey = new Function(
-        `${/function isSaveKey\(e\) \{[\s\S]*?\n\}/.exec(script)?.[0]}; return isSaveKey;`,
-      )() as (e: Record<string, unknown>) => boolean;
-      expect(isSaveKey({ key: 'Enter', ctrlKey: true })).toBe(true);
-      expect(isSaveKey({ key: 'Enter', metaKey: true })).toBe(true);
-      expect(isSaveKey({ key: 'Enter', shiftKey: true })).toBe(true);
-      expect(isSaveKey({ key: 'Enter' })).toBeFalsy();
-      expect(isSaveKey({ key: 'Enter', ctrlKey: true, isComposing: true })).toBeFalsy();
-      // the new-comment box and the edit box both use it
-      expect(script).toContain(
-        "if (isSaveKey(e)) { e.preventDefault(); document.getElementById('popsave').click(); }",
+      const shortcut = /function commentShortcut\(e, save, send, cancel\) \{[\s\S]*?\n\}/.exec(
+        script,
+      )?.[0];
+      expect(shortcut).toBeDefined();
+      const run = new Function(
+        'agentHost',
+        'e',
+        'save',
+        'send',
+        'cancel',
+        `${shortcut}; commentShortcut(e, save, send, cancel);`,
       );
-      expect(script).toContain('if (isSaveKey(e)) { e.preventDefault(); save.click(); }');
-      expect(html).toContain('Ctrl+⏎ or ⇧⏎ to save');
+      const action = (event: Record<string, unknown>, host: string | null = 'http://localhost') => {
+        const calls: string[] = [];
+        run(
+          host,
+          { key: 'Enter', preventDefault() {}, stopPropagation() {}, ...event },
+          () => calls.push('save'),
+          () => calls.push('send'),
+          () => calls.push('cancel'),
+        );
+        return calls;
+      };
+      expect(action({ shiftKey: true })).toEqual(['save']);
+      expect(action({ ctrlKey: true })).toEqual(['send']);
+      expect(action({ metaKey: true })).toEqual(['send']);
+      expect(action({ ctrlKey: true }, null)).toEqual(['save']);
+      expect(action({ ctrlKey: true, isComposing: true })).toEqual([]);
+      expect(action({ ctrlKey: true, repeat: true })).toEqual([]);
+      expect(action({})).toEqual([]);
+      expect(action({ key: 'Escape' })).toEqual(['cancel']);
+      expect(script).toContain("() => document.getElementById('popsend').click()");
+      expect(script).toContain('() => saveEdit(true)');
+      expect(script).toContain('Ctrl/⌘+⏎ to send');
     }
   });
 
@@ -905,7 +931,7 @@ describe('ViewerService document view', () => {
     }
   });
 
-  it("scopes the document page's Ask Claude prompt to that document, JSON-quoted", async () => {
+  it("scopes the document page's clipboard prompt to that document, JSON-quoted", async () => {
     reset();
     const html = await (await fetch(`${base}/p/demo/doc${q('review.md')}`)).text();
     const script = pageScript(html).body;

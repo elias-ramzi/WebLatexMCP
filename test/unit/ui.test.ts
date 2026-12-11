@@ -25,13 +25,22 @@ import { ChatStore } from '../../src/ui/chatStore.js';
 import {
   ChatError,
   ChatManager,
-  TOKEN_VAR,
   suggestionRules,
   uiSystemPrompt,
+} from '../../src/ui/chatEngine.js';
+import type {
+  AgentBackend,
+  AgentMessage,
+  AgentSession,
+  AgentStartContext,
+  UserInput,
+} from '../../src/ui/agents.js';
+import {
+  claudeBackend,
+  TOKEN_VAR,
   type QueryLike,
   type StartArgs,
-  type UserInput,
-} from '../../src/ui/chatEngine.js';
+} from '../../src/ui/agents/claude.js';
 import {
   UiServer,
   defaultPaperName,
@@ -304,6 +313,97 @@ class FakeQuery implements QueryLike {
   }
 }
 
+/** A stand-in agent session for the ChatManager tests: emits what the test says, takes the input. */
+class FakeSession implements AgentSession {
+  sent: UserInput[] = [];
+  interrupted = 0;
+  modes: string[] = [];
+  closed = false;
+  private queue: AgentMessage[] = [];
+  private wake: (() => void) | undefined;
+  private done = false;
+
+  constructor(readonly ctx: AgentStartContext) {
+    void (async () => {
+      for await (const m of ctx.input) this.sent.push(m);
+    })();
+  }
+
+  emit(msg: AgentMessage): void {
+    this.queue.push(msg);
+    this.wake?.();
+  }
+
+  end(): void {
+    this.done = true;
+    this.wake?.();
+  }
+
+  async interrupt(): Promise<void> {
+    this.interrupted++;
+  }
+
+  async setPermissionMode(mode: string): Promise<void> {
+    this.modes.push(mode);
+  }
+
+  close(): void {
+    this.closed = true;
+    this.end();
+  }
+
+  async *[Symbol.asyncIterator](): AsyncIterator<AgentMessage> {
+    for (;;) {
+      const m = this.queue.shift();
+      if (m) {
+        yield m;
+        continue;
+      }
+      if (this.done) return;
+      await new Promise<void>((r) => (this.wake = r));
+    }
+  }
+}
+
+/** A test agent: `id` with an optional reason it cannot run; every `start` is a FakeSession. */
+function testBackend(
+  id = 'claude',
+  opts: { error?: string; efforts?: string[] } = {},
+): { backend: AgentBackend; sessions: FakeSession[] } {
+  const sessions: FakeSession[] = [];
+  const backend: AgentBackend = {
+    id,
+    label: id === 'claude' ? 'Claude' : id[0]!.toUpperCase() + id.slice(1),
+    models: [{ id: '', label: 'Default' }],
+    ...(opts.efforts ? { efforts: opts.efforts } : {}),
+    unavailable: async () => opts.error,
+    start: (ctx) => {
+      const s = new FakeSession(ctx);
+      sessions.push(s);
+      return Promise.resolve(s);
+    },
+  };
+  return { backend, sessions };
+}
+
+/** A start context as a backend gets it, with the paper's folder and the daemon's endpoint. */
+function ctxLike(over: Partial<AgentStartContext> = {}): AgentStartContext {
+  return {
+    paper: 'p',
+    cwd: '/paper',
+    endpoint: { url: 'http://127.0.0.1:1/mcp', token: 'secret-token' },
+    meta: {},
+    sessionId: 'ui-abc',
+    systemPrompt: 'be nice',
+    input: (async function* () {})(),
+    abort: new AbortController(),
+    requestPermission: async () => ({ behavior: 'deny' as const, message: 'no' }),
+    log: () => undefined,
+    env: {},
+    ...over,
+  };
+}
+
 const settle = (): Promise<void> => new Promise((r) => setTimeout(r, 20));
 /** Wait (up to 5 s) until `check` holds: the engine works off a message pump. */
 async function until(check: () => Promise<boolean> | boolean): Promise<void> {
@@ -314,41 +414,101 @@ async function until(check: () => Promise<boolean> | boolean): Promise<void> {
   throw new Error('timed out waiting');
 }
 
-async function manager(): Promise<{ mgr: ChatManager; queries: FakeQuery[]; ws: string }> {
+async function manager(
+  opts: { backends?: AgentBackend[]; dev?: { repo: string; prompt: string } } = {},
+): Promise<{ mgr: ChatManager; ws: string; sessions: FakeSession[] }> {
   const ws = await tmp();
-  const queries: FakeQuery[] = [];
+  const tb = testBackend();
   const mgr = new ChatManager({
     workspaceRoot: ws,
     store: new ChatStore(ws),
     endpoint: async () => ({ url: 'http://127.0.0.1:1/mcp', token: 'secret-token' }),
     paperDir: async () => ws,
-    loadQuery: async () => ({
-      query: (args) => {
-        const q = new FakeQuery(args);
-        queries.push(q);
-        return q;
-      },
-    }),
+    backends: opts.backends ?? [tb.backend],
+    ...(opts.dev ? { dev: opts.dev } : {}),
     log: () => undefined,
   });
-  return { mgr, queries, ws };
+  return { mgr, ws, sessions: tb.sessions };
 }
 
-describe('ChatManager', () => {
-  it('starts a Claude in the paper’s folder, the token in its environment only', async () => {
-    const { mgr, queries, ws } = await manager();
-    await mgr.send('p', 'hello');
-    const q = queries[0] as FakeQuery;
-    await until(() => q.sent.length > 0);
+describe('the Claude backend', () => {
+  it('runs the SDK query with the daemon MCP config, the token in its environment only', async () => {
+    const queries: FakeQuery[] = [];
+    const backend = claudeBackend({
+      loadQuery: async () => ({
+        query: (args) => {
+          const q = new FakeQuery(args);
+          queries.push(q);
+          return q;
+        },
+      }),
+    });
+    expect(backend.id).toBe('claude');
+    expect(backend.label).toBe('Claude');
+    expect(backend.efforts).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
+    expect(await backend.unavailable()).toBeUndefined();
+    const session = await backend.start(
+      ctxLike({ meta: { mode: 'default', sessionId: 'S1', model: 'opus', effort: 'high' } }),
+    );
+    expect(session).toBe(queries[0]);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any -- the SDK's options, untyped here
-    const o = q.args.options as Record<string, any>;
-    expect(o.cwd).toBe(ws);
+    const o = queries[0]!.args.options as Record<string, any>;
+    expect(o.cwd).toBe('/paper');
     expect(JSON.stringify(o.mcpServers)).not.toContain('secret-token');
     expect(o.mcpServers['web-latex-mcp'].headers.authorization).toBe(`Bearer \${${TOKEN_VAR}}`);
     expect(o.env[TOKEN_VAR]).toBe('secret-token');
+    expect(o.mcpServers['web-latex-mcp'].headers['x-web-latex-mcp-session']).toBe('ui-abc');
     expect(o.mcpServers['web-latex-mcp'].headers['x-web-latex-mcp-default-project']).toBe('p');
+    expect(o.mcpServers['web-latex-mcp'].headers['x-web-latex-mcp-approvals']).toBe('flag');
     expect(o.allowedTools).toEqual(['mcp__web-latex-mcp__*']);
     expect(o.permissionMode).toBe('default');
+    expect(o.resume).toBe('S1');
+    expect(o.model).toBe('opus');
+    expect(o.effort).toBe('high');
+    expect(o.systemPrompt).toEqual({ type: 'preset', preset: 'claude_code', append: 'be nice' });
+    // a tool the SDK would ask about is the chat's own permission card
+    expect(
+      await o.canUseTool('Bash', { command: 'ls' }, { signal: new AbortController().signal }),
+    ).toEqual({ behavior: 'deny', message: 'no' });
+  });
+
+  it('connects the dev chat with no default project', async () => {
+    const queries: FakeQuery[] = [];
+    const backend = claudeBackend({
+      loadQuery: async () => ({
+        query: (args) => {
+          const q = new FakeQuery(args);
+          queries.push(q);
+          return q;
+        },
+      }),
+    });
+    await backend.start(ctxLike({ dev: true }));
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- the SDK's options, untyped here
+    const o = queries[0]!.args.options as Record<string, any>;
+    expect(
+      o.mcpServers['web-latex-mcp'].headers['x-web-latex-mcp-default-project'],
+    ).toBeUndefined();
+  });
+
+  it('says why it cannot run when the SDK is missing', async () => {
+    const backend = claudeBackend({ loadQuery: async () => ({ error: 'not installed' }) });
+    expect(await backend.unavailable()).toBe('not installed');
+    await expect(backend.start(ctxLike())).rejects.toThrow('not installed');
+  });
+});
+
+describe('ChatManager', () => {
+  it('starts a session in the paper’s folder, fed by the message queue', async () => {
+    const { mgr, sessions, ws } = await manager();
+    await mgr.send('p', 'hello');
+    const q = sessions[0]!;
+    await until(() => q.sent.length > 0);
+    expect(q.ctx.cwd).toBe(ws);
+    expect(q.ctx.paper).toBe('p');
+    expect(q.ctx.endpoint).toEqual({ url: 'http://127.0.0.1:1/mcp', token: 'secret-token' });
+    expect(q.ctx.sessionId).toMatch(/^ui-/);
+    expect(q.ctx.systemPrompt).toContain('"p"');
     expect(q.sent.map((m) => m.message.content)).toEqual(['hello']);
     q.emit({ type: 'system', subtype: 'init', session_id: 'S1', model: 'opus' });
     q.emit({ type: 'assistant', message: { content: [{ type: 'text', text: 'Hi.' }] } });
@@ -356,14 +516,15 @@ describe('ChatManager', () => {
     await until(async () => (await mgr.snapshot('p')).status === 'idle');
     const snap = await mgr.snapshot('p');
     expect(snap.status).toBe('idle');
+    expect(snap.agent).toBe('claude');
     expect((await mgr.store.read('p')).items.map((i) => i.k)).toEqual(['user', 'text']);
     expect((await mgr.store.meta('p')).sessionId).toBe('S1');
   });
 
-  it('turns a permission request into a card, and "always" hands back Claude Code’s rule', async () => {
-    const { mgr, queries } = await manager();
+  it('turns a permission request into a card, and "always" hands back the backend’s rule', async () => {
+    const { mgr, sessions } = await manager();
     await mgr.send('p', 'go');
-    const q = queries[0] as FakeQuery;
+    const q = sessions[0]!;
     const suggestions = [
       {
         type: 'addRules',
@@ -372,7 +533,7 @@ describe('ChatManager', () => {
         destination: 'session',
       },
     ];
-    const decision = q.args.options.canUseTool(
+    const decision = q.ctx.requestPermission(
       'Bash',
       { command: 'ls' },
       { signal: new AbortController().signal, suggestions },
@@ -392,17 +553,17 @@ describe('ChatManager', () => {
   });
 
   it('answers a question with the answers, denies with the user’s words, and switches mode on a plan', async () => {
-    const { mgr, queries } = await manager();
+    const { mgr, sessions } = await manager();
     await mgr.send('p', 'go');
-    const q = queries[0] as FakeQuery;
+    const q = sessions[0]!;
     const signal = new AbortController().signal;
-    const asked = q.args.options.canUseTool(
+    const asked = q.ctx.requestPermission(
       'AskUserQuestion',
       { questions: [{ question: 'Q?' }] },
       { signal },
     );
-    const denied = q.args.options.canUseTool('Write', { file_path: '/x' }, { signal });
-    const plan = q.args.options.canUseTool('ExitPlanMode', { plan: '# Plan' }, { signal });
+    const denied = q.ctx.requestPermission('Write', { file_path: '/x' }, { signal });
+    const plan = q.ctx.requestPermission('ExitPlanMode', { plan: '# Plan' }, { signal });
     const asks = (await mgr.snapshot('p')).asks;
     expect(asks.map((a) => a.kind)).toEqual(['question', 'permission', 'plan']);
     await mgr.answer('p', asks[0]!.id, { decision: 'allow', answers: { 'Q?': 'yes' } });
@@ -422,12 +583,12 @@ describe('ChatManager', () => {
   });
 
   it('interrupts: the turn and every pending card', async () => {
-    const { mgr, queries } = await manager();
+    const { mgr, sessions } = await manager();
     await mgr.send('p', 'go');
-    const q = queries[0] as FakeQuery;
+    const q = sessions[0]!;
     q.emit({ type: 'system', subtype: 'init', session_id: 'S' });
     await until(async () => (await mgr.snapshot('p')).status === 'working');
-    const pending = q.args.options.canUseTool(
+    const pending = q.ctx.requestPermission(
       'Bash',
       { command: 'x' },
       { signal: new AbortController().signal },
@@ -442,33 +603,16 @@ describe('ChatManager', () => {
   });
 
   it('runs the dev chat in the checkout, with its own brief, in Auto mode and no default paper', async () => {
-    const ws = await tmp();
-    const queries: FakeQuery[] = [];
-    const mgr = new ChatManager({
-      workspaceRoot: ws,
-      store: new ChatStore(ws),
-      endpoint: async () => ({ url: 'http://127.0.0.1:1/mcp', token: 't' }),
-      paperDir: async () => ws,
+    const { mgr, sessions } = await manager({
       dev: { repo: '/the/checkout', prompt: 'You are the developer.' },
-      loadQuery: async () => ({
-        query: (args) => {
-          const q = new FakeQuery(args);
-          queries.push(q);
-          return q;
-        },
-      }),
-      log: () => undefined,
     });
     await mgr.send(DEV_CHAT, 'make the button blue');
-    const q = queries[0] as FakeQuery;
+    const q = sessions[0]!;
     await until(() => q.sent.length > 0);
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- the SDK's options, untyped here
-    const o = q.args.options as Record<string, any>;
-    expect(o.cwd).toBe('/the/checkout');
-    expect(o.permissionMode).toBe('auto');
-    expect(o.systemPrompt.append).toBe('You are the developer.');
-    const headers = o.mcpServers['web-latex-mcp'].headers;
-    expect(headers['x-web-latex-mcp-default-project']).toBeUndefined();
+    expect(q.ctx.cwd).toBe('/the/checkout');
+    expect(q.ctx.meta.mode).toBe('auto');
+    expect(q.ctx.systemPrompt).toBe('You are the developer.');
+    expect(q.ctx.dev).toBe(true);
     expect(mgr.active()).toBe(true);
     q.emit({ type: 'result', subtype: 'success', session_id: 'S', modelUsage: {} });
     await until(() => !mgr.active());
@@ -477,22 +621,57 @@ describe('ChatManager', () => {
     await expect(plain.mgr.send(DEV_CHAT, 'hi')).rejects.toThrow(/dev mode only/);
   });
 
-  it('says why the chat is off when the SDK is missing', async () => {
-    const ws = await tmp();
-    const mgr = new ChatManager({
-      workspaceRoot: ws,
-      store: new ChatStore(ws),
-      endpoint: async () => ({ url: 'u', token: 't' }),
-      loadQuery: async () => ({ error: 'not installed' }),
-      log: () => undefined,
+  it('says why the chat is off when the agent cannot run', async () => {
+    const { mgr } = await manager({
+      backends: [
+        testBackend('claude', { error: 'not installed', efforts: ['low', 'high'] }).backend,
+      ],
     });
-    expect(await mgr.unavailable()).toBe('not installed');
+    expect(await mgr.agentsState()).toMatchObject({
+      claude: { ok: false, error: 'not installed', label: 'Claude' },
+    });
     await expect(mgr.send('p', 'hi')).rejects.toThrow('not installed');
     await expect(mgr.setMode('p', 'yolo')).rejects.toThrow(/mode must be/);
     await expect(mgr.settings('p', { effort: 'huge' })).rejects.toThrow(/effort must be/);
   });
 
-  it('tells Claude the PDF is already shown, so it does not open the viewer again', () => {
+  it('chats through the agent chosen for the paper', async () => {
+    const claude = testBackend('claude', { efforts: ['low', 'high'] });
+    const mistral = testBackend('mistral');
+    const { mgr } = await manager({ backends: [claude.backend, mistral.backend] });
+    expect(Object.keys(await mgr.agentsState())).toEqual(['claude', 'mistral']);
+    expect((await mgr.agentsState()).mistral).toMatchObject({ ok: true, label: 'Mistral' });
+
+    await mgr.setAgent('p', 'mistral');
+    expect((await mgr.store.meta('p')).agent).toBe('mistral');
+    expect((await mgr.snapshot('p')).agent).toBe('mistral');
+    await mgr.send('p', 'hi');
+    expect(mistral.sessions).toHaveLength(1);
+    expect(claude.sessions).toHaveLength(0);
+    // an agent without effort levels refuses them
+    await expect(mgr.settings('p', { effort: 'max' })).rejects.toThrow(/no effort levels/);
+    // switching drops the other agent's session id and starts a session of the new one
+    await mgr.store.setMeta('p', {
+      sessionId: 'S9',
+      model: 'mistral-large-latest',
+      effort: 'high',
+    });
+    await mgr.setAgent('p', 'claude');
+    expect((await mgr.store.meta('p')).agent).toBe('claude');
+    await mgr.store.setMeta('p', { sessionId: 'late-mistral-turn' }, 'mistral');
+    const switched = await mgr.store.meta('p');
+    expect(switched.sessionId).toBeUndefined();
+    expect(switched.model).toBeUndefined();
+    expect(switched.effort).toBeUndefined();
+    await mgr.settings('p', { effort: 'high' });
+    await expect(mgr.setAgent('p', 'nope')).rejects.toThrow(/Unknown agent/);
+
+    const broken = testBackend('broken', { error: 'no key' });
+    const other = await manager({ backends: [claude.backend, broken.backend] });
+    await expect(other.mgr.setAgent('p', 'broken')).rejects.toThrow('no key');
+  });
+
+  it('tells the agent the PDF is already shown, so it does not open the viewer again', () => {
     const p = uiSystemPrompt('thesis');
     expect(p).toContain('"thesis"');
     expect(p).toMatch(/Do not call the `viewer` tool/);
@@ -529,7 +708,7 @@ describe('UiServer', () => {
         workspaceRoot: ws,
         store,
         endpoint: async () => ({ url: 'u', token: 't' }),
-        loadQuery: async () => ({ error: 'no sdk here' }),
+        backends: [testBackend('claude', { error: 'no sdk here' }).backend],
         log: () => undefined,
       }),
       backend: {
@@ -662,7 +841,7 @@ describe('UiServer', () => {
       expect(st.body).toMatchObject({
         papers: [{ id: 'p', group: g.body.group.id, labels: ['draft'], status: 'off' }],
         labels: ['draft'],
-        sdk: { ok: false, error: 'no sdk here' },
+        agents: { claude: { ok: false, error: 'no sdk here' } },
       });
       const unknown = await req(port, {
         path: '/api/papers',
@@ -1023,7 +1202,7 @@ describe('the page', () => {
       expect((await readFile(path.join(root, n))).length, n).toBeGreaterThan(0);
   });
 
-  it('words the message of a comment’s Claude button from the comments themselves', async () => {
+  it('words the agent message from stored comments', async () => {
     const file = path.join(root, 'js', 'comments.js');
     const { pickComments, commentsMessage } = (await import(pathToFileURL(file).href)) as {
       pickComments: (list: unknown, ids: unknown) => Array<{ id: string }>;
@@ -1051,6 +1230,28 @@ describe('the page', () => {
     expect(two).toContain('#2 page 3 (no source line found: locate it by its quote)\nCut this.');
     expect(two).toContain('resolve_comments with ids ["c1","c2"]');
     expect(commentsMessage([{ ...a, quote: 'q'.repeat(5000) }], null).length).toBeLessThan(600);
+  });
+
+  it('includes all open comments in a direct send and requests a tool lookup for oversized batches', async () => {
+    const file = path.join(root, 'js', 'comments.js');
+    const { openComments, allCommentsMessage } = (await import(pathToFileURL(file).href)) as {
+      openComments: (list: unknown) => Array<{ id: string; note: string }>;
+      allCommentsMessage: (comments: unknown[], doc: string | null) => string;
+    };
+    const notes = Array.from({ length: 51 }, (_, n) => ({
+      id: 'c' + n,
+      number: n + 1,
+      page: 1,
+      note: 'Review point ' + n,
+    }));
+    expect(openComments([...notes, { id: 'invalid' }])).toEqual(notes);
+    const message = allCommentsMessage(notes, null);
+    expect(message).toContain('Review point 0');
+    expect(message).toContain('Review point 50');
+    expect(message).toContain('"c50"]');
+    expect(allCommentsMessage([{ ...notes[0], note: 'x'.repeat(100_000) }], 'review.md')).toContain(
+      'list_comments (document: "review.md")',
+    );
   });
 
   it('words a question about a selection of the Source tab', async () => {
