@@ -248,7 +248,15 @@ describe('a phone’s requests', () => {
       workspaceRoot: ws,
       store: new ChatStore(ws),
       endpoint: async () => ({ url: 'u', token: 't' }),
-      loadQuery: async () => ({ error: 'no sdk here' }),
+      backends: [
+        {
+          id: 'claude',
+          label: 'Claude',
+          models: [],
+          unavailable: async () => 'no sdk here',
+          start: () => Promise.reject(new Error('no sdk here')),
+        },
+      ],
       log: () => undefined,
       dev: { repo: ws, prompt: 'p' },
     });
@@ -351,12 +359,16 @@ describe('a phone’s requests', () => {
     expect(state.body.papers).toMatchObject([{ id: 'p' }]);
     // no path of this computer beyond the papers' own, nothing of dev mode
     expect(Object.keys(state.body).sort()).toEqual([
+      'agents',
       'computer',
       'groups',
       'papers',
       'sdk',
       'version',
     ]);
+    // the phone's older field: the default agent's state under its old name
+    expect(state.body.sdk).toEqual({ ok: false, error: 'no sdk here' });
+    expect(state.body.agents).toMatchObject({ claude: { ok: false, error: 'no sdk here' } });
     const browser = { origin: 'https://127.0.0.1' };
     expect((await req('/api/state', { token, headers: browser })).status).toBe(403);
     expect((await req('/pair', { body, headers: browser })).status).toBe(403);

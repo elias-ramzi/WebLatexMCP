@@ -9,7 +9,7 @@ import { ensureUiDir, uiDir, writeFileAtomic } from './uiFiles.js';
  *
  * - `<key>.jsonl`: its items, one per line, appended as they come — what the page shows, read
  *   back from an offset (`read`), as cc-servers reads a transcript;
- * - `<key>.json`: the Agent SDK session it resumes, and the model and effort chosen.
+ * - `<key>.json`: the session it resumes, and the agent, model and effort chosen.
  *
  * `<key>` is a hash of the project id: an id is a directory name, not always a safe file name on
  * every platform, and the id itself is kept inside the `.json`. `reset` sets the conversation
@@ -18,13 +18,15 @@ import { ensureUiDir, uiDir, writeFileAtomic } from './uiFiles.js';
 
 export interface ChatMeta {
   paper: string;
-  /** The SDK session to resume; absent until the first turn. */
+  /** The session to resume; absent until the first turn. */
   sessionId?: string;
+  /** The agent this paper chats through (`claude` unless chosen otherwise). */
+  agent?: string;
   model?: string;
   effort?: string;
-  /** Claude Code's permission mode for this paper. */
+  /** The permission mode for this paper. */
   mode?: string;
-  /** The folder the session ran in: Claude Code resumes a conversation only from there. */
+  /** The folder the session ran in: a backend resumes a conversation only from there. */
   cwd?: string;
 }
 
@@ -85,6 +87,7 @@ export class ChatStore {
         m = {
           paper,
           ...(typeof raw.sessionId === 'string' ? { sessionId: raw.sessionId } : {}),
+          ...(typeof raw.agent === 'string' ? { agent: raw.agent } : {}),
           ...(typeof raw.model === 'string' ? { model: raw.model } : {}),
           ...(typeof raw.effort === 'string' ? { effort: raw.effort } : {}),
           ...(typeof raw.mode === 'string' ? { mode: raw.mode } : {}),

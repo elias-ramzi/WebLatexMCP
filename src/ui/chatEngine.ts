@@ -1,14 +1,6 @@
-import { existsSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
-import { getServerVersion } from '../lib/version.js';
-import {
-  HEADER_APPROVALS,
-  HEADER_DEFAULT_PROJECT,
-  HEADER_SESSION,
-} from '../daemon/sessionHeaders.js';
 import {
   clipInput,
   contextTokens,
@@ -17,79 +9,45 @@ import {
   itemsFromMessage,
   userItem,
   type ChatItem,
-  type SdkMessageLike,
 } from './chatItems.js';
 import { chatKey, type ChatStore } from './chatStore.js';
 import { uiDir } from './uiFiles.js';
 import { DEV_CHAT } from './devMode.js';
+import {
+  DEFAULT_AGENT,
+  type AgentBackend,
+  type AgentMessage,
+  type AgentModel,
+  type AgentSession,
+  type DaemonEndpoint,
+  type Permission,
+  type PermissionContext,
+  type UserInput,
+} from './agents.js';
+import { AGENT_BACKENDS } from './agents/registry.js';
 
 /**
- * The UI's conversations: one Claude per paper, run through the Agent SDK
- * (`@anthropic-ai/claude-agent-sdk`, an **optional** dependency, loaded on first use — the MCP
- * server never imports it), with the web-latex-mcp tools of the shared server and nothing else.
+ * The UI's conversations: one agent session per paper, run by an {@link AgentBackend} (see
+ * `agents.ts` and `agents/registry.ts`) — Claude through the Agent SDK, Mistral through its API —
+ * with the web-latex-mcp tools of the shared server. Each backend connects to the daemon's `/mcp`
+ * with the daemon's bearer token and a session of its own (`ui-<hash>`), the paper as its default
+ * project.
  *
- * Each paper's Claude is one long-lived `query()` in streaming-input mode: a message sent while
- * Claude works goes in at once, and Claude reads it at its next step, as in claude.ai; Esc
- * interrupts. It connects to the daemon's `/mcp` with the daemon's bearer token and a session of
- * its own (`ui-<hash>`), the paper as its default project.
- *
- * It is a whole Claude Code: its own tools (Bash, Read, Edit, web search…), the user's settings,
- * CLAUDE.md files and hooks, run in the paper's folder. The web-latex-mcp tools are allowed
- * outright (they keep to the server's sandbox); any other call Claude Code would ask about comes
- * to the page as a card (`canUseTool`): allow, always allow (Claude Code's own suggested rule),
- * or deny with a word for Claude. `AskUserQuestion` and `ExitPlanMode` get their own cards. The
+ * Each paper's session is one long-lived stream in streaming-input mode: a message sent while the
+ * agent works goes in at once, and the agent reads it at its next step, as in claude.ai; Esc
+ * interrupts. Any call the agent would have to ask about comes to the page as a card
+ * (`requestPermission`): allow, always allow (the backend's own suggested rule), or deny with a
+ * word for the agent. `AskUserQuestion` and `ExitPlanMode` cards are the Claude backend's. The
  * permission mode (Manual, Accept edits, Plan, Auto) is chosen per paper and applied live.
  *
- * The SDK session id is kept (`ChatStore`), and a new process resumes it: after a restart of the
- * UI, of the daemon (a new token), or a change of model or effort.
+ * The session id is kept (`ChatStore`), and a new process resumes it where the backend can (the
+ * Claude backend resumes the SDK session; Mistral rebuilds the conversation from the page's
+ * items): after a restart of the UI, of the daemon (a new token), or a change of agent, model or
+ * effort.
  */
 
-/** The daemon a Claude talks to. */
-export interface DaemonEndpoint {
-  url: string;
-  token: string;
-}
-
-/** What `query()` returns, as far as this file uses it. */
-export interface QueryLike extends AsyncIterable<SdkMessageLike & Record<string, unknown>> {
-  interrupt(): Promise<unknown>;
-  setPermissionMode?(mode: string): Promise<void>;
-  supportedCommands?(): Promise<Array<{ name: string; description?: string; argumentHint?: string }>>;
-  close?(): void;
-}
-
-export interface UserInput {
-  type: 'user';
-  message: { role: 'user'; content: string };
-  parent_tool_use_id: null;
-  session_id: string;
-  uuid?: string;
-}
-
-type Permission =
-  | { behavior: 'allow'; updatedInput: Record<string, unknown>; updatedPermissions?: unknown[] }
-  | { behavior: 'deny'; message: string; interrupt?: boolean };
-
-/** What `canUseTool` is told beside the call, as far as the cards use it. */
-interface PermissionContext {
-  signal: AbortSignal;
-  suggestions?: unknown[];
-  blockedPath?: string;
-  decisionReason?: string;
-}
-
-export interface StartArgs {
-  prompt: AsyncIterable<UserInput>;
-  options: Record<string, unknown> & {
-    canUseTool: (
-      toolName: string,
-      input: Record<string, unknown>,
-      opts: PermissionContext,
-    ) => Promise<Permission>;
-  };
-}
-
-export type StartQuery = (args: StartArgs) => QueryLike;
+/** The daemon an agent talks to. */
+export type { DaemonEndpoint } from './agents.js';
 
 export type ChatStatus = 'off' | 'starting' | 'idle' | 'working' | 'waiting';
 
@@ -100,7 +58,7 @@ export interface PendingAsk {
   kind: 'question' | 'plan' | 'permission';
   tool: string;
   input: Record<string, unknown>;
-  /** What "always allow" would add: Claude Code's own suggestion, shown as rules. */
+  /** What "always allow" would add: the backend's own suggestion, shown as rules. */
   always?: string[];
   blockedPath?: string;
   reason?: string;
@@ -109,7 +67,7 @@ export interface PendingAsk {
 /** The user's answer to a card. */
 export interface AskAnswer {
   decision: 'allow' | 'always' | 'deny';
-  /** deny: what Claude is told (why, or what to do instead). */
+  /** deny: what the agent is told (why, or what to do instead). */
   message?: string;
   /** question: question text → answer. */
   answers?: Record<string, string>;
@@ -120,7 +78,7 @@ export interface AskAnswer {
 /** What `/api/chat` reports beside the items. */
 export interface ChatSnapshot {
   status: ChatStatus;
-  /** The text Claude is writing now, before its message is complete. */
+  /** The text the agent is writing now, before its message is complete. */
   live: string;
   asks: PendingAsk[];
   busySince?: number;
@@ -129,17 +87,16 @@ export interface ChatSnapshot {
   effort?: string;
   context?: { tokens: number; window: number };
   costUsd?: number;
-  /** Messages sent during the current turn, that Claude has not taken in yet. */
+  /** Messages sent during the current turn, that the agent has not taken in yet. */
   queued: string[];
   error?: string;
+  /** The agent this paper chats through (`claude` unless chosen otherwise). */
+  agent: string;
 }
 
 export const PERMISSION_MODES = ['default', 'acceptEdits', 'plan', 'auto'];
-export const SERVER_NAME = 'web-latex-mcp';
-/** The variable a UI Claude reads the daemon's token from (see the MCP config's header). */
-export const TOKEN_VAR = 'WEB_LATEX_MCP_UI_DAEMON_TOKEN';
 
-/** A queue the SDK reads its input from, one message at a time, as they are sent. */
+/** A queue the agent's session reads its input from, one message at a time, as they are sent. */
 export class InputQueue implements AsyncIterable<UserInput> {
   private items: UserInput[] = [];
   private waiting: ((r: IteratorResult<UserInput>) => void) | undefined;
@@ -179,20 +136,6 @@ export class InputQueue implements AsyncIterable<UserInput> {
   }
 }
 
-/** The package root: where `.claude-plugin/` sits in a checkout (src/ui or dist/ui, two up). */
-export function packageRoot(): string {
-  return fileURLToPath(new URL('../..', import.meta.url));
-}
-
-/**
- * The plugin a UI Claude loads its skills, commands and agents from: this package, when it holds
- * its plugin manifest (a checkout, the dev build). An npm install ships the skills only (as MCP
- * prompts, which Claude Code offers as `/mcp__web-latex-mcp__…` commands).
- */
-export function pluginDir(root = packageRoot()): string | undefined {
-  return existsSync(path.join(root, '.claude-plugin', 'plugin.json')) ? root : undefined;
-}
-
 /** The rules a permission suggestion would add, as `Tool(rule)` lines. */
 export function suggestionRules(suggestions: unknown[] | undefined): string[] {
   const out: string[] = [];
@@ -219,7 +162,7 @@ export function uiSessionId(paper: string): string {
   return `ui-${chatKey(paper).slice(0, 16)}`;
 }
 
-/** The instructions a UI Claude gets on top of Claude Code's own. */
+/** The instructions a UI agent gets on top of its own. */
 export function uiSystemPrompt(paper: string): string {
   return (
     `You are helping the user with the LaTeX paper ${JSON.stringify(paper)}, in the WebLatexMCP ` +
@@ -237,51 +180,31 @@ export function uiSystemPrompt(paper: string): string {
   );
 }
 
-/** Load the Agent SDK's `query`, or say why it cannot be used. */
-export async function loadSdkQuery(): Promise<{ query?: StartQuery; error?: string }> {
-  // A variable specifier: TypeScript does not resolve it, so this builds without the package.
-  const spec = '@anthropic-ai/claude-agent-sdk';
-  try {
-    const mod = (await import(spec)) as { query?: StartQuery };
-    if (typeof mod.query !== 'function') return { error: `${spec} has no query() export` };
-    return { query: mod.query };
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code;
-    return {
-      error:
-        code === 'ERR_MODULE_NOT_FOUND'
-          ? `${spec} is not installed. Install it next to web-latex-mcp (npm install ${spec}), ` +
-            'then restart the UI.'
-          : `${spec} could not be loaded: ${(err as Error).message}`,
-    };
-  }
-}
-
 export interface ChatManagerOptions {
   workspaceRoot: string;
   store: ChatStore;
   /** The daemon to connect to now (it may have been restarted, with a new token). */
   endpoint: () => Promise<DaemonEndpoint>;
-  /** The paper's folder (its clone, or a local project's directory), where Claude works. */
+  /** The paper's folder (its clone, or a local project's directory), where the agent works. */
   paperDir?: (paper: string) => Promise<string | undefined>;
   /**
    * Dev mode (`ui --dev`): the dev chat (`DEV_CHAT`) runs in this WebLatexMCP checkout, with these
    * instructions, in Auto mode unless the user picks another.
    */
   dev?: { repo: string; prompt: string };
-  /** Test seam: the SDK's `query`, or why there is none. */
-  loadQuery?: () => Promise<{ query?: StartQuery; error?: string }>;
+  /** Test seam: the agents to offer, instead of the registry's. */
+  backends?: AgentBackend[];
   log?: (line: string) => void;
 }
 
 interface Ask extends PendingAsk {
   resolve: (p: Permission) => void;
-  /** The call's input as Claude Code gave it (`input` is cut for the page). */
+  /** The call's input as the agent gave it (`input` is cut for the page). */
   full: Record<string, unknown>;
   suggestions?: unknown[];
 }
 
-/** One paper's Claude. */
+/** One paper's agent session. */
 class PaperChat {
   status: ChatStatus = 'off';
   live = '';
@@ -293,12 +216,12 @@ class PaperChat {
   costUsd = 0;
   error: string | undefined;
   queued: Array<{ uuid: string; text: string }> = [];
-  private q: QueryLike | undefined;
+  private q: AgentSession | undefined;
   private input: InputQueue | undefined;
   private abort: AbortController | undefined;
   private endpoint: DaemonEndpoint | undefined;
   private sawStateEvents = false;
-  /** Close the query once the turn ends (a new model or effort, a new daemon). */
+  /** Close the session once the turn ends (a new agent, model or effort, a new daemon). */
   private restartWhenIdle = false;
 
   constructor(
@@ -306,7 +229,7 @@ class PaperChat {
     private readonly mgr: ChatManager,
   ) {}
 
-  snapshot(meta: { model?: string; effort?: string; mode?: string }): ChatSnapshot {
+  snapshot(meta: { model?: string; effort?: string; mode?: string; agent?: string }): ChatSnapshot {
     return {
       status: this.status,
       live: this.live,
@@ -319,6 +242,7 @@ class PaperChat {
       ...(this.costUsd ? { costUsd: this.costUsd } : {}),
       queued: this.queued.map((q) => q.text),
       ...(this.error ? { error: this.error } : {}),
+      agent: meta.agent ?? DEFAULT_AGENT,
     };
   }
 
@@ -327,17 +251,18 @@ class PaperChat {
   }
 
   async send(text: string): Promise<void> {
-    const query = await this.mgr.query();
+    const meta = await this.mgr.store.meta(this.paper);
+    const backend = await this.mgr.backendFor(this.paper, meta.agent);
     const endpoint = await this.mgr.endpointNow();
     if (this.q && this.endpoint && sameEndpoint(this.endpoint, endpoint) === false) {
-      // The shared server was restarted: this Claude's MCP connection holds a dead token.
+      // The shared server was restarted: this session's MCP connection holds a dead token.
       if (this.working) this.restartWhenIdle = true;
       else this.stop();
     }
     await this.mgr.store.append(this.paper, [userItem(text)]);
     this.error = undefined;
     const uuid = randomUUID();
-    if (!this.q) await this.start(query, endpoint);
+    if (!this.q) await this.start(backend, endpoint);
     if (this.working && this.status !== 'starting') this.queued.push({ uuid, text });
     this.input?.push({
       type: 'user',
@@ -352,83 +277,54 @@ class PaperChat {
     }
   }
 
-  private async start(query: StartQuery, endpoint: DaemonEndpoint): Promise<void> {
+  private async start(backend: AgentBackend, endpoint: DaemonEndpoint): Promise<void> {
     let meta = await this.mgr.store.meta(this.paper);
     const dev = this.paper === DEV_CHAT ? this.mgr.dev : undefined;
     if (this.paper === DEV_CHAT && !dev) throw new ChatError('The dev chat runs in dev mode only.');
     let cwd = dev ? dev.repo : await this.mgr.paperDir(this.paper);
     if (dev && !meta.mode) meta = await this.mgr.store.setMeta(this.paper, { mode: 'auto' });
     if (!cwd) {
-      cwd = path.join(uiDir(this.mgr.workspaceRoot), 'claude');
+      cwd = path.join(uiDir(this.mgr.workspaceRoot), 'agent');
       await mkdir(cwd, { recursive: true, mode: 0o700 });
     }
-    // Claude Code keeps a conversation by folder: one begun elsewhere cannot be resumed here.
+    // A backend keeps a conversation by folder when it can: one begun elsewhere cannot resume here.
     if (meta.sessionId && meta.cwd && meta.cwd !== cwd) {
       await this.mgr.store.append(this.paper, [
         {
           k: 'note',
           text: dev
-            ? 'The dev chat works in another folder now: Claude starts a new conversation (this one stays above).'
-            : "The paper's folder moved: Claude starts a new conversation (this one stays above).",
+            ? 'The dev chat works in another folder now: a new conversation starts (this one stays above).'
+            : "The paper's folder moved: a new conversation starts (this one stays above).",
           t: new Date().toISOString(),
         },
       ]);
       meta = await this.mgr.store.setMeta(this.paper, { sessionId: undefined });
     }
     if (meta.cwd !== cwd) meta = await this.mgr.store.setMeta(this.paper, { cwd });
-    const plugin = pluginDir();
     this.input = new InputQueue();
     this.abort = new AbortController();
     this.endpoint = endpoint;
     this.status = 'starting';
     this.busySince = Date.now();
     this.sawStateEvents = false;
-    const options = {
+    const history = (await this.mgr.store.read(this.paper)).items;
+    const session = await backend.start({
+      paper: this.paper,
       cwd,
-      abortController: this.abort,
-      mcpServers: {
-        [SERVER_NAME]: {
-          type: 'http',
-          url: endpoint.url,
-          headers: {
-            // Expanded by Claude Code from its environment: the SDK passes this config on the
-            // command line, which any local user can read; the environment is the owner's alone.
-            authorization: `Bearer \${${TOKEN_VAR}}`,
-            [HEADER_SESSION]: uiSessionId(this.paper),
-            ...(dev ? {} : { [HEADER_DEFAULT_PROJECT]: this.paper }),
-            // A Claude run through the Agent SDK answers no elicitation form (it declines them
-            // unseen), so a guarded change relies on the confirmation flag here, which the page's
-            // own permission cards already put in front of the user (src/lib/approvals.ts).
-            [HEADER_APPROVALS]: 'flag',
-          },
-          alwaysLoad: true,
-        },
-      },
-      allowedTools: [`mcp__${SERVER_NAME}__*`],
-      permissionMode: meta.mode ?? 'default',
-      settingSources: ['user', 'project', 'local'],
-      includePartialMessages: true,
-      ...(plugin ? { plugins: [{ type: 'local', path: plugin, skipMcpDiscovery: true }] } : {}),
-      ...(meta.sessionId ? { resume: meta.sessionId } : {}),
-      ...(meta.model ? { model: meta.model } : {}),
-      ...(meta.effort ? { effort: meta.effort } : {}),
-      systemPrompt: {
-        type: 'preset',
-        preset: 'claude_code',
-        append: dev ? dev.prompt : uiSystemPrompt(this.paper),
-      },
-      env: {
-        ...process.env,
-        [TOKEN_VAR]: endpoint.token,
-        CLAUDE_AGENT_SDK_CLIENT_APP: `web-latex-mcp-ui/${getServerVersion()}`,
-      },
-      stderr: (line: string) => this.mgr.log(`[${this.paper}] ${line.trimEnd()}`),
-      canUseTool: (toolName: string, input: Record<string, unknown>, opts: PermissionContext) =>
-        this.permission(toolName, input, opts),
-    };
-    const q = query({ prompt: this.input, options });
-    this.q = q;
-    void this.pump(q);
+      endpoint,
+      meta,
+      sessionId: uiSessionId(this.paper),
+      systemPrompt: dev ? dev.prompt : uiSystemPrompt(this.paper),
+      ...(dev ? { dev: true } : {}),
+      input: this.input,
+      abort: this.abort,
+      history,
+      requestPermission: (toolName, input, opts) => this.permission(toolName, input, opts),
+      log: (line) => this.mgr.log(`[${this.paper}] ${line.trimEnd()}`),
+      env: process.env,
+    });
+    this.q = session;
+    void this.pump(session);
   }
 
   private permission(
@@ -501,7 +397,7 @@ class PaperChat {
     if (ask.kind === 'plan') await this.setMode(a.mode && a.mode !== 'plan' ? a.mode : 'default');
   }
 
-  /** Change the permission mode: kept for the paper, applied to a running Claude at once. */
+  /** Change the permission mode: kept for the paper, applied to a running session at once. */
   async setMode(mode: string): Promise<void> {
     await this.mgr.store.setMeta(this.paper, { mode });
     try {
@@ -517,7 +413,7 @@ class PaperChat {
     }
   }
 
-  private async pump(q: QueryLike): Promise<void> {
+  private async pump(q: AgentSession): Promise<void> {
     try {
       for await (const msg of q) {
         if (q !== this.q) break;
@@ -527,7 +423,7 @@ class PaperChat {
       if (q === this.q && !this.abort?.signal.aborted) {
         this.error = (err as Error).message;
         await this.mgr.store.append(this.paper, [
-          { k: 'note', text: `Claude stopped: ${(err as Error).message}`, t: new Date().toISOString() },
+          { k: 'note', text: `The agent stopped: ${(err as Error).message}`, t: new Date().toISOString() },
         ]);
       }
     } finally {
@@ -543,7 +439,7 @@ class PaperChat {
     }
   }
 
-  private async onMessage(msg: SdkMessageLike & Record<string, unknown>): Promise<void> {
+  private async onMessage(msg: AgentMessage): Promise<void> {
     const sid = typeof msg.session_id === 'string' ? msg.session_id : undefined;
     if (msg.type === 'system' && msg.subtype === 'init') {
       if (this.status === 'starting') this.status = 'working';
@@ -593,7 +489,7 @@ class PaperChat {
     await this.mgr.store.append(this.paper, items);
   }
 
-  /** A message of ours echoed back: Claude has taken it in. */
+  /** A message of ours echoed back: the agent has taken it in. */
   private takeQueued(msg: Record<string, unknown>): void {
     const uuid = msg.uuid;
     if (typeof uuid === 'string') this.queued = this.queued.filter((q) => q.uuid !== uuid);
@@ -650,7 +546,7 @@ class PaperChat {
     else this.stop();
   }
 
-  /** End this Claude's process; the conversation stays and resumes on the next message. */
+  /** End this session; the conversation stays and resumes on the next message. */
   stop(): void {
     const q = this.q;
     this.q = undefined;
@@ -688,14 +584,25 @@ function sameEndpoint(a: DaemonEndpoint, b: DaemonEndpoint): boolean {
   return a.url === b.url && a.token === b.token;
 }
 
-export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+/** The effort levels an agent understands, as far as `settings` validates them. */
+export function agentEfforts(backend: AgentBackend | undefined): string[] {
+  return backend?.efforts ?? [];
+}
+
+export interface AgentState {
+  ok: boolean;
+  label: string;
+  models: AgentModel[];
+  efforts?: string[];
+  error?: string;
+}
 
 export class ChatManager {
   readonly workspaceRoot: string;
   readonly store: ChatStore;
   readonly models = new Map<string, string>();
   private readonly chats = new Map<string, PaperChat>();
-  private sdk: Promise<{ query?: StartQuery; error?: string }> | undefined;
+  private readonly backends: Map<string, AgentBackend>;
   private readonly opts: ChatManagerOptions;
   private knownCommands: string[] = [];
 
@@ -703,26 +610,44 @@ export class ChatManager {
     this.opts = opts;
     this.workspaceRoot = opts.workspaceRoot;
     this.store = opts.store;
+    this.backends = new Map((opts.backends ?? AGENT_BACKENDS).map((b) => [b.id, b]));
   }
 
   log(line: string): void {
     (this.opts.log ?? ((l: string) => console.error(`[web-latex-mcp ui] ${l}`)))(line);
   }
 
-  private sdkState(): Promise<{ query?: StartQuery; error?: string }> {
-    this.sdk ??= (this.opts.loadQuery ?? loadSdkQuery)();
-    return this.sdk;
+  /** The backend a paper chats through, checked it can run now. */
+  async backendFor(paper: string, agent?: string): Promise<AgentBackend> {
+    const id = agent ?? DEFAULT_AGENT;
+    const b = this.backends.get(id);
+    if (!b) {
+      throw new ChatError(
+        `Unknown agent ${JSON.stringify(id)}; known: ${[...this.backends.keys()].join(', ')}.`,
+      );
+    }
+    if (paper === DEV_CHAT && !this.opts.dev) {
+      throw new ChatError('The dev chat runs in dev mode only.');
+    }
+    const error = await b.unavailable().catch((err: unknown) => (err as Error).message);
+    if (error) throw new ChatError(error);
+    return b;
   }
 
-  /** Why chatting is not possible, or undefined when it is. */
-  async unavailable(): Promise<string | undefined> {
-    return (await this.sdkState()).error;
-  }
-
-  async query(): Promise<StartQuery> {
-    const s = await this.sdkState();
-    if (!s.query) throw new ChatError(s.error ?? 'The Agent SDK is not available.');
-    return s.query;
+  /** Every agent the page can offer, with why one cannot run when it cannot. */
+  async agentsState(): Promise<Record<string, AgentState>> {
+    const out: Record<string, AgentState> = {};
+    for (const b of this.backends.values()) {
+      const error = await b.unavailable().catch((err: unknown) => (err as Error).message);
+      out[b.id] = {
+        ok: !error,
+        label: b.label,
+        models: b.models,
+        ...(b.efforts ? { efforts: b.efforts } : {}),
+        ...(error ? { error } : {}),
+      };
+    }
+    return out;
   }
 
   endpointNow(): Promise<DaemonEndpoint> {
@@ -754,7 +679,7 @@ export class ChatManager {
     return this.opts.dev;
   }
 
-  /** Whether any Claude is in a turn (starting, working, or waiting on the user). */
+  /** Whether any session is in a turn (starting, working, or waiting on the user). */
   active(): boolean {
     for (const c of this.chats.values()) {
       if (c.status === 'starting' || c.status === 'working' || c.status === 'waiting') return true;
@@ -769,6 +694,7 @@ export class ChatManager {
       ...(model ? { model } : {}),
       ...(meta.effort ? { effort: meta.effort } : {}),
       ...(meta.mode ? { mode: meta.mode } : paper === DEV_CHAT ? { mode: 'auto' } : {}),
+      ...(meta.agent ? { agent: meta.agent } : {}),
     });
   }
 
@@ -798,9 +724,23 @@ export class ChatManager {
     await this.chat(paper).setMode(mode);
   }
 
+  /** Choose the agent a paper chats through: kept for the paper, applied at once (the next
+   *  message starts a session of the new one; another agent's session id is not resumable). */
+  async setAgent(paper: string, agent: string): Promise<void> {
+    const b = await this.backendFor(paper, agent);
+    const meta = await this.store.meta(paper);
+    if ((meta.agent ?? DEFAULT_AGENT) === b.id) return;
+    await this.store.setMeta(paper, { agent: b.id, sessionId: undefined });
+    this.chats.get(paper)?.settingsChanged();
+  }
+
   async settings(paper: string, patch: { model?: string; effort?: string }): Promise<void> {
-    if (patch.effort !== undefined && patch.effort !== '' && !EFFORTS.includes(patch.effort)) {
-      throw new ChatError(`effort must be one of ${EFFORTS.join(', ')}.`);
+    const meta = await this.store.meta(paper);
+    const efforts = agentEfforts(this.backends.get(meta.agent ?? DEFAULT_AGENT));
+    if (patch.effort !== undefined && patch.effort !== '' && !efforts.includes(patch.effort)) {
+      throw new ChatError(
+        efforts.length ? `effort must be one of ${efforts.join(', ')}.` : 'This agent has no effort levels.',
+      );
     }
     if (patch.model !== undefined && !/^[\w.[\]:-]{0,100}$/.test(patch.model)) {
       throw new ChatError('That is not a model name.');
@@ -810,7 +750,7 @@ export class ChatManager {
     this.chats.get(paper)?.settingsChanged();
   }
 
-  /** A new conversation: the current one is set aside, its Claude stopped. */
+  /** A new conversation: the current one is set aside, its session stopped. */
   async reset(paper: string): Promise<void> {
     this.chats.get(paper)?.stop();
     await this.store.reset(paper);
@@ -820,14 +760,14 @@ export class ChatManager {
     this.knownCommands = names.filter((n) => typeof n === 'string');
   }
 
-  /** The slash commands: from a running Claude when one is, else the names its init listed. */
+  /** The slash commands: from a running session when one is, else the names its init listed. */
   async commands(): Promise<Array<{ name: string; description?: string; argumentHint?: string }>> {
     for (const c of this.chats.values()) {
       try {
         const list = await c.commands();
         if (list.length) return list;
       } catch {
-        // that Claude ended meanwhile
+        // that session ended meanwhile
       }
     }
     return this.knownCommands.map((name) => ({ name }));

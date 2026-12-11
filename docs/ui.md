@@ -4,8 +4,8 @@
 
 - **at the left, your papers**: every project registered in the workspace, in groups you make
   (folders) and with labels you give them;
-- **in the middle, Claude**: one conversation per paper, with Claude Code's whole toolset plus the
-  web-latex-mcp tools;
+- **in the middle, the chat**: one conversation per paper, with the agent you pick (Claude, with
+  Claude Code's whole toolset, or Mistral) plus the web-latex-mcp tools;
 - **at the right, the live PDF**: the server's own viewer, which reloads on each compile. You can
   comment on it and Claude reads the comments, as in the browser viewer. The **Source** tab beside it
   edits the paper's files.
@@ -49,54 +49,73 @@ ssh -N -L 7790:127.0.0.1:7790 my-server
 papers, each one's Claude and its PDF with your comments. It prints a QR code to pair the phone, and
 **⚙ → iPhone** pairs and removes phones later. It is off unless you ask for it.
 
-## The chat needs the Agent SDK
+## The chat's agents: Claude or Mistral
 
-The conversations run Claude through the
-[Claude Agent SDK](https://www.npmjs.com/package/@anthropic-ai/claude-agent-sdk), an **optional**
-dependency: npm installs it with web-latex-mcp unless optional packages are skipped. It uses your
-Claude Code login (or `ANTHROPIC_API_KEY`), as `claude` does. Without the SDK the page still lists
-the papers and shows their PDFs, and the chat says how to install it:
+Each paper's conversation runs through an **agent**, chosen per paper with the **agent** pill
+(next to **model** and **mode**). The UI offers the agents it can run, and says why it cannot run
+one (the page still lists the papers and shows their PDFs):
 
-```bash
-npm install @anthropic-ai/claude-agent-sdk   # next to web-latex-mcp
-```
+- **Claude** runs through the
+  [Claude Agent SDK](https://www.npmjs.com/package/@anthropic-ai/claude-agent-sdk), an **optional**
+  dependency: npm installs it with web-latex-mcp unless optional packages are skipped. It uses your
+  Claude Code login (or `ANTHROPIC_API_KEY`), as `claude` does. Without the SDK:
 
-## What Claude can do in it
+  ```bash
+  npm install @anthropic-ai/claude-agent-sdk   # next to web-latex-mcp
+  ```
 
-Each paper's Claude is a full Claude Code session:
+- **Mistral** runs on Mistral's API, with `MISTRAL_API_KEY` set in the environment the UI runs in
+  (it is read there and sent only to Mistral), and no extra package. Its tools are the shared
+  server's only.
 
-- It runs in the paper's folder (its clone, or a local project's own directory).
-- It loads your Claude Code settings, `CLAUDE.md` files, hooks and permission rules.
-- It reaches the shared server's tools as `mcp__web-latex-mcp__*`, with that paper as its default
-  project. It also has the skills, commands and agents: type `/` in the box for the list.
+Both connect to the shared server's `/mcp` with the paper as their default project, so the
+web-latex-mcp tools work the same for either. Behind the page they are one abstraction
+(`src/ui/agents.ts`): a backend turns the conversation into the page's messages and asks for
+permissions as cards. Adding an agent is one file in `src/ui/agents/` plus one entry in the
+registry (`src/ui/agents/registry.ts`).
 
-The web-latex-mcp tools are allowed outright: they keep to the server's sandbox. Any other call that
-Claude Code would ask you about comes to the page as a card, at the end of the conversation:
+Differences that matter:
+
+- **Claude** is a full Claude Code session: it runs in the paper's folder, loads your Claude Code
+  settings, `CLAUDE.md` files, hooks and permission rules, has its own tools (Bash, Read, Edit, web
+  search…) beside the web-latex-mcp ones, and offers the skills, commands and agents — type `/` in
+  the box for the list. It resumes its session across restarts of the UI. Its **model** pill also
+  sets the **effort**.
+- **Mistral** has only the web-latex-mcp tools, no settings or hooks, and no effort levels; after a
+  restart of the UI its conversation is rebuilt from what the page shows, so it carries on from
+  there. Read-only tools (and everything in Auto mode) run without a card; the rest ask.
+
+## What the agent can do in it
+
+The web-latex-mcp tools are allowed outright: they keep to the server's sandbox. Any other call the
+agent would ask about comes to the page as a card, at the end of the conversation:
 
 - **Allow** runs it once.
-- **Allow, and don't ask again** also adds the rule Claude Code suggests (for example `Bash(latexmk:*)`).
-- **Deny…** opens a box first: anything typed in it goes to Claude as the reason, or as what to do
-  instead.
+- **Allow, and don't ask again** also adds the rule the agent suggests (for example `Bash(latexmk:*)`).
+- **Deny…** opens a box first: anything typed in it goes to the agent as the reason, or as what to
+  do instead.
 
-Claude's questions (`AskUserQuestion`) and its plans (in Plan mode) get cards of their own. Several
-questions show one at a time: **‹** and **›** go between them, **1**–**9** pick an answer, and
-**Ctrl+Enter** goes on, then sends. Scrolled away from a card, **Needs your input ⌄** over the message
-box goes back to it.
+The agent's questions (`AskUserQuestion`, Claude) and its plans (in Plan mode, Claude) get cards of
+their own. Several questions show one at a time: **‹** and **›** go between them, **1**–**9** pick
+an answer, and **Ctrl+Enter** goes on, then sends. Scrolled away from a card, **Needs your input
+⌄** over the message box goes back to it.
 
 The **mode** pill sets the permission mode for the paper, and it applies at once:
 
-| Mode         | What Claude asks about                        |
-| ------------ | --------------------------------------------- |
-| Manual       | Edits and commands.                           |
-| Accept edits | Commands only.                                |
-| Plan         | Nothing yet: Claude writes a plan first.      |
-| Auto         | Claude Code decides what needs your approval. |
+| Mode         | What the agent asks about                                  |
+| ------------ | ---------------------------------------------------------- |
+| Manual       | Edits and commands.                                        |
+| Accept edits | Commands only (file writes too, for agents without tools). |
+| Plan         | Nothing yet: the agent writes a plan first (Claude).       |
+| Auto         | The agent decides what needs your approval.                |
 
-The **model** pill picks the model and the effort, and takes effect from the next turn.
+The **model** pill picks the model (and the effort, for agents that have one), and takes effect
+from the next turn.
 
-A message sent while Claude works reaches it at its next step. With the box empty, its button
-interrupts Claude instead (**Esc** does not, as in cc-servers). **Reset conversation…**, in the paper's menu (the **⌄** by its title, or its **⋯** in the side
-bar), starts afresh; the old conversation is set aside on disk, not deleted.
+A message sent while the agent works reaches it at its next step. With the box empty, its button
+interrupts the agent instead (**Esc** does not, as in cc-servers). **Reset conversation…**, in the
+paper's menu (the **⌄** by its title, or its **⋯** in the side bar), starts afresh; the old
+conversation is set aside on disk, not deleted.
 
 ## Comments on the PDF
 
