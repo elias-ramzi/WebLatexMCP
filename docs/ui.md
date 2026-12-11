@@ -5,7 +5,7 @@
 - **at the left, your papers**: every project registered in the workspace, in groups you make
   (folders) and with labels you give them;
 - **in the middle, the chat**: one conversation per paper, with the agent you pick (Claude, with
-  Claude Code's whole toolset, or Mistral) plus the web-latex-mcp tools;
+  Claude Code's whole toolset, Mistral, or Codex) plus the web-latex-mcp tools;
 - **at the right, the live PDF**: the server's own viewer, which reloads on each compile. You can
   comment on it and Claude reads the comments, as in the browser viewer. The **Source** tab beside it
   edits the paper's files.
@@ -49,7 +49,7 @@ ssh -N -L 7790:127.0.0.1:7790 my-server
 papers, each one's Claude and its PDF with your comments. It prints a QR code to pair the phone, and
 **⚙ → iPhone** pairs and removes phones later. It is off unless you ask for it.
 
-## The chat's agents: Claude or Mistral
+## The chat's agents
 
 Each paper's conversation runs through an **agent**, chosen per paper with the **agent** pill
 (next to **model** and **mode**). The UI offers the agents it can run, and says why it cannot run
@@ -68,11 +68,14 @@ one (the page still lists the papers and shows their PDFs):
   (it is read there and sent only to Mistral), and no extra package. Its tools are the shared
   server's only.
 
-Both connect to the shared server's `/mcp` with the paper as their default project, so the
-web-latex-mcp tools work the same for either. Behind the page they are one abstraction
-(`src/ui/agents.ts`): a backend turns the conversation into the page's messages and asks for
-permissions as cards. Adding an agent is one file in `src/ui/agents/` plus one entry in the
-registry (`src/ui/agents/registry.ts`).
+- **Codex** uses the [Codex CLI](https://learn.chatgpt.com/docs/app-server) on the machine running
+  the UI. Install a recent Codex CLI, run `codex login` as the user running the UI, and restart
+  the UI with `codex` on its PATH. Select **Codex** in the agent menu. The UI supplies the MCP
+  connection and uses the model configured in Codex by default.
+
+All three connect to the shared server's `/mcp` with the paper as their default project. Each
+backend translates its conversation into chat messages and permission cards. The interface lives
+in `src/ui/agents.ts` and the registry in `src/ui/agents/registry.ts`.
 
 Differences that matter:
 
@@ -84,11 +87,16 @@ Differences that matter:
 - **Mistral** has only the web-latex-mcp tools, no settings or hooks, and no effort levels; after a
   restart of the UI its conversation is rebuilt from what the page shows, so it carries on from
   there. Read-only tools (and everything in Auto mode) run without a card; the rest ask.
+- **Codex** streams replies and tool results, resumes its thread across UI restarts, and lets you
+  choose the reasoning effort. Codex confirmations and supported questions appear as cards.
+  Manual mode starts native commands in a read-only sandbox and allows Codex to request approval.
+  Accept edits grants native write access in the paper's folder. Auto uses the same workspace
+  sandbox with escalation disabled. Plan mode asks Codex to propose a plan before making changes.
+  The shared server's own tool safeguards still apply.
 
 ## What the agent can do in it
 
-The web-latex-mcp tools are allowed outright: they keep to the server's sandbox. Any other call the
-agent would ask about comes to the page as a card, at the end of the conversation:
+When your agent asks for confirmation, the request appears as a card at the end of the conversation:
 
 - **Allow** runs it once.
 - **Allow, and don't ask again** also adds the rule the agent suggests (for example `Bash(latexmk:*)`).

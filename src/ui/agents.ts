@@ -2,8 +2,8 @@ import type { ChatItem, SdkMessageLike } from './chatItems.js';
 
 /**
  * The UI chat's agent abstraction (docs/ui.md): a paper's conversation is run by an
- * {@link AgentBackend} — Claude through the Agent SDK (`agents/claude.ts`), Mistral through its
- * API (`agents/mistral.ts`) — behind one interface. The chat engine, the store and the permission
+ * {@link AgentBackend} — Claude through the Agent SDK, Mistral through its API, or Codex
+ * through its app-server — behind one interface. The chat engine, the store and the permission
  * cards speak to the backend, never to a provider, so offering another agent is one new file in
  * `agents/` plus one entry in `agents/registry.ts`.
  *

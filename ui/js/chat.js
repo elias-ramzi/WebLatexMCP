@@ -825,13 +825,12 @@ function agentModels(r) {
   if (m && m.length) return m.map((x) => [x.id, x.label, x.desc || ""]);
   return curAgent(r) === "claude" ? MODELS : [];
 }
-/** Whether the current agent has effort levels (Claude yes, Mistral no). @param {any} r */
+/** Whether the current agent has effort levels. @param {any} r */
 function hasEffort(r) {
   const e = agentsInfo()[curAgent(r)] && agentsInfo()[curAgent(r)].efforts;
   return Array.isArray(e) && e.length > 0;
 }
 const EFFORT_LABEL = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra", max: "Max" };
-const EFFORT_ROWS = ["low", "medium", "high", "xhigh", "max"];
 const MODE_ROWS = [
   ["auto", "Auto", "Claude handles the permission decisions", "auto mode"],
   ["default", "Manual", "Always ask before making changes", "manual mode"],
@@ -893,7 +892,7 @@ function openEffortPanel() {
   /** @type {any[]} */
   const kids = [h("div", { class: "ph" }, "Higher effort means more thorough answers, but takes longer and " +
     "uses your limits faster.")];
-  ["", ...EFFORT_ROWS].forEach((e, i) => {
+  ["", ...(agentsInfo()[curAgent(r)]?.efforts || [])].forEach((e, i) => {
     kids.push(h("button", { type: "button", class: "row", role: "menuitemradio",
       "aria-checked": String(e === (r.effort || "")), onclick: () => setSetting({ effort: e }, "Effort: " + (EFFORT_LABEL[/** @type {keyof typeof EFFORT_LABEL} */ (e)] || "default")) },
     h("span", { class: "what" }, e ? EFFORT_LABEL[/** @type {keyof typeof EFFORT_LABEL} */ (e)] : "Default",

@@ -57,8 +57,8 @@ export const UI_USAGE =
   '  npx web-latex-mcp ui [--port <n>] [--no-open] [--to <workspace>]\n' +
   '                     [--remote [<address>]] [--remote-port <n>]\n' +
   '                     [--dev [--repo <dir>] [--live [<dir>]]]\n' +
-  '      the web UI: your papers, a Claude chat beside the live PDF (needs\n' +
-  '      @anthropic-ai/claude-agent-sdk for the chat); Ctrl+C stops it. --remote:\n' +
+  '      the web UI: your papers and a chat (Claude, Mistral, or Codex) beside\n' +
+  '      the live PDF; Ctrl+C stops it. --remote:\n' +
   '      the iPhone app can connect, from your private networks. --dev: it\n' +
   '      restarts on each new build, and "Improve WebLatexMCP" changes it.\n' +
   '      --live: it runs from a worktree that chat edits in place, shipped on demand\n';

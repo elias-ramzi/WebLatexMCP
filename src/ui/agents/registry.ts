@@ -1,5 +1,6 @@
 import type { AgentBackend } from '../agents.js';
 import { claudeBackend } from './claude.js';
+import { codexBackend } from './codex.js';
 import { mistralBackend } from './mistral.js';
 
 /**
@@ -7,4 +8,4 @@ import { mistralBackend } from './mistral.js';
  * file in this folder plus one entry here: the chat engine, the store and the page speak to
  * `AgentBackend` (`../agents.ts`), never to a provider.
  */
-export const AGENT_BACKENDS: AgentBackend[] = [claudeBackend(), mistralBackend()];
+export const AGENT_BACKENDS: AgentBackend[] = [claudeBackend(), mistralBackend(), codexBackend()];

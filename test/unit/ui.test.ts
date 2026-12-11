@@ -651,10 +651,18 @@ describe('ChatManager', () => {
     // an agent without effort levels refuses them
     await expect(mgr.settings('p', { effort: 'max' })).rejects.toThrow(/no effort levels/);
     // switching drops the other agent's session id and starts a session of the new one
-    await mgr.store.setMeta('p', { sessionId: 'S9' });
+    await mgr.store.setMeta('p', {
+      sessionId: 'S9',
+      model: 'mistral-large-latest',
+      effort: 'high',
+    });
     await mgr.setAgent('p', 'claude');
     expect((await mgr.store.meta('p')).agent).toBe('claude');
-    expect((await mgr.store.meta('p')).sessionId).toBeUndefined();
+    await mgr.store.setMeta('p', { sessionId: 'late-mistral-turn' }, 'mistral');
+    const switched = await mgr.store.meta('p');
+    expect(switched.sessionId).toBeUndefined();
+    expect(switched.model).toBeUndefined();
+    expect(switched.effort).toBeUndefined();
     await mgr.settings('p', { effort: 'high' });
     await expect(mgr.setAgent('p', 'nope')).rejects.toThrow(/Unknown agent/);
 

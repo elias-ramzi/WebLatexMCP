@@ -324,7 +324,7 @@ class PaperChat {
       env: process.env,
     });
     this.q = session;
-    void this.pump(session);
+    void this.pump(session, backend.id);
   }
 
   private permission(
@@ -413,11 +413,11 @@ class PaperChat {
     }
   }
 
-  private async pump(q: AgentSession): Promise<void> {
+  private async pump(q: AgentSession, agent: string): Promise<void> {
     try {
       for await (const msg of q) {
         if (q !== this.q) break;
-        await this.onMessage(msg);
+        await this.onMessage(msg, agent);
       }
     } catch (err) {
       if (q === this.q && !this.abort?.signal.aborted) {
@@ -439,16 +439,19 @@ class PaperChat {
     }
   }
 
-  private async onMessage(msg: AgentMessage): Promise<void> {
+  private async onMessage(msg: AgentMessage, agent: string): Promise<void> {
     const sid = typeof msg.session_id === 'string' ? msg.session_id : undefined;
     if (msg.type === 'system' && msg.subtype === 'init') {
       if (this.status === 'starting') this.status = 'working';
-      if (typeof msg.model === 'string') this.mgr.models.set(this.paper, msg.model);
+      const meta = await this.mgr.store.meta(this.paper);
+      if ((meta.agent ?? DEFAULT_AGENT) === agent && typeof msg.model === 'string') {
+        this.mgr.models.set(this.paper, msg.model);
+      }
       if (Array.isArray(msg.slash_commands)) this.mgr.noteCommands(msg.slash_commands as string[]);
     }
     if (sid && msg.type !== 'stream_event') {
       const meta = await this.mgr.store.meta(this.paper);
-      if (meta.sessionId !== sid) await this.mgr.store.setMeta(this.paper, { sessionId: sid });
+      if (meta.sessionId !== sid) await this.mgr.store.setMeta(this.paper, { sessionId: sid }, agent);
     }
     if (msg.type === 'system' && msg.subtype === 'session_state_changed') {
       this.sawStateEvents = true;
@@ -730,7 +733,13 @@ export class ChatManager {
     const b = await this.backendFor(paper, agent);
     const meta = await this.store.meta(paper);
     if ((meta.agent ?? DEFAULT_AGENT) === b.id) return;
-    await this.store.setMeta(paper, { agent: b.id, sessionId: undefined });
+    await this.store.setMeta(paper, {
+      agent: b.id,
+      sessionId: undefined,
+      model: undefined,
+      effort: undefined,
+    });
+    this.models.delete(paper);
     this.chats.get(paper)?.settingsChanged();
   }
 

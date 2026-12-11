@@ -11,6 +11,10 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
 
 ### Added
 
+- **Codex in the web UI chat.** Install and sign in to the Codex CLI on the UI host, then pick
+  Codex from the paper's agent menu. The UI streams replies, shows tool results and approvals,
+  and resumes the Codex thread. It connects to the paper's shared MCP server automatically.
+
 - **Mistral in the web UI's chat, behind an agent abstraction.** Each paper's conversation can now
   run through **Mistral** (the agent pill beside model/mode) instead of Claude: it calls Mistral's
   API with `MISTRAL_API_KEY` from the UI's environment, with the shared server's web-latex-mcp

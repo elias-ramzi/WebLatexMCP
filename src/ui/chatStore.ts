@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { appendFile, readFile, rename } from 'node:fs/promises';
+import { DEFAULT_AGENT } from './agents.js';
 import type { ChatItem } from './chatItems.js';
 import { ensureUiDir, uiDir, writeFileAtomic } from './uiFiles.js';
 
@@ -138,8 +139,16 @@ export class ChatStore {
     return { ...(await this.load(paper)).meta };
   }
 
-  async setMeta(paper: string, patch: Partial<Omit<ChatMeta, 'paper'>>): Promise<ChatMeta> {
+  async setMeta(
+    paper: string,
+    patch: Partial<Omit<ChatMeta, 'paper'>>,
+    expectedAgent?: string,
+  ): Promise<ChatMeta> {
     const c = await this.load(paper);
+    // A turn finishing after an agent switch must not restore the previous agent's session ID.
+    if (expectedAgent !== undefined && (c.meta.agent ?? DEFAULT_AGENT) !== expectedAgent) {
+      return { ...c.meta };
+    }
     for (const [k, v] of Object.entries(patch) as Array<[keyof ChatMeta, string | undefined]>) {
       if (v === undefined || v === '') delete c.meta[k];
       else (c.meta as unknown as Record<string, string>)[k] = v;
