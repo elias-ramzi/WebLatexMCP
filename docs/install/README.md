@@ -1,6 +1,6 @@
 # Installation guides
 
-The [README](../../README.md#install) has quick setup for Claude Code, Claude Desktop, and Codex.
+The [README](../../README.md#install) has quick setup for Claude Code and Claude Desktop.
 
 In a hurry, start at one of these:
 

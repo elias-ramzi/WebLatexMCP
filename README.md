@@ -22,11 +22,12 @@
 &nbsp;
 [![Mistral](https://img.shields.io/badge/Mistral-FA520F?logo=mistralai&logoColor=white)](docs/install/mistral.md)
 
+&nbsp;
+[![Codex](https://img.shields.io/badge/Codex-412991)](docs/install/codex.md)
+
 **Pending**
 &nbsp;
 [![Gemini](https://img.shields.io/badge/Gemini-1C69FF?logo=googlegemini&logoColor=white)](docs/install/gemini.md)
-&nbsp;
-[![GitHub Copilot](https://img.shields.io/badge/Copilot-24292F?logo=githubcopilot&logoColor=white)](docs/install/copilot.md)
 
 </div>
 
@@ -65,17 +66,6 @@ Download **`web-latex-mcp.mcpb`** from the
 [latest release](https://github.com/elias-ramzi/WebLatexMCP/releases/latest) and drag it onto the Claude
 Desktop window (or **Settings → Extensions → Install Extension**). No cloning, building, or JSON editing —
 Desktop shows a short, all-optional form (tokens, clone folder).
-
-### Codex CLI and IDE extension
-
-With Node.js 20+ and npm installed, register the server in Codex:
-
-```bash
-codex mcp add web-latex-mcp -- npx -y web-latex-mcp
-```
-
-Open a new Codex session, run `/mcp`, and ask Codex to call `server_info` on WebLatexMCP.
-See the [Codex setup and verification guide](docs/install/codex.md).
 
 ### Then, from the chat
 
