@@ -89,6 +89,28 @@ GitHub is often already handled: if the session authenticates to its attached re
 its own git proxy, that covers the repo the session started from. Registering a **different**
 GitHub repo as a project needs a `GITHUB_TOKEN` in the environment as well.
 
+### From a phone
+
+You do not need to open or edit any file to set the token — the environment's variables are edited in
+the cloud console, not in the repository. Open the console in your phone's browser (or any browser),
+pick the environment your sessions use, and add the variable in its secrets/variables field:
+
+```
+OVERLEAF_GIT_TOKEN=olp_…
+```
+
+If the editor only works on a desktop browser, do this one step from any computer — the environment
+is shared, and once it is saved, sessions started from your phone pick the variable up on their
+next start. Then, from the phone's chat:
+
+> 👽 Add my Overleaf project https://git.overleaf.com/… as "thesis", then sync it.
+
+`project_sync` and `push` authenticate from `OVERLEAF_GIT_TOKEN` — the token never enters the
+conversation. **Never paste the token into a chat** (including to an agent): if one leaks into a
+conversation, revoke it in Overleaf (Account Settings → Git integration) and generate a new one.
+`credential_portal` is not an option in a cloud session — its page is loopback-only — which is why
+the environment variable is the route here.
+
 ## 4. TeX
 
 Editing, git and `render_pages` work with no TeX installed — only `compile` needs `latexmk` (the
