@@ -8,7 +8,9 @@ project registration).
 > **Which Mistral surface?** Use the **Vibe Code CLI** (the terminal agent): it launches local
 > processes over stdio, which is what this server speaks. **Le Chat** MCP Connectors are a different
 > thing — they only reach **remote** servers over HTTPS — so this server does not plug into Le Chat
-> directly (see [Le Chat](#a-note-on-le-chat) at the end).
+> directly (see [Le Chat](#a-note-on-le-chat) at the end). Running Vibe in a **cloud session** instead?
+> This repo ships a project-level `.vibe/config.toml`, so a session started from it registers the
+> server with no build — see [Vibe cloud session](vibe-cloud.md).
 
 For **prerequisites** (Node.js ≥ 20, git 2.25 or newer, and TeX + `latexmk`/`tectonic` for the `compile` tool only)
 and for **authentication** (per-host token resolution: env var → `gh auth token` → git credential
