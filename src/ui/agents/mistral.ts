@@ -147,6 +147,8 @@ class MistralSession implements AgentSession {
   private mcp: McpTools | undefined;
   private toolDefs: unknown[] = [];
   private history: MistralMessage[] = [];
+  /** The tool calls of the turn's last assistant message not answered yet. */
+  private unanswered: ToolCall[] = [];
   /** User messages sent while a turn runs, taken in at its next round. */
   private pending: UserInput[] = [];
   private inputDone = false;
@@ -354,6 +356,7 @@ class MistralSession implements AgentSession {
           state('idle');
           return;
         }
+        this.unanswered = [...res.calls];
         for (const call of res.calls) {
           const raw = call.name.startsWith(TOOL_PREFIX) ? call.name.slice(TOOL_PREFIX.length) : call.name;
           const outcome = await this.runCall(raw, call, signal);
@@ -382,6 +385,7 @@ class MistralSession implements AgentSession {
       });
       state('idle');
     } finally {
+      this.answerUnanswered();
       this.turnAbort = undefined;
     }
   }
@@ -416,7 +420,21 @@ class MistralSession implements AgentSession {
   }
 
   /** The call's answer: to the page as a `tool_result`, to the model as a `tool` message. */
+  /**
+   * The calls of the last assistant message an interrupt, a "deny and stop" or an error left without
+   * an answer. Mistral refuses a conversation in which a tool call has none, so every later message
+   * of the session would fail.
+   */
+  private answerUnanswered(): void {
+    const left = this.unanswered;
+    this.unanswered = [];
+    for (const call of left) {
+      this.answerCall(call, [{ type: 'text', text: 'Not run: the turn was interrupted.' }], true);
+    }
+  }
+
   private answerCall(call: ToolCall, content: unknown, isError: boolean): void {
+    this.unanswered = this.unanswered.filter((c) => c !== call);
     this.emit({
       type: 'user',
       session_id: this.sessionId,

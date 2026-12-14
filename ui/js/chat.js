@@ -832,7 +832,7 @@ function hasEffort(r) {
 }
 const EFFORT_LABEL = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra", max: "Max" };
 const MODE_ROWS = [
-  ["auto", "Auto", "Claude handles the permission decisions", "auto mode"],
+  ["auto", "Auto", "The agent handles the permission decisions", "auto mode"],
   ["default", "Manual", "Always ask before making changes", "manual mode"],
   ["acceptEdits", "Accept edits", "Accept file edits; still ask for commands", "accept edits"],
   ["plan", "Plan", "Make a plan before making changes", "plan mode"],

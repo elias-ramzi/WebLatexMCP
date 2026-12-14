@@ -427,6 +427,48 @@ describe('the Mistral backend', () => {
     session.close?.();
   });
 
+  it('answers every tool call of an interrupted turn, so the next request is one Mistral takes', async () => {
+    // Mistral refuses a conversation where an assistant's tool call has no `tool` answer.
+    const bodies: Array<Array<Record<string, unknown>>> = [];
+    const fetchFn: typeof fetch = ((_u: unknown, init?: RequestInit) => {
+      bodies.push(
+        (JSON.parse(String(init?.body)) as { messages: Array<Record<string, unknown>> }).messages,
+      );
+      return Promise.resolve(
+        bodies.length === 1
+          ? sseResponse([
+              ...toolCallChunks('c1', 'mcp__web-latex-mcp__commit', '{}', 0).slice(0, -1),
+              ...toolCallChunks('c2', 'mcp__web-latex-mcp__push', '{}', 1),
+            ])
+          : sseResponse([textChunk('fine'), done()]),
+      );
+    }) as typeof fetch;
+    const { connect, mcp } = fakeMcp([{ name: 'commit' }, { name: 'push' }]);
+    const backend = mistralBackend({ env: { [API_KEY_VAR]: 'k' }, fetchFn, connect });
+    const c = makeCtx();
+    // "Deny, and stop": the turn ends at the first card.
+    c.deny = { behavior: 'deny', message: 'stop', interrupt: true };
+    const session = await backend.start(c.ctx);
+    c.input.push(userMsg('commit and push'));
+    await until(session, idle);
+    expect(mcp.calls).toEqual([]);
+    c.input.push(userMsg('what now?'));
+    await until(session, (m) => m.type === 'assistant');
+    const sent = bodies[1] ?? [];
+    const asked = sent.flatMap((m) =>
+      Array.isArray(m.tool_calls) ? (m.tool_calls as Array<{ id: string }>).map((t) => t.id) : [],
+    );
+    const answered = sent.filter((m) => m.role === 'tool').map((m) => m.tool_call_id);
+    expect(asked).toEqual(['c1', 'c2']);
+    expect(answered).toEqual(['c1', 'c2']);
+    // Each answer comes right after its call, before the next user message.
+    const at = (role: string, i = 0): number => sent.findIndex((m, j) => j >= i && m.role === role);
+    const calls = sent.findIndex((m) => Array.isArray(m.tool_calls));
+    expect(at('tool', calls)).toBe(calls + 1);
+    expect(at('user', calls)).toBeGreaterThan(calls + 2);
+    session.close?.();
+  });
+
   it('reports a Mistral error as a result note, not a crash', async () => {
     const fetchFn: typeof fetch = (async () =>
       new Response('nope', { status: 401, statusText: 'Unauthorized' })) as typeof fetch;
