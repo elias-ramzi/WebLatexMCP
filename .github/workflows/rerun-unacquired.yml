@@ -1,0 +1,58 @@
+# Rerun, once, the CI jobs GitHub never gave a runner.
+#
+# macOS runners are scarce for this repo: about 1 macos job in 10 is cancelled after ~15 minutes
+# with "The job was not acquired by Runner of type hosted even after multiple attempts", having run
+# no step at all. Nothing in the code failed, yet the run goes red and a PR into dev is blocked.
+# Raising `timeout-minutes` does not help: it counts only once a job runs, not while it waits.
+#
+# So when a CI run ends unsuccessfully on its first attempt, this looks at each job that did not
+# succeed. Only if EVERY such job is one that never got a runner (cancelled, no step run, and
+# GitHub's own "not acquired" annotation) are they rerun, once (`--failed` reruns failed and
+# cancelled jobs only). A run with a real failure is left alone for a person to read.
+#
+# `workflow_run` runs the copy of this file on the default branch (main), so it takes effect from
+# the release that carries it. It checks nothing out and runs no code from the run it looks at.
+name: Rerun jobs that never got a runner
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  actions: write
+  checks: read
+
+jobs:
+  rerun:
+    if: >-
+      github.event.workflow_run.run_attempt == 1 &&
+      (github.event.workflow_run.conclusion == 'failure' ||
+       github.event.workflow_run.conclusion == 'cancelled')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      RUN: ${{ github.event.workflow_run.id }}
+    steps:
+      - name: Rerun if only unacquired jobs failed
+        run: |
+          set -euo pipefail
+          jobs="$(gh api "repos/$REPO/actions/runs/$RUN/jobs?per_page=100" \
+            --jq '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped")
+                  | "\(.id) \(.conclusion) \([.steps[]? | select(.conclusion != null and .conclusion != "skipped")] | length)"')"
+          if [ -z "$jobs" ]; then echo "Nothing failed."; exit 0; fi
+          unacquired=0
+          while read -r id conclusion ran; do
+            note="$(gh api "repos/$REPO/check-runs/$id/annotations" --jq '[.[].message] | join(" ")')"
+            if [ "$conclusion" = cancelled ] && [ "$ran" = 0 ] && [[ "$note" == *"not acquired by Runner"* ]]; then
+              echo "Job $id never got a runner."
+              unacquired=$((unacquired + 1))
+            else
+              echo "Job $id: $conclusion after $ran steps, not a missing runner: leaving the run alone."
+              exit 0
+            fi
+          done <<< "$jobs"
+          echo "Rerunning $unacquired job(s) that never got a runner."
+          gh run rerun "$RUN" --repo "$REPO" --failed
