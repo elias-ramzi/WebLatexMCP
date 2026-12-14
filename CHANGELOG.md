@@ -11,6 +11,16 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
 
 ### Added
 
+- **`search_files` takes `paths`**, up to 20 files or folders to search, such as the abstract's
+  `main.tex`, a figure and the introduction at once. An entry that names no listed file is
+  returned in `pathsNotFound` and named in `note`, never reported as "no match". Before, only one
+  `subdir` could narrow a search, so a session wanting a few named files used a shell grep.
+
+- **The web UI's agent searches and reads the paper through the tools.** Its instructions now
+  name `search_files` and `read_file` over a shell grep or cat, in auto mode too, where Claude
+  Code itself suggests the shell for both. A shell search reads `%` comments as live text and
+  cannot run the same pattern checks.
+
 - **Ctrl+Enter sends the open comments from anywhere in the viewer** (Command+Enter on macOS), as
   the **↑** button does, not only from the note popup. A field's own Ctrl+Enter still comes first.
 

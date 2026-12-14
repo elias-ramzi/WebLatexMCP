@@ -46,7 +46,7 @@ import { MAX_READ_BYTES } from '../services/fileService.js';
 import { supportsLineComments } from './rewriteMode.js';
 import { buildSearchMatcher } from './searchPattern.js';
 import { assembleFileMatches, firstHits, prepareScanLines } from './searchMatch.js';
-import { planSearchPayload } from './searchBudget.js';
+import { planSearchPayload, SEARCH_CONTENT_BUDGET } from './searchBudget.js';
 import { RegexScanWorker } from './searchWorker.js';
 
 /**
@@ -119,7 +119,68 @@ export interface SearchOutcome {
    * one, since files are searched one at a time.
    */
   filesPartiallySearched: number;
+  /**
+   * The `paths` entries that named no listed file, as given: a typo, a file outside `filter` or
+   * `subdir`, or one the listing leaves out (outside the project, a link it does not follow).
+   * Present only when `paths` was given; never more than {@link MAX_SEARCH_PATHS}.
+   */
+  pathsNotFound?: string[];
   note?: string;
+}
+
+/** The most entries `paths` may hold: the house figure for a capped list. */
+export const MAX_SEARCH_PATHS = 20;
+
+/** The longest one `paths` entry may be. */
+export const MAX_SEARCH_PATH_CHARS = 260;
+
+/**
+ * What `pathsNotFound` costs on both channels: its JSON in `structuredContent`, and the text
+ * line `renderPathsNotFound` writes. Computed from the render itself, so the two cannot drift.
+ */
+export function pathsNotFoundCost(unmatched: string[]): number {
+  return (
+    JSON.stringify({ pathsNotFound: unmatched }).length + renderPathsNotFound(unmatched).length
+  );
+}
+
+/** The text channel's line for `pathsNotFound`, `''` when there are none. */
+export function renderPathsNotFound(unmatched: string[]): string {
+  if (unmatched.length === 0) return '';
+  return `Not found among the listed files: ${unmatched.map((p) => JSON.stringify(p)).join(', ')}\n`;
+}
+
+/** A `paths` entry as the listing spells paths: POSIX, no `./` in front, no `/` behind. */
+function normalizeSearchPath(p: string): string {
+  let s = p.replace(/\\/g, '/');
+  while (s.startsWith('./')) s = s.slice(2);
+  while (s.length > 1 && s.endsWith('/')) s = s.slice(0, -1);
+  return s === '.' ? '' : s;
+}
+
+/**
+ * The listed files `paths` names: a file by its project path, a folder by every file under it.
+ * Chosen from the listing `filter`/`subdir` already made, so a path reaches nothing the listing
+ * would not: no new file is opened, and the sandbox and link policy are the listing's. Matching
+ * is exact (no globs, no case folding); `unmatched` holds the entries that named nothing.
+ */
+export function selectPaths(
+  entries: FileEntry[],
+  paths: string[],
+): { kept: FileEntry[]; unmatched: string[] } {
+  const wanted = paths.map((p) => ({ given: p, norm: normalizeSearchPath(p) }));
+  const hit = new Set<string>();
+  const kept = entries.filter((e) => {
+    let any = false;
+    for (const w of wanted) {
+      if (w.norm === '' || e.path === w.norm || e.path.startsWith(w.norm + '/')) {
+        hit.add(w.given);
+        any = true;
+      }
+    }
+    return any;
+  });
+  return { kept, unmatched: [...new Set(paths.filter((p) => !hit.has(p)))] };
 }
 
 export interface SearchRequest {
@@ -128,6 +189,8 @@ export interface SearchRequest {
   caseInsensitive?: boolean;
   filter?: FileFilter;
   subdir?: string;
+  /** Only these files, or the files under these folders (see {@link selectPaths}). */
+  paths?: string[];
   contextLines?: number;
   excludeComments?: boolean;
   /** Test seams. Defaults are the module constants; nothing in the tool layer sets them. */
@@ -171,10 +234,12 @@ export async function searchProject(
   const startedAt = now();
   const expired = (): boolean => now() - startedAt > budgetMs;
 
-  const entries = await files.list(projectDir, {
+  const listed = await files.list(projectDir, {
     filter: request.filter ?? 'all',
     subdir: request.subdir,
   });
+  const selection = request.paths ? selectPaths(listed, request.paths) : undefined;
+  const entries = selection ? selection.kept : listed;
 
   const collected: SearchMatch[] = [];
   const skipped: SkippedFile[] = [];
@@ -292,8 +357,10 @@ export async function searchProject(
     worker?.close();
   }
 
+  // pathsNotFound repeats what the caller typed, in both channels: the matches get what is left.
+  const unmatchedCost = selection ? pathsNotFoundCost(selection.unmatched) : 0;
   const plan = planSearchPayload(collected, skipped, {
-    contentBudget: request.contentBudget,
+    contentBudget: Math.max(0, (request.contentBudget ?? SEARCH_CONTENT_BUDGET) - unmatchedCost),
     maxMatches: request.maxMatches,
     contextLines: request.contextLines,
   });
@@ -318,6 +385,13 @@ export async function searchProject(
         'in them was reported, % or not. filter: "tex" searches .tex files only.',
     );
   }
+  if (selection && selection.unmatched.length > 0) {
+    notes.push(
+      `${selection.unmatched.length} of the paths named no file that was listed ` +
+        '(pathsNotFound), so nothing was searched for them: check the spelling with list_files, ' +
+        'and that filter and subdir include them.',
+    );
+  }
   if (linesTruncatedForScan > 0) {
     notes.push(
       `${linesTruncatedForScan} line(s) were longer than the per-line scan cap and were ` +
@@ -340,6 +414,7 @@ export async function searchProject(
     timedOut,
     filesNotReached,
     filesPartiallySearched,
+    ...(selection ? { pathsNotFound: selection.unmatched } : {}),
     ...(notes.length > 0 ? { note: notes.join(' ') } : {}),
   };
 }

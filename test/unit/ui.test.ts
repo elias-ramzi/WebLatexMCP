@@ -677,6 +677,12 @@ describe('ChatManager', () => {
     expect(p).toMatch(/Do not call the `viewer` tool/);
   });
 
+  it('steers searching and reading to the tools, auto mode included', () => {
+    const p = uiSystemPrompt('thesis');
+    expect(p).toContain('Search and read the paper with search_files and read_file, not a shell');
+    expect(p).toContain('This holds in auto mode too');
+  });
+
   it('words a suggestion as rules', () => {
     expect(
       suggestionRules([

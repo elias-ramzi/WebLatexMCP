@@ -2,8 +2,14 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import os from 'node:os';
 import path from 'node:path';
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
-import { FileService, MAX_READ_BYTES } from '../../src/services/fileService.js';
-import { searchProject, type SearchReader } from '../../src/lib/searchFiles.js';
+import { FileService, MAX_READ_BYTES, type FileEntry } from '../../src/services/fileService.js';
+import {
+  pathsNotFoundCost,
+  renderPathsNotFound,
+  searchProject,
+  selectPaths,
+  type SearchReader,
+} from '../../src/lib/searchFiles.js';
 import { UnsafePatternError } from '../../src/lib/searchPattern.js';
 import { SEARCH_MAX_MATCHES } from '../../src/lib/searchBudget.js';
 
@@ -313,5 +319,45 @@ describe('searchProject: runtime bounds inside one file', () => {
     await writeFile(path.join(dir, 'a.tex'), 'needle\n');
     const out = await searchProject(files, dir, { pattern: 'needle', excludeComments: true });
     expect(out.note).toBeUndefined();
+  });
+});
+
+describe('selectPaths and the pathsNotFound charge', () => {
+  const entry = (p: string): FileEntry => ({ path: p, type: 'tex', sizeBytes: 1 });
+  const listed = [
+    'main.tex',
+    'figures/teaser.tex',
+    'figures/teaser_a.tex',
+    'figuresX/a.tex',
+    'sec/1_intro.tex',
+  ].map(entry);
+
+  it('keeps named files and folders, by exact name, and returns the rest as given', () => {
+    const { kept, unmatched } = selectPaths(listed, [
+      './main.tex',
+      'figures/',
+      'sec\\1_intro.tex',
+      'Main.tex',
+      'fig',
+    ]);
+    expect(kept.map((e) => e.path)).toEqual([
+      'main.tex',
+      'figures/teaser.tex',
+      'figures/teaser_a.tex',
+      'sec/1_intro.tex',
+    ]);
+    expect(unmatched).toEqual(['Main.tex', 'fig']);
+  });
+
+  it('reads "." as the whole listing', () => {
+    expect(selectPaths(listed, ['.']).kept).toHaveLength(listed.length);
+  });
+
+  it('charges exactly what both channels carry', () => {
+    const u = ['sec/missing.tex', '../x'];
+    expect(pathsNotFoundCost(u)).toBe(
+      JSON.stringify({ pathsNotFound: u }).length + renderPathsNotFound(u).length,
+    );
+    expect(renderPathsNotFound([])).toBe('');
   });
 });

@@ -3,7 +3,13 @@ import type { McpServer } from '@modelcontextprotocol/server';
 import type { AppContext } from '../context.js';
 import { errorResult } from '../lib/errors.js';
 import { toPosix } from '../lib/paths.js';
-import { searchProject, type SearchOutcome } from '../lib/searchFiles.js';
+import {
+  MAX_SEARCH_PATHS,
+  MAX_SEARCH_PATH_CHARS,
+  renderPathsNotFound,
+  searchProject,
+  type SearchOutcome,
+} from '../lib/searchFiles.js';
 import { MAX_CONTEXT_LINES, MAX_LINE_SCAN_CHARS } from '../lib/searchMatch.js';
 import { SEARCH_MAX_MATCHES, renderMatchesText } from '../lib/searchBudget.js';
 
@@ -47,6 +53,17 @@ const inputSchema = {
         '"skipped" instead, so "not searched" never reads as "no match".',
     ),
   subdir: z.string().optional().describe('Restrict the search to a subdirectory of the project.'),
+  paths: z
+    .array(z.string().min(1).max(MAX_SEARCH_PATH_CHARS))
+    .min(1)
+    .max(MAX_SEARCH_PATHS)
+    .optional()
+    .describe(
+      `Search only these (at most ${MAX_SEARCH_PATHS}): a file by its project path ` +
+        '(`sec/1_intro.tex`), a folder by every file under it (`figures`). Exact names, no ' +
+        'globs. Taken from the files filter/subdir list, so a path they leave out is not ' +
+        'searched; every entry that named no listed file comes back in `pathsNotFound`.',
+    ),
   contextLines: z
     .number()
     .int()
@@ -143,6 +160,13 @@ const outputSchema = {
         'matches so far reported, and named with the line reached in `note` — a match further ' +
         'down such a file was not looked for.',
     ),
+  pathsNotFound: z
+    .array(z.string())
+    .optional()
+    .describe(
+      'Present only when `paths` was given: its entries that named no listed file, as given ' +
+        '(a typo, or a file outside filter/subdir or the project). Nothing was searched for them.',
+    ),
   note: z
     .string()
     .optional()
@@ -162,7 +186,9 @@ export function registerSearchFiles(server: McpServer, ctx: AppContext): void {
         'Search the CONTENT of a project’s files — the recursive grep the server could not do. ' +
         'Returns {path, line, text} per matching line, optionally with context lines. The ' +
         'pattern is literal text by default (set regex: true for a regular expression); ' +
-        'filter/subdir narrow the file set exactly as list_files does. Use it before any ' +
+        'filter/subdir narrow the file set exactly as list_files does, and `paths` to chosen ' +
+        'files or folders (the abstract, a figure and the introduction at once). Use it, not a ' +
+        'shell grep, to search a paper. Use it before any ' +
         'cross-file edit: which files cite a retired \\label, where a metric name still ' +
         'appears, which literals never went through the macro. `excludeComments: true` skips ' +
         'hits inside LaTeX `%` comments, and `commentMatches` reports how many there were ' +
@@ -186,6 +212,7 @@ export function registerSearchFiles(server: McpServer, ctx: AppContext): void {
       caseInsensitive,
       filter,
       subdir,
+      paths,
       contextLines,
       excludeComments,
     }) => {
@@ -206,6 +233,7 @@ export function registerSearchFiles(server: McpServer, ctx: AppContext): void {
           caseInsensitive,
           filter,
           subdir,
+          paths,
           contextLines,
           excludeComments,
         });
@@ -245,6 +273,7 @@ function render(r: SearchOutcome, contextLines: number): string {
       lines.push(`${r.commentMatches} line(s) matched inside a % comment and were excluded.`);
     }
     if (r.skippedCount > 0) lines.push(skippedLine(r));
+    if (r.pathsNotFound?.length) lines.push(renderPathsNotFound(r.pathsNotFound).trimEnd());
     if (r.note) lines.push(r.note);
     return lines.join('\n');
   }
@@ -261,6 +290,7 @@ function render(r: SearchOutcome, contextLines: number): string {
     lines.push(`${r.commentMatches} matching line(s) were % comments.`);
   }
   if (r.skippedCount > 0) lines.push(skippedLine(r));
+  if (r.pathsNotFound?.length) lines.push(renderPathsNotFound(r.pathsNotFound).trimEnd());
   if (r.note) lines.push(r.note);
   return lines.join('\n');
 }

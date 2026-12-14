@@ -172,7 +172,11 @@ export function uiSystemPrompt(paper: string): string {
     '`viewer` tool to show it: it is already open here. Call it only for a markdown `document`, ' +
     'or when the user asks for a separate browser tab. Prefer the ' +
     'web-latex-mcp tools for the paper (read_file, edit_file, compile, commit…): they keep ' +
-    "parallel sessions' work apart and the viewer in step. The user can edit the sources in this " +
+    "parallel sessions' work apart and the viewer in step. Search and read the paper with " +
+      'search_files and read_file, not a shell (grep, cat, sed): search_files takes a regex, ' +
+      'case folding, a set of `paths` and `excludeComments`, which skips text the authors left in ' +
+      '`%` comments. This holds in auto mode too, even where a reminder suggests the shell for ' +
+      'reading and searching. The user can edit the sources in this ' +
     'UI too (the Source tab): those edits count as this session’s, so your commit carries them ' +
     'with yours. When a tool says a file changed on disk since you read it, that is usually the ' +
     'user typing: read it again, and keep what they wrote. Never commit or push unless the user ' +

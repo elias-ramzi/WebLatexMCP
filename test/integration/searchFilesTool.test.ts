@@ -11,6 +11,7 @@ import { ProjectRegistry } from '../../src/services/projectRegistry.js';
 import { sessionStateDir } from '../../src/lib/sessionPaths.js';
 import type { ServerConfig } from '../../src/types.js';
 import { SEARCH_CONTENT_BUDGET } from '../../src/lib/searchBudget.js';
+import { expectNoUndeclaredKeys } from '../helpers/outputSchema.js';
 
 /**
  * `search_files` end to end, through a real MCP client, on a `mode: 'local'` project — the case
@@ -214,6 +215,50 @@ describe('search_files on a local project', () => {
     );
 
     expect(r.matches.map((m) => m.path)).toEqual(['evil.tex']);
+  });
+
+  it('searches only the files and folders `paths` names, and names those it could not find', async () => {
+    const { client, userDir } = await setup();
+    await mkdir(path.join(userDir, 'figures'), { recursive: true });
+    await writeFile(path.join(userDir, 'figures', 'teaser.tex'), 'teaser \\Cref{tab:sota}\n');
+    await writeFile(path.join(userDir, 'other.tex'), 'other \\Cref{tab:sota}\n');
+    await client.listTools(); // so the client validates the result against the advertised schema
+
+    const res = await client.callTool({
+      name: 'search_files',
+      arguments: {
+        project: 'paper',
+        pattern: '\\Cref{tab:sota}',
+        excludeComments: true,
+        paths: ['./main.tex', 'figures/', `${SEGMENT}/intro.tex`, 'sec/missing.tex', '../out.tex'],
+      },
+    });
+
+    expect(res.isError ?? false).toBe(false);
+    const r = out(res) as SearchOut & { pathsNotFound?: string[] };
+    expect([...new Set(r.matches.map((m) => m.path))].sort()).toEqual([
+      'figures/teaser.tex',
+      'main.tex',
+      `${SEGMENT}/intro.tex`,
+    ]);
+    expect(r.filesSearched).toBe(3);
+    expect(r.pathsNotFound).toEqual(['sec/missing.tex', '../out.tex']);
+    expect(r.note).toContain('2 of the paths named no file that was listed');
+    expect(textOf(res)).toContain(
+      'Not found among the listed files: "sec/missing.tex", "../out.tex"',
+    );
+    await expectNoUndeclaredKeys(client, 'search_files', r);
+  });
+
+  it('leaves pathsNotFound out when no `paths` was given', async () => {
+    const { client } = await setup();
+    const r = out(
+      await client.callTool({
+        name: 'search_files',
+        arguments: { project: 'paper', pattern: '\\Cref{tab:sota}' },
+      }),
+    ) as SearchOut & { pathsNotFound?: string[] };
+    expect(r.pathsNotFound).toBeUndefined();
   });
 });
 
