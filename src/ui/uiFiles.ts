@@ -1,6 +1,8 @@
 import path from 'node:path';
+import { existsSync } from 'node:fs';
 import { chmod, lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import { renameWithRetry } from '../lib/fileLock.js';
 
 /**
@@ -23,6 +25,20 @@ export interface UiInfo {
 
 export function uiDir(workspaceRoot: string): string {
   return path.join(workspaceRoot, '.ui');
+}
+
+/** The package root: where `.claude-plugin/` sits in a checkout (src/ui or dist/ui, two up). */
+export function packageRoot(): string {
+  return fileURLToPath(new URL('../..', import.meta.url));
+}
+
+/**
+ * The plugin a UI chat loads its skills, commands and agents from: this package, when it holds its
+ * plugin manifest (a checkout, the dev build). An npm install ships the skills only (as MCP
+ * prompts, which Claude Code offers as `/mcp__web-latex-mcp__…` commands).
+ */
+export function pluginDir(root = packageRoot()): string | undefined {
+  return existsSync(path.join(root, '.claude-plugin', 'plugin.json')) ? root : undefined;
 }
 
 export function uiInfoPath(workspaceRoot: string): string {

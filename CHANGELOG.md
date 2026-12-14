@@ -11,6 +11,20 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
 
 ### Added
 
+- **Codex in the web UI chat.** Install and sign in to the Codex CLI on the UI host, then pick
+  Codex from the paper's agent menu. The UI streams replies, shows tool results and approvals,
+  and resumes the Codex thread. It connects to the paper's shared MCP server automatically.
+
+- **Mistral in the web UI's chat, behind an agent abstraction.** Each paper's conversation can now
+  run through **Mistral** (the agent pill beside model/mode) instead of Claude: it calls Mistral's
+  API with `MISTRAL_API_KEY` from the UI's environment, with the shared server's web-latex-mcp
+  tools as its only tools (listed and called over the daemon's `/mcp`, with the paper as default
+  project), asking as cards on the page for every call but the read-only ones. Behind the page,
+  agents are one abstraction (`src/ui/agents.ts`): the Claude Agent SDK is one backend
+  (`src/ui/agents/claude.ts`), and Mistral is another (`src/ui/agents/mistral.ts`). `/api/state` now reports `agents` (the phone API keeps `sdk` as
+  the default agent's state for older app builds), `POST /api/chat` takes `agent`, and the model
+  menu offers the chosen agent's models. See [The chat's agents](docs/ui.md#the-chats-agents).
+
 - **Codex MCP setup and smoke check.** The [Codex guide](docs/install/codex.md) documents
   stdio registration. The smoke check uses Codex's MCP client to discover tools, register a
   temporary local project, and read a LaTeX file in shared-server or standalone mode.

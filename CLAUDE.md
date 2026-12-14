@@ -889,11 +889,11 @@ surfaced copy even for a registered root with no build (`compile`'s hint says `s
   `ui/js/viewer.js`), never its own origin, where a script could read the token. With no viewer, a
   script's request is dropped, not answered 502: the viewer page reads an error answer as "no PDF
   yet" and loses its place.
-- **The viewer's Claude buttons send ids, never words**: the page answers `wlm-ready` with
-  `wlm-host`, the viewer posts `wlm-send { ids, document }`, and `sendComments` (`ui/js/viewer.js`)
-  reads those comments itself and words the message (`ui/js/comments.js`). So a script in the viewer
-  cannot speak to Claude. Without a `wlm-host` the buttons stay hidden (`EMBED_JS`, `CLAUDE_JS` in
-  `src/services/viewer.ts`, shared by the PDF and document pages).
+- **The viewer's send buttons send no words**: the page answers `wlm-ready` with `wlm-host`, the
+  viewer posts `wlm-send { all: true, document }`, and `sendComments` (`ui/js/viewer.js`) reads the
+  open comments itself and words the message (`allCommentsMessage`, `ui/js/comments.js`). So a script
+  in the viewer cannot speak to the agent. Without a `wlm-host` the buttons stay hidden (`EMBED_JS`,
+  `SEND_COMMENTS_JS` in `src/services/viewer.ts`, shared by the PDF and document pages).
 - **It reaches projects only through the daemon's tools** (`DaemonClient`: `list_projects`,
   `register_project`, `viewer`), so their guards apply. Its MCP session ends with
   `terminateSession()`; a plain `close()` leaves it open on the daemon. A failed call drops only the
@@ -911,6 +911,13 @@ surfaced copy even for a registered root with no build (`compile`'s hint says `s
   the page's own API: a change to `/api/state`, `/api/chat`, the `chatItems.ts` shape, the asks or the
   viewer's comments needs its `Models.swift` checked and its tests run (docs/iphone.md). Polled
   values are assigned only when they changed, or an open menu closes at each poll.
+- **A paper's chat runs through an `AgentBackend`** (`src/ui/agents.ts`; one file per agent in
+  `src/ui/agents/`, listed in `registry.ts`): Claude (the Agent SDK), Mistral (its API, with the
+  daemon's tools only) and Codex (`codex app-server`, read-only sandbox unless edits are accepted, no
+  network; its shell never sees the daemon token). Each emits the Agent SDK's message shape, so the
+  page and `ChatManager` know no provider. A session id is the backend's own: `setMeta`'s
+  `expectedAgent` keeps a turn ending after a switch from storing the old agent's. **A Mistral turn
+  answers every tool call it leaves** (`answerUnanswered`): the API refuses a call with no answer.
 - **The Agent SDK is optional and never imported at load**: `loadSdkQuery` imports it through a
   variable specifier, only when the chat is used. A paper's Claude is a full Claude Code
   (`settingSources` user/project/local, cwd = the paper's folder). `allowedTools` lets
