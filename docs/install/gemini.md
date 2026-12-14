@@ -12,8 +12,8 @@ This guide covers both configuration families:
 - **Gemini CLI & Gemini Code Assist** (VS Code / IntelliJ agent mode) — reads `settings.json`.
 
 For **prerequisites** (Node.js ≥ 20, git 2.25 or newer, and TeX + `latexmk`/`tectonic` for the
-`compile` tool only) and for **authentication** (per-host token resolution: keychain / credential
-portal → env var → `gh auth token` → git credential helper), follow steps 1–3 of your platform
+`compile` tool only) and for **authentication** (per-host token resolution: env var → `gh auth token`
+→ git credential helper, or the `credential_portal` from the chat), follow steps 1–3 of your platform
 guide — they are client-agnostic: [macOS](macos.md) · [Linux](linux.md) · [Windows](windows.md).
 This guide picks up at registration.
 

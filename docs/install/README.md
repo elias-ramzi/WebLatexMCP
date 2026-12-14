@@ -91,10 +91,10 @@ The server speaks standard MCP over stdio, so any MCP-capable client should work
 
 - [**Codex**](codex.md) — local CLI and IDE extension setup, with a smoke check that uses the
   Codex CLI to discover tools and read a local LaTeX file.
-- [**Gemini & Antigravity**](gemini.md) — Google Antigravity (`agy` CLI, App, IDE) plus Gemini CLI
-  and Gemini Code Assist, **verified end-to-end** (covered by
-  `test/integration/geminiAntigravity.test.ts` and `scripts/check-antigravity-mcp.mjs` in both
-  shared-server and standalone modes).
+- [**Gemini & Antigravity**](gemini.md) — Google Antigravity (`agy` CLI, App, IDE), **verified
+  end-to-end** with `scripts/check-antigravity-mcp.mjs` in both shared-server and standalone modes,
+  plus Gemini CLI and Gemini Code Assist, which share the stdio path
+  `test/integration/geminiAntigravity.test.ts` covers but were not run themselves.
 - [**Mistral**](mistral.md) — the Vibe Code CLI, **verified end-to-end** (the `[[mcp_servers]]`
   registration, the stdio handshake, and the tools/resources the guide names are covered by
   `test/integration/mistralVibe.test.ts`). Le Chat connectors are remote-only, so they can't
