@@ -4,8 +4,8 @@
 
 - **at the left, your papers**: every project registered in the workspace, in groups you make
   (folders) and with labels you give them;
-- **in the middle, Claude**: one conversation per paper, with Claude Code's whole toolset plus the
-  web-latex-mcp tools;
+- **in the middle, the chat**: one conversation per paper, with the agent you pick (Claude, with
+  Claude Code's whole toolset, Mistral, or Codex) plus the web-latex-mcp tools;
 - **at the right, the live PDF**: the server's own viewer, which reloads on each compile. You can
   comment on it and Claude reads the comments, as in the browser viewer. The **Source** tab beside it
   edits the paper's files.
@@ -49,71 +49,94 @@ ssh -N -L 7790:127.0.0.1:7790 my-server
 papers, each one's Claude and its PDF with your comments. It prints a QR code to pair the phone, and
 **⚙ → iPhone** pairs and removes phones later. It is off unless you ask for it.
 
-## The chat needs the Agent SDK
+## The chat's agents
 
-The conversations run Claude through the
-[Claude Agent SDK](https://www.npmjs.com/package/@anthropic-ai/claude-agent-sdk), an **optional**
-dependency: npm installs it with web-latex-mcp unless optional packages are skipped. It uses your
-Claude Code login (or `ANTHROPIC_API_KEY`), as `claude` does. Without the SDK the page still lists
-the papers and shows their PDFs, and the chat says how to install it:
+Each paper's conversation runs through an **agent**, chosen per paper with the **agent** pill
+(next to **model** and **mode**). The UI offers the agents it can run, and says why it cannot run
+one (the page still lists the papers and shows their PDFs):
 
-```bash
-npm install @anthropic-ai/claude-agent-sdk   # next to web-latex-mcp
-```
+- **Claude** runs through the
+  [Claude Agent SDK](https://www.npmjs.com/package/@anthropic-ai/claude-agent-sdk), an **optional**
+  dependency: npm installs it with web-latex-mcp unless optional packages are skipped. It uses your
+  Claude Code login (or `ANTHROPIC_API_KEY`), as `claude` does. Without the SDK:
 
-## What Claude can do in it
+  ```bash
+  npm install @anthropic-ai/claude-agent-sdk   # next to web-latex-mcp
+  ```
 
-Each paper's Claude is a full Claude Code session:
+- **Mistral** runs on Mistral's API, with `MISTRAL_API_KEY` set in the environment the UI runs in
+  (it is read there and sent only to Mistral), and no extra package. Its tools are the shared
+  server's only.
 
-- It runs in the paper's folder (its clone, or a local project's own directory).
-- It loads your Claude Code settings, `CLAUDE.md` files, hooks and permission rules.
-- It reaches the shared server's tools as `mcp__web-latex-mcp__*`, with that paper as its default
-  project. It also has the skills, commands and agents: type `/` in the box for the list.
+- **Codex** uses the [Codex CLI](https://learn.chatgpt.com/docs/app-server) on the machine running
+  the UI. Install a recent Codex CLI, run `codex login` as the user running the UI, and restart
+  the UI with `codex` on its PATH. Select **Codex** in the agent menu. The UI supplies the MCP
+  connection. The model menu lists the models available through the signed-in Codex CLI, with
+  **Default** using the model configured in Codex.
 
-The web-latex-mcp tools are allowed outright: they keep to the server's sandbox. Any other call that
-Claude Code would ask you about comes to the page as a card, at the end of the conversation:
+All three connect to the shared server's `/mcp` with the paper as their default project. Each
+backend translates its conversation into chat messages and permission cards. The interface lives
+in `src/ui/agents.ts` and the registry in `src/ui/agents/registry.ts`.
+
+Differences that matter:
+
+- **Claude** is a full Claude Code session: it runs in the paper's folder, loads your Claude Code
+  settings, `CLAUDE.md` files, hooks and permission rules, has its own tools (Bash, Read, Edit, web
+  search…) beside the web-latex-mcp ones, and offers the skills, commands and agents — type `/` in
+  the box for the list. It resumes its session across restarts of the UI. Its **model** pill also
+  sets the **effort**.
+- **Mistral** has only the web-latex-mcp tools, no settings or hooks, and no effort levels; after a
+  restart of the UI its conversation is rebuilt from what the page shows, so it carries on from
+  there. Read-only tools (and everything in Auto mode) run without a card; the rest ask.
+- **Codex** streams replies and tool results, resumes its thread across UI restarts, and lets you
+  choose the reasoning effort. Codex confirmations and supported questions appear as cards.
+  Manual mode starts native commands in a read-only sandbox and allows Codex to request approval.
+  Accept edits grants native write access in the paper's folder. Auto uses the same workspace
+  sandbox with escalation disabled. Plan mode asks Codex to propose a plan before making changes.
+  The shared server's own tool safeguards still apply.
+
+## What the agent can do in it
+
+When your agent asks for confirmation, the request appears as a card at the end of the conversation:
 
 - **Allow** runs it once.
-- **Allow, and don't ask again** also adds the rule Claude Code suggests (for example `Bash(latexmk:*)`).
-- **Deny…** opens a box first: anything typed in it goes to Claude as the reason, or as what to do
-  instead.
+- **Allow, and don't ask again** also adds the rule the agent suggests (for example `Bash(latexmk:*)`).
+- **Deny…** opens a box first: anything typed in it goes to the agent as the reason, or as what to
+  do instead.
 
-Claude's questions (`AskUserQuestion`) and its plans (in Plan mode) get cards of their own. Several
-questions show one at a time: **‹** and **›** go between them, **1**–**9** pick an answer, and
-**Ctrl+Enter** goes on, then sends. Scrolled away from a card, **Needs your input ⌄** over the message
-box goes back to it.
+The agent's questions (`AskUserQuestion`, Claude) and its plans (in Plan mode, Claude) get cards of
+their own. Several questions show one at a time: **‹** and **›** go between them, **1**–**9** pick
+an answer, and **Ctrl+Enter** goes on, then sends. Scrolled away from a card, **Needs your input
+⌄** over the message box goes back to it.
 
 The **mode** pill sets the permission mode for the paper, and it applies at once:
 
-| Mode         | What Claude asks about                        |
-| ------------ | --------------------------------------------- |
-| Manual       | Edits and commands.                           |
-| Accept edits | Commands only.                                |
-| Plan         | Nothing yet: Claude writes a plan first.      |
-| Auto         | Claude Code decides what needs your approval. |
+| Mode         | What the agent asks about                                  |
+| ------------ | ---------------------------------------------------------- |
+| Manual       | Edits and commands.                                        |
+| Accept edits | Commands only (file writes too, for agents without tools). |
+| Plan         | Nothing yet: the agent writes a plan first (Claude).       |
+| Auto         | The agent decides what needs your approval.                |
 
-The **model** pill picks the model and the effort, and takes effect from the next turn.
+The **model** pill picks the model (and the effort, for agents that have one), and takes effect
+from the next turn.
 
-A message sent while Claude works reaches it at its next step. With the box empty, its button
-interrupts Claude instead (**Esc** does not, as in cc-servers). **Reset conversation…**, in the paper's menu (the **⌄** by its title, or its **⋯** in the side
-bar), starts afresh; the old conversation is set aside on disk, not deleted.
+A message sent while the agent works reaches it at its next step. With the box empty, its button
+interrupts the agent instead (**Esc** does not, as in cc-servers). **Reset conversation…**, in the
+paper's menu (the **⌄** by its title, or its **⋯** in the side bar), starts afresh; the old
+conversation is set aside on disk, not deleted.
 
 ## Comments on the PDF
 
-Select text in the PDF, press **💬 Comment** and write a note, as in the browser viewer. The
-Claude button (the white spark on orange) sends it to the paper's Claude, beside you:
+Select text in the PDF or Markdown viewer, press **💬 Comment**, and write a note. The **↑** button
+sends every open comment on the current document to the paper's selected agent. In the note popup
+it saves the note first. **Send all** at the top of the list does the same, and **Save** alone keeps
+a comment for later. **Shift+Enter** saves the note. **Ctrl+Enter** (**Command+Enter** on macOS)
+saves it and sends the open comments to the agent.
 
-- **in the note's box**, it saves the note and sends it at once;
-- **in the list** (💬 in the PDF's bar), it sends that comment. Its spark is an outline once Claude
-  has the comment, and is filled again when you edit the note;
-- **Send all**, over the list, sends every comment Claude has not had yet.
-
-The message shows in the chat: each comment with its place in the source, the text you selected and
-your note. Claude makes the change, compiles, and the comment closes once the build succeeds. While
-Claude works, it reads the message at its next step. **Save** alone keeps a comment for later.
-
-In a browser tab of its own the viewer has no Claude beside it: there, **📋 Ask Claude** copies a
-prompt to paste.
+The chat message includes the source location, selected text, and note for each comment. If the
+batch is too large for one chat message, the agent receives a request to read the open comments
+with `list_comments`. In a standalone viewer tab, **Copy prompt** puts a prompt on the clipboard.
 
 ## The Source tab: edit the files yourself
 
@@ -124,7 +147,7 @@ prompt to paste.
   `\input{…}` opens that file.
 - **It saves as you type**, about a second after you stop. The word beside the name says so.
 - **Compile** (or **Ctrl+S**, anywhere in the page) saves, then compiles. Errors are listed over the
-  panel and marked on their lines; a click opens the line, and **Ask Claude** hands them over.
+  panel and marked on their lines; a click opens the line, and the **↑** button hands them over.
 - **Double-click in the PDF** to open the source of that line. **Show in PDF** (Ctrl+Enter) goes the
   other way and marks the line. Both follow the last compile: after adding or removing lines,
   compile first, or the line can be off by as many.

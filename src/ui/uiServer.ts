@@ -5,7 +5,8 @@ import { pathToFileURL } from 'node:url';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { forwardedRequestRefusal } from '../lib/loopbackHost.js';
 import { getServerVersion } from '../lib/version.js';
-import { ChatError, type ChatManager } from './chatEngine.js';
+import { ChatError, type AgentState, type ChatManager } from './chatEngine.js';
+import { DEFAULT_AGENT } from './agents.js';
 import { orderedIds, UiInputError, type PaperMetaStore } from './paperMeta.js';
 import type { ToolAnswer } from './daemonClient.js';
 import { DEV_CHAT, type PageRev } from './devMode.js';
@@ -246,9 +247,20 @@ export class UiServer {
         throw new HttpError(404, 'The dev chat is on the computer only.');
       }
       if (route === 'GET /api/state') {
-        const { version, papers, groups, sdk } = await this.state();
+        const st = await this.state();
+        const { version, papers, groups } = st;
+        const agents = st.agents as Record<string, AgentState>;
         const computer = this.opts.remote?.computer;
-        send(res, 200, { version, ...(computer ? { computer } : {}), papers, groups, sdk });
+        // `sdk` stays for the app's older builds: the default agent's state, under its old name.
+        const def = agents[DEFAULT_AGENT];
+        send(res, 200, {
+          version,
+          ...(computer ? { computer } : {}),
+          papers,
+          groups,
+          agents,
+          sdk: def ? { ok: def.ok, ...(def.error ? { error: def.error } : {}) } : { ok: true },
+        });
         return;
       }
       send(res, 200, await this.api(req.method ?? 'GET', url, body));
@@ -379,13 +391,14 @@ export class UiServer {
           else if (body.interrupt === true) await chats.interrupt(paper);
           else if (typeof body.text === 'string') await chats.send(paper, body.text);
           else if (typeof body.mode === 'string') await chats.setMode(paper, body.mode);
+          else if (typeof body.agent === 'string') await chats.setAgent(paper, body.agent);
           else if (body.model !== undefined || body.effort !== undefined) {
             await chats.settings(paper, {
               ...(typeof body.model === 'string' ? { model: body.model } : {}),
               ...(typeof body.effort === 'string' ? { effort: body.effort } : {}),
             });
           } else {
-            throw new HttpError(400, 'Nothing to do: send text, interrupt, reset, mode or settings.');
+            throw new HttpError(400, 'Nothing to do: send text, interrupt, reset, mode, agent or settings.');
           }
           return { ok: true, ...(await chats.snapshot(paper)) };
         }
@@ -492,10 +505,10 @@ export class UiServer {
   }
 
   private async state(): Promise<{ papers: PaperRow[] } & Record<string, unknown>> {
-    const [rows, meta, sdkError] = await Promise.all([
+    const [rows, meta, agents] = await Promise.all([
       this.projects(),
       this.opts.papers.read(),
-      this.opts.chats.unavailable(),
+      this.opts.chats.agentsState(),
     ]);
     const byId = new Map(rows.map((r) => [String(r.project), r]));
     const papers: PaperRow[] = orderedIds([...byId.keys()], meta.order).map((id) => {
@@ -534,7 +547,7 @@ export class UiServer {
       papers,
       groups: meta.groups,
       labels,
-      sdk: sdkError ? { ok: false, error: sdkError } : { ok: true },
+      agents,
     };
   }
 

@@ -4,7 +4,7 @@
 // its embedded apps (`cc-theme`), once it says it is ready.
 import { $, h, api, sideStore } from "./dom.js";
 import { chat, chatSay } from "./chat.js";
-import { commentsMessage, pickComments } from "./comments.js";
+import { allCommentsMessage, openComments } from "./comments.js";
 
 const view = { /** @type {string | null} */ paper: null, /** @type {string | null} */ url: null, gen: 0, slow: 0, what: "" };
 
@@ -105,24 +105,23 @@ export function sendTheme() {
   frame.contentWindow.postMessage({ type: "cc-theme", vars, scheme: light ? "light" : "dark" }, new URL(view.url).origin);
 }
 
-/** A comment's Claude button was pressed in the viewer: it names comments, and this page reads them and words
- *  the message. A script in the viewer can then have a comment sent, but not say anything of its own.
+/** The viewer asks to send comments. The host reads stored notes and builds the agent message.
  *  @param {any} m */
 async function sendComments(m) {
-  const frame = $("#tx-frame"), paper = view.paper, to = new URL(view.url || location.href).origin;
-  const answer = (/** @type {object} */ a) => frame.contentWindow && frame.contentWindow.postMessage(
-    { type: "wlm-sent", ids: m.ids, ...a }, to);
+  const frame = $("#tx-frame"), paper = view.paper, url = view.url, to = new URL(url || location.href).origin;
+  const answer = (/** @type {object} */ a) => view.url === url && frame.contentWindow && frame.contentWindow.postMessage(
+    { type: "wlm-sent", ...a }, to);
   try {
     if (!paper || chat.paper !== paper) throw new Error("this paper's chat is not open");
     const doc = typeof m.document === "string" ? m.document : null;
     const r = await fetch("/p/" + encodeURIComponent(paper) + (doc ? "/doc/comments?path=" + encodeURIComponent(doc) : "/comments"),
       { cache: "no-store" });
     if (!r.ok) throw new Error("the comments could not be read");
-    const picked = pickComments(await r.json(), m.ids);
-    if (!picked.length) throw new Error("no longer open");
-    if (chat.paper !== paper) throw new Error("this paper's chat is not open");
-    await chatSay(commentsMessage(picked, doc));
-    answer({ ids: picked.map((c) => c.id), ok: true });
+    const comments = openComments(await r.json());
+    if (!comments.length) throw new Error("no open comments");
+    if (chat.paper !== paper || view.url !== url) throw new Error("this document's chat is no longer open");
+    await chatSay(allCommentsMessage(comments, doc));
+    answer({ ids: comments.map((c) => c.id), ok: true });
   } catch (e) { answer({ ok: false, error: /** @type {Error} */ (e).message }); }
 }
 
