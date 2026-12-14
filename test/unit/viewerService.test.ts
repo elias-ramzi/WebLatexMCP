@@ -853,6 +853,18 @@ describe('ViewerService document view', () => {
     }
   });
 
+  it("anchors a PDF comment inside the selection's first line, not on its corner", async () => {
+    reset();
+    const html = await (await fetch(`${base}/p/demo`)).text();
+    // The corner sits outside the line's SyncTeX box when the first glyph's ink starts left of
+    // it, and SyncTeX then names another file (a quote from the intro was placed in related work).
+    expect(html).toContain(
+      'const ax = solid.left + Math.min(solid.width / 2, 4), ay = solid.top + solid.height / 2;',
+    );
+    expect(html).toContain('vp.convertToPdfPoint(px(ax), py(ay))');
+    expect(html).not.toContain('vp.convertToPdfPoint(px(r.left), py(r.top))');
+  });
+
   it('sends the open comments with Ctrl/⌘+Enter anywhere else in the page', async () => {
     reset();
     for (const page of [`${base}/p/demo`, `${base}/p/demo/doc${q('review.md')}`]) {

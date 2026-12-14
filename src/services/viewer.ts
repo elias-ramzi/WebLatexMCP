@@ -647,6 +647,13 @@ function selectionAnchor() {
   const rects = range.getClientRects();
   if (!rects.length) return null;
   const r = rects[0];
+  // The SyncTeX anchor: inside the first rect, a little in from where the selection starts and
+  // half-way down. Its corner is outside the line's box whenever the first glyph's ink begins left
+  // of it (a line starting at the margin), and SyncTeX then answers with some other box: another
+  // file entirely (a comment on the intro was placed in related work). Kept near the start, not the
+  // middle, since one printed line can hold two source lines and the quote begins in the first.
+  const solid = [...rects].find((c) => c.width > 0 && c.height > 0) || r;
+  const ax = solid.left + Math.min(solid.width / 2, 4), ay = solid.top + solid.height / 2;
   let node = range.startContainer;
   if (node.nodeType === 3) node = node.parentElement;
   const pageEl = node && node.closest ? node.closest('.page') : null;
@@ -662,7 +669,7 @@ function selectionAnchor() {
   // a couple of px low.
   const bl = pageEl.clientLeft, bt = pageEl.clientTop;
   const px = (cx) => cx - pr.left - bl, py = (cy) => cy - pr.top - bt;
-  const [pdfX, pdfY] = vp.convertToPdfPoint(px(r.left), py(r.top));
+  const [pdfX, pdfY] = vp.convertToPdfPoint(px(ax), py(ay));
   // Capture every selection rect on this page (in PDF coords) for a persistent highlight. Uses
   // pdf.js's own convert fns both ways, so rendering later round-trips back to the same spot.
   const hlRects = [];

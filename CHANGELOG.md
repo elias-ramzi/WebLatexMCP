@@ -266,6 +266,12 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
 
 ### Fixed
 
+- **A PDF comment on text that starts a line is placed in the right file.** The viewer gave
+  SyncTeX the selection's top-left corner. When a line begins at the margin, the first glyph's ink
+  starts just left of the line's box, so that point fell outside the line, and SyncTeX answered
+  with some other box: a comment on the introduction was listed at a line of related work. The
+  anchor is now a few pixels inside the selection's first line, half-way down it.
+
 - **A message sent while the agent starts no longer shows twice in the web UI.** The page
   checks for new items twice just after a send, beside its regular check; while the agent was
   starting, answers came slowly, two checks asked for the same items, and both added them. The
