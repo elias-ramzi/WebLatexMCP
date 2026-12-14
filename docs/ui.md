@@ -132,7 +132,8 @@ Select text in the PDF or Markdown viewer, press **💬 Comment**, and write a n
 sends every open comment on the current document to the paper's selected agent. In the note popup
 it saves the note first. **Send all** at the top of the list does the same, and **Save** alone keeps
 a comment for later. **Shift+Enter** saves the note. **Ctrl+Enter** (**Command+Enter** on macOS)
-saves it and sends the open comments to the agent.
+saves it and sends the open comments to the agent. Anywhere else in the viewer, **Ctrl+Enter**
+is the **↑** button: it sends the open comments.
 
 The chat message includes the source location, selected text, and note for each comment. If the
 batch is too large for one chat message, the agent receives a request to read the open comments

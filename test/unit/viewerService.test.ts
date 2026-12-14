@@ -853,6 +853,34 @@ describe('ViewerService document view', () => {
     }
   });
 
+  it('sends the open comments with Ctrl/⌘+Enter anywhere else in the page', async () => {
+    reset();
+    for (const page of [`${base}/p/demo`, `${base}/p/demo/doc${q('review.md')}`]) {
+      const html = await (await fetch(page)).text();
+      const script = /<script[^>]*>([\s\S]*?)<\/script>/.exec(html)?.[1] ?? '';
+      const fn = /function pageSendShortcut\(e, send\) \{[\s\S]*?\n\}/.exec(script)?.[0];
+      expect(fn).toBeDefined();
+      const run = new Function('agentHost', 'e', 'send', `${fn}; pageSendShortcut(e, send);`);
+      const field = { closest: (s: string) => (s.includes('textarea') ? {} : null) };
+      const page_ = { closest: () => null };
+      const sends = (event: Record<string, unknown>, host: string | null = 'http://localhost') => {
+        let n = 0;
+        run(host, { key: 'Enter', target: page_, preventDefault() {}, ...event }, () => n++);
+        return n;
+      };
+      expect(sends({ ctrlKey: true })).toBe(1);
+      expect(sends({ metaKey: true })).toBe(1);
+      expect(sends({ ctrlKey: true }, null)).toBe(0);
+      expect(sends({})).toBe(0);
+      expect(sends({ ctrlKey: true, shiftKey: true })).toBe(0);
+      expect(sends({ ctrlKey: true, repeat: true })).toBe(0);
+      expect(sends({ ctrlKey: true, isComposing: true })).toBe(0);
+      expect(sends({ ctrlKey: true, defaultPrevented: true })).toBe(0);
+      expect(sends({ ctrlKey: true, target: field })).toBe(0);
+      expect(script).toContain("window.addEventListener('keydown', (e) => pageSendShortcut(e,");
+    }
+  });
+
   it('serves the document page with a nonce CSP whose nonce is the script one', async () => {
     reset();
     const r = await fetch(`${base}/p/demo/doc${q('review.md')}`);

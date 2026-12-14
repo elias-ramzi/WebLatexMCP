@@ -323,6 +323,20 @@ function commentShortcut(e, save, send, cancel) {
     else save();
   }
 }
+// Ctrl/⌘+Enter elsewhere in the page is the list's ↑. A field's own shortcut (the note popup, an
+// edited note) handles it first and marks it handled.
+function pageSendShortcut(e, send) {
+  if (e.defaultPrevented || e.isComposing || e.repeat || e.key !== 'Enter') return;
+  if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || !agentHost) return;
+  const t = e.target;
+  if (t && t.closest && t.closest('input, textarea, [contenteditable]')) return;
+  e.preventDefault();
+  send();
+}
+window.addEventListener('keydown', (e) => pageSendShortcut(e, () => {
+  if (lastComments.length) sendAllComments();
+  else flash('No open comment to send');
+}));
 function sendAllComments(saved) {
   if (!agentHost || sending) return;
   sending = new Map(lastComments.map((c) => [c.id, c.note]));
@@ -349,7 +363,7 @@ onAgent = (answer) => {
   if (!answer) {
     const ask = document.getElementById('askclaude');
     ask.replaceChildren(document.querySelector('#popsend svg').cloneNode(true), ' Send all');
-    ask.title = 'Send all open comments to the agent';
+    ask.title = 'Send all open comments to the agent (Ctrl/⌘+⏎)';
     document.getElementById('popnote').placeholder =
       'Describe the change you want… (⇧⏎ to save, Ctrl/⌘+⏎ to send, Esc to cancel)';
   } else {

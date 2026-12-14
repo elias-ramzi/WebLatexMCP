@@ -11,6 +11,9 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
 
 ### Added
 
+- **Ctrl+Enter sends the open comments from anywhere in the viewer** (Command+Enter on macOS), as
+  the **↑** button does, not only from the note popup. A field's own Ctrl+Enter still comes first.
+
 - **A refused `project_sync` says what each side changes.** When a sync is refused because an
   incoming commit touches a file with uncommitted edits, the message now gives, for each file,
   the lines the local edit changes and the lines the incoming commits change, with their counts,
