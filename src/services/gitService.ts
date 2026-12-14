@@ -2838,6 +2838,40 @@ export class GitService {
     };
   }
 
+  /**
+   * For each of `paths`, the zero-context patch of the uncommitted edit (working tree against
+   * HEAD) and of the incoming commits (HEAD against `origin/<branch>`), for the pull refusal's
+   * per-file detail (`src/lib/pullCollision.ts`). Read after `syncPull`'s fetch, so
+   * `origin/<branch>` is what the refused fast-forward would have taken. No textconv: its lines
+   * are not the file's, and the refusal gives line numbers.
+   */
+  async collisionPatches(
+    dir: string,
+    paths: string[],
+  ): Promise<{
+    upstream: string;
+    files: Array<{ path: string; local: string; incoming: string }>;
+  }> {
+    const git = simpleGit(dir);
+    const upstream = `origin/${await this.currentBranch(git)}`;
+    const flags = [...PLAIN_PATCH_FLAGS, '--no-textconv', '--no-renames', '--unified=0'];
+    const files: Array<{ path: string; local: string; incoming: string }> = [];
+    for (const p of paths) {
+      const local = await git.raw(['--literal-pathspecs', 'diff', ...flags, 'HEAD', '--', p]);
+      const incoming = await git.raw([
+        '--literal-pathspecs',
+        'diff',
+        ...flags,
+        'HEAD',
+        upstream,
+        '--',
+        p,
+      ]);
+      files.push({ path: p, local, incoming });
+    }
+    return { upstream, files };
+  }
+
   /** Ahead/behind counts vs the upstream for a clone directory. */
   async aheadBehind(dir: string): Promise<{ branch: string; ahead: number; behind: number }> {
     return this.aheadBehindOf(simpleGit(dir));

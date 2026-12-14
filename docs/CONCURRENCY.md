@@ -501,6 +501,15 @@ is, but not for `project_sync`, whose blocking set is the paths an incoming comm
 would overwrite, tracked or untracked — a strict subset no `status` field reproduces. A message two
 tools share may only assert what is true for both.
 
+The pull refusal also says, for each modified file it names, which lines the uncommitted
+edit changes and which the incoming commits change, both in the committed file's line
+numbers, and whether they meet (`src/lib/pullCollision.ts`). Lines that are separate
+mean committing the file and running `push` should take both; lines that touch or adjoin
+mean that push will stop with a conflict. That is a forecast, and the push's rebase
+decides. The refusal names the edit's author only when it is sure: this session, or no
+open session at all, meaning an ended session left the edit or it was made outside the
+server. When a live peer may hold the file, the attribution above speaks for it.
+
 `project_sync` takes the same per-project lock every mutating tool does, so a peer's
 write never interleaves with a fast-forward pull — and a peer waiting on that lock gives
 up after 30 seconds, so a sync that fetches for longer costs it one refused call rather

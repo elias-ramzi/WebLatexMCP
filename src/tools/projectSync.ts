@@ -5,6 +5,7 @@ import { errorResult } from '../lib/errors.js';
 import { toPosixOut } from '../lib/paths.js';
 import type { SyncResult } from '../services/gitService.js';
 import { enrichPullRefusal } from '../lib/peerRefusal.js';
+import { describePullCollision } from '../lib/pullCollision.js';
 import { strippedCredentialsNoteFor } from '../lib/gitUrlCredentials.js';
 import { planSyncRegistration } from '../lib/syncRegistration.js';
 import { quoteId } from '../lib/projectId.js';
@@ -261,14 +262,10 @@ export function registerProjectSync(server: McpServer, ctx: AppContext): void {
                   : {},
               );
             } catch (err) {
-              throw withNotes(
-                await enrichPullRefusal(
-                  { sessions: ctx.sessions, shadows: ctx.shadows, git: ctx.git },
-                  cfg.id,
-                  dir,
-                  err,
-                ),
-              );
+              const deps = { sessions: ctx.sessions, shadows: ctx.shadows, git: ctx.git };
+              // The lines each side changes and whose edit it is, then the live peers' part.
+              const described = await describePullCollision(deps, cfg.id, dir, err);
+              throw withNotes(await enrichPullRefusal(deps, cfg.id, dir, described));
             }
           }
 

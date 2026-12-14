@@ -11,6 +11,15 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
 
 ### Added
 
+- **A refused `project_sync` says what each side changes.** When a sync is refused because an
+  incoming commit touches a file with uncommitted edits, the message now gives, for each file,
+  the lines the local edit changes and the lines the incoming commits change, with their counts,
+  in the committed file's line numbers. It says whether the two meet: if they don't, committing
+  the file and running `push` should take both; if they do, the push will stop with a conflict.
+  It also says whose the edit is when that is certain: this session's, or no open session's (an
+  ended session left it, or it was made outside the server). Before, the refusal named only the
+  file, and finding that a push would merge cleanly took `status` and two `diff`s.
+
 - **Codex in the web UI chat.** Install and sign in to the Codex CLI on the UI host, then pick
   Codex from the paper's agent menu. The UI streams replies, shows tool results and approvals,
   and resumes the Codex thread. It connects to the paper's shared MCP server automatically.
