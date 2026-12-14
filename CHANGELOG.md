@@ -266,6 +266,11 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
 
 ### Fixed
 
+- **Live mode builds a file saved while its first build runs.** On macOS, `tsc --watch` started
+  listening to a file only once that first build was over, so a save made meanwhile never reached
+  it: the UI ran the old code until the file was saved again. The build on save now watches each
+  file's folder, which catches such a save and costs nothing while idle. This was also why a
+  `BuildWatcher` test failed now and then: it saved the moment the first build ended.
 - **A PDF comment on text that starts a line is placed in the right file.** The viewer gave
   SyncTeX the selection's top-left corner. When a line begins at the margin, the first glyph's ink
   starts just left of the line's box, so that point fell outside the line, and SyncTeX answered

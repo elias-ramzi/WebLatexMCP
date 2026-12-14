@@ -118,6 +118,17 @@ export interface BuildState {
  * `tsc --watch` over the live worktree, run by the supervisor so it outlives the UI's restarts.
  * `--noEmitOnError`: a file saved half-written leaves the build that runs alone. A compiler that
  * cannot start or stops is said on the page and never ends the UI (`npm run build` still works).
+ *
+ * `--watchFile useFsEventsOnParentDirectory`: tsc's default watches each file on its own, and on
+ * macOS such a watcher listens only from the next turn of tsc's event loop. tsc makes it as it
+ * reads the file, inside its first compile, and the loop turns only once that compile is over: a
+ * file saved in between was never built (no change reached tsc, which kept the old output until
+ * the next save). A watcher on the file's folder hears it (the test `builds a file saved the
+ * moment the first compile is over`) and costs nothing while idle, where polling
+ * (`fixedPollingInterval`, `priorityPollingInterval`) kept 3–8% of a core busy on this repository.
+ * What is left, on macOS: a save made in the very instant tsc starts watching another folder can
+ * still be missed (Node remakes its one FSEvents stream for it). tsc does so as it starts, and
+ * right after its first compile for an `include`d folder; the next save is built.
  */
 export class BuildWatcher {
   state: BuildState = { errors: 0 };
@@ -184,16 +195,21 @@ export class BuildWatcher {
   }
 }
 
+/** What `node` runs for the build on save in `dir` (see `BuildWatcher` for each option). */
+export function tscWatchArgs(dir: string): string[] {
+  return [
+    path.join(dir, 'node_modules', 'typescript', 'bin', 'tsc'),
+    ...['-p', 'tsconfig.build.json', '--watch', '--noEmitOnError', '--preserveWatchOutput'],
+    ...['--watchFile', 'useFsEventsOnParentDirectory', '--pretty', 'false'],
+  ];
+}
+
 function defaultTsc(dir: string): ChildProcess {
-  return spawn(
-    process.execPath,
-    [
-      path.join(dir, 'node_modules', 'typescript', 'bin', 'tsc'),
-      ...['-p', 'tsconfig.build.json', '--watch', '--noEmitOnError', '--preserveWatchOutput'],
-      ...['--pretty', 'false'],
-    ],
-    { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true },
-  );
+  return spawn(process.execPath, tscWatchArgs(dir), {
+    cwd: dir,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    windowsHide: true,
+  });
 }
 
 /** What a build needs at its root to run the UI: its code, the page, and the plugin its chats load. */
