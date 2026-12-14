@@ -253,6 +253,12 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
 
 ### Fixed
 
+- **A message sent while the agent starts no longer shows twice in the web UI.** The page
+  checks for new items twice just after a send, beside its regular check; while the agent was
+  starting, answers came slowly, two checks asked for the same items, and both added them. The
+  conversation itself held the message once (a reload showed it once). A check that comes back
+  after another has moved on is now dropped.
+
 - **A session on protocol 2026-07-28 no longer loses its state about six minutes in.** The proxy
   keeps its session open on the shared server by holding a request open (`GET /hold`), on which
   the server sent nothing; Node's `fetch` drops a response that stays silent for 5 minutes, so the
