@@ -11,6 +11,15 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
 
 ### Added
 
+- **Gemini & Antigravity MCP setup, integration tests, and smoke check.** The
+  [Gemini & Antigravity guide](docs/install/gemini.md) now documents Google Antigravity
+  (`agy mcp add`, `~/.gemini/config/mcp_config.json`, `<workspace>/.agents/mcp_config.json`)
+  alongside Gemini CLI and Gemini Code Assist. Verified end-to-end in both shared-server and
+  standalone modes via `scripts/check-antigravity-mcp.mjs` and covered in CI by
+  `test/integration/geminiAntigravity.test.ts` (stdio handshake, dialect-free tool schemas,
+  `guide://` resources, `list_skills`, local project `register_project`/`edit_file`/`read_file`,
+  and `WEB_LATEX_MCP_PROJECTS` env registration). Gemini moves from Pending to Works with.
+
 - **Codex MCP setup and smoke check.** The [Codex guide](docs/install/codex.md) documents
   stdio registration. The smoke check uses Codex's MCP client to discover tools, register a
   temporary local project, and read a LaTeX file in shared-server or standalone mode.
