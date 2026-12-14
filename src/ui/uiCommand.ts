@@ -458,7 +458,8 @@ export async function runUi(args: string[], io: UiIo): Promise<number> {
   const off = Object.values(agents).filter((a) => !a.ok);
   if (off.length === 1) io.err(`web-latex-mcp ui: ${off[0]!.label} chat is off: ${off[0]!.error}\n`);
   else if (off.length > 1) {
-    io.err('web-latex-mcp ui: every chat agent is off: ' +
+    const all = off.length === Object.keys(agents).length;
+    io.err(`web-latex-mcp ui: ${all ? 'every chat agent is' : 'these chat agents are'} off: ` +
       off.map((a) => `${a.label}: ${a.error}`).join('; ') + '\n');
   }
   if (parsed.open) await openBrowser(url);
