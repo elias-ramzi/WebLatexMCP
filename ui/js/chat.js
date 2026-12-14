@@ -447,7 +447,9 @@ function syncDown() {
 function pollSoon() { for (const ms of [150, 500]) setTimeout(() => pollChat(), ms); }
 
 export async function pollChat(first) {
-  const paper = chat.paper, gen = chat.gen;
+  // `from`: polls overlap (pollSoon's two beside the timer's, slow answers while an agent starts). One that comes
+  // back after another moved the offset holds the same items again, and would show them twice.
+  const paper = chat.paper, gen = chat.gen, from = chat.offset;
   if (!paper) return;
   clearTimeout(chat.timer);
   /** @type {any} */
@@ -462,7 +464,7 @@ export async function pollChat(first) {
     }
     return;
   }
-  if (gen !== chat.gen) return;
+  if (gen !== chat.gen || from !== chat.offset) return;
   if (r.restart && chat.offset > 0) { $("#c-log").replaceChildren(); chat.tools.clear(); }
   chat.epoch = r.epoch;
   const sc = $("#c-scroll");
