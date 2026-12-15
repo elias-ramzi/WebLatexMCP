@@ -13,7 +13,7 @@ import {
   utimes,
   writeFile,
 } from 'node:fs/promises';
-import type { ChildProcess } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import {
   CHILD_ENV,
   DevReloader,
@@ -38,11 +38,12 @@ import {
   liveStatus,
   liveSystemPrompt,
   prepareLive,
+  tscWatchArgs,
   type BuildState,
   type LiveRun,
 } from '../../src/ui/liveMode.js';
 import { execCapture } from '../../src/lib/exec.js';
-import { existsSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
 
 const dirs: string[] = [];
 afterEach(async () => {
@@ -436,7 +437,12 @@ describe('BuildWatcher', () => {
     });
   });
 
-  it('builds on save with the real compiler, and writes nothing on a type error', async () => {
+  /**
+   * A project of one file, `src/a.ts`, built to `dist/` by the real compiler. Named in `files`, not
+   * found by `include`: tsc starts watching an `include`d folder once its first compile is over,
+   * and on macOS a save made in that same instant can be lost (`BuildWatcher`'s note).
+   */
+  async function tsProject(): Promise<{ dir: string; src: string; out: string }> {
     const dir = await tmp();
     await mkdir(path.join(dir, 'src'));
     await symlink(path.resolve('node_modules'), path.join(dir, 'node_modules'), 'junction');
@@ -444,12 +450,16 @@ describe('BuildWatcher', () => {
       path.join(dir, 'tsconfig.build.json'),
       JSON.stringify({
         compilerOptions: { outDir: 'dist', rootDir: 'src', types: [], strict: true },
-        include: ['src'],
+        files: ['src/a.ts'],
       }),
     );
     const src = path.join(dir, 'src', 'a.ts');
-    const out = path.join(dir, 'dist', 'a.js');
     await writeFile(src, 'export const a: number = 1;\n');
+    return { dir, src, out: path.join(dir, 'dist', 'a.js') };
+  }
+
+  it('builds on save with the real compiler, and writes nothing on a type error', async () => {
+    const { dir, src, out } = await tsProject();
     const w = new BuildWatcher(dir, () => undefined);
     try {
       await w.start();
@@ -462,6 +472,43 @@ describe('BuildWatcher', () => {
       await writeFile(src, 'export const a: number = 3;\n');
       await expect.poll(() => w.state.errors, { timeout: 30_000 }).toBe(0);
       expect(await readFile(out, 'utf8')).toContain('a = 3');
+    } finally {
+      w.stop();
+    }
+  }, 90_000);
+
+  it('builds a file saved the moment the first compile is over', async () => {
+    // The save comes as soon as tsc says "Found 0 errors", which is before its event loop turns:
+    // with --extendedDiagnostics tsc goes on printing figures for some milliseconds more, so the
+    // save lands in that instant. tsc's default watcher, which listens from that turn only, never
+    // saw it (no second compile came); the test above saves there too, and failed now and then.
+    const { dir, src, out } = await tsProject();
+    let said = '';
+    let saved = false;
+    const w = new BuildWatcher(
+      dir,
+      () => undefined,
+      (d) => {
+        const tsc = spawn(process.execPath, [...tscWatchArgs(d), '--extendedDiagnostics'], {
+          cwd: d,
+          stdio: ['ignore', 'pipe', 'pipe'],
+          windowsHide: true,
+        });
+        tsc.stdout?.on('data', (text: Buffer) => {
+          said += String(text);
+          if (saved || !/Found 0 errors\. Watching for file changes\./.test(said)) return;
+          saved = true;
+          writeFileSync(src, "export const a: number = 'two';\n");
+        });
+        return tsc;
+      },
+    );
+    try {
+      await w.start();
+      expect(saved).toBe(true);
+      await expect.poll(() => w.state.errors, { timeout: 30_000 }).toBe(1);
+      expect(w.state.first).toMatch(/^src\/a\.ts\(1,14\): error TS2322/);
+      expect(await readFile(out, 'utf8')).toContain('a = 1');
     } finally {
       w.stop();
     }
