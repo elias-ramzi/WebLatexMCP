@@ -191,7 +191,7 @@ jobs:
       # can't find the format file `pdflatex.fmt'", while a cold one, as in the PR that bumped it,
       # passed. To move to v2, see it pass on a run that says "Cache hit".
       - name: Set up TeX Live
-        uses: awalsh128/cache-apt-pkgs-action@553a35bb8ebd9fcabcb1c9451aa4c98e1b4ca8a9 # v1.6.3
+        uses: awalsh128/cache-apt-pkgs-action@9b0ebd2696a96af6cadc7d8863f1facc97353a82 # v2.0.4
         with:
           packages: latexmk texlive-latex-base texlive-latex-recommended texlive-fonts-recommended texlive-pictures texlive-xetex
           version: 1.2
