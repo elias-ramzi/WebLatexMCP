@@ -14,9 +14,18 @@ const LINK_SRC = "(?<![\\w/])https?://[^\\s<>\"'`]+|(?<![\\w/.@:-])" + LOCAL_HOS
 const LINK_RE = new RegExp(LINK_SRC, "g");
 const LINK_WHOLE_RE = new RegExp("^(?:https?://\\S+|" + LOCAL_HOST + ":\\d{2,5}(?:/\\S*)?)$");
 const PR_URL_RE = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)/;
-// a code span, a [text](url), an <url>, or a bare link
+// Math, left as written: $$...$$, \[...\], \(...\), and $...$ on one line; never across a code span or an address.
+// Amounts ("$5 and $6", "5$, 10$") and shell variables have dollars too: one before a number and a word does not open,
+// one after a digit opens only before a letter or a command ("2$x$"); one before a digit, or at the start of a word
+// ("**$A** and **$B**"), does not close.
+const MATH_SRC = "(?<!\\\\)(?:" + [
+  /\$\$(?:(?!:\/\/)[^`])+?\$\$/, /\\\[(?:(?!:\/\/)[^`])+?\\\]/, /\\\((?:(?!:\/\/)[^`])+?\\\)/,
+  new RegExp(/(?:(?<!\d)|(?=\$[a-zA-Z\\{^_]))\$(?!\s|\d[\d.,]*\s+[*_]*[a-zA-Z]{2})/.source +
+    /(?:\\.|(?!:\/\/)[^$`\n\\])+(?<!\s)\$(?!\d|(?<=\s[*_(]+\$)[\w\\])/.source),
+].map((r) => r.source).join("|") + ")";
+// a code span, a [text](url), an <url>, math, or a bare link
 const INLINE_RE = new RegExp("`([^`\\n]+)`|\\[([^\\]\\n]+)\\]\\(((?:https?://|" + LOCAL_HOST +
-  ":\\d)[^\\s)]*)\\)|<((?:https?://|" + LOCAL_HOST + ":\\d)[^\\s<>]*)>|" + LINK_SRC, "g");
+  ":\\d)[^\\s)]*)\\)|<((?:https?://|" + LOCAL_HOST + ":\\d)[^\\s<>]*)>|(" + MATH_SRC + ")|" + LINK_SRC, "g");
 function linkTrim(u) {
   for (;;) {
     const c = u.slice(-1);
@@ -65,8 +74,8 @@ function linkNodes(text, chips) {
   return out;
 }
 function mdInline(s, noLinks) {
-  // links and code spans are cut out first (so that "**" around a link or "_" inside one stays as it is), and the
-  // text between them escaped
+  // links, code spans and math are cut out first (so that "**" around a link or "_" inside one stays as it is), and
+  // the text between them escaped
   s = String(s).replace(/\u0000/g, "");
   const keep = [];
   const put = (html) => { keep.push(html); return "\u0000" + (keep.length - 1) + "\u0000"; };
@@ -78,7 +87,7 @@ function mdInline(s, noLinks) {
       const c = m[1].trim();
       html = "<code>" + esc(m[1]) + "</code>";
       if (!noLinks && LINK_WHOLE_RE.test(c) && !c.includes("…")) html = linkHtml(c, html);
-    } else if (noLinks) {
+    } else if (noLinks || m[5] != null) {
       html = esc(m[0]);
     } else if (m[2] != null) {
       const href = linkHref(m[3]);
@@ -112,6 +121,18 @@ function md(text) {
   let i = 0;
   const isList = (l) => /^\s*([-*+]|\d+[.)])\s+/.test(l);
   const blockStart = (l) => /^\s*(```|~~~|#{1,6}\s|>|\|)/.test(l) || isList(l) || /^\s*([-*_])(\s*\1){2,}\s*$/.test(l);
+  // the last line of the math that a line opens (that line if none): a "+ b" inside $$...$$ is not a list
+  const mathEnd = (at) => {
+    if (!/\$\$|\\[[(]/.test(lines[at])) return at;
+    let j = at, end = lines[at].length;
+    while (j < lines.length && lines[j].trim()) j++;
+    const s = lines.slice(at, j).join("\n");
+    for (const m of s.matchAll(INLINE_RE)) {
+      if (m.index >= end) break;
+      end = Math.max(end, (s + "\n").indexOf("\n", m.index + m[0].length));
+    }
+    return at + s.slice(0, end).split("\n").length - 1;
+  };
   while (i < lines.length) {
     const line = lines[i];
     let m;
@@ -155,7 +176,9 @@ function md(text) {
       // a list, with its nested lists: indentation decides the level
       const items = [];
       while (i < lines.length && (isList(lines[i]) || (lines[i].trim() && /^\s{2,}/.test(lines[i]) && items.length))) {
-        const l = lines[i++];
+        const end = mathEnd(i);
+        let l = lines[i++];
+        while (i <= end) l += " " + lines[i++].trim();
         const lm = l.match(/^(\s*)([-*+]|\d+[.)])\s+(.*)$/);
         if (lm) items.push({ indent: lm[1].replace(/\t/g, "    ").length, ordered: /\d/.test(lm[2]),
           start: parseInt(lm[2], 10), text: lm[3] });
@@ -178,8 +201,12 @@ function md(text) {
       continue;
     }
     const para = [];
-    while (i < lines.length && lines[i].trim() && (!para.length || !blockStart(lines[i]))) para.push(lines[i++]);
-    html.push("<p>" + para.map(mdInline).join("<br>") + "</p>");
+    while (i < lines.length && lines[i].trim() && (!para.length || !blockStart(lines[i]))) {
+      const end = mathEnd(i) + 1;
+      para.push(lines.slice(i, end).join("\n"));
+      i = end;
+    }
+    html.push("<p>" + para.map((l) => mdInline(l)).join("\n").replace(/\n/g, "<br>") + "</p>");
   }
   return html.join("");
 }
