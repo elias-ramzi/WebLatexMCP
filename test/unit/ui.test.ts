@@ -207,6 +207,17 @@ describe('chat items', () => {
     ).toEqual([{ k: 'note', text: 'x', t: now.toISOString() }]);
   });
 
+  it('names the agent that hit the turn limit', () => {
+    expect(itemsFromMessage({ type: 'result', subtype: 'error_max_turns' }, now)).toEqual([
+      { k: 'note', text: 'Claude stopped: it reached the limit of turns.', t: now.toISOString() },
+    ]);
+    expect(
+      itemsFromMessage({ type: 'result', subtype: 'error_max_turns' }, now, 'Mistral'),
+    ).toEqual([
+      { k: 'note', text: 'Mistral stopped: it reached the limit of turns.', t: now.toISOString() },
+    ]);
+  });
+
   it('cuts long inputs, names tools and commands', () => {
     const big = clipInput({ content: 'x'.repeat(MAX_INPUT_VALUE_CHARS + 10), n: 2 });
     expect(String(big.content)).toMatch(/10 more characters not shown/);

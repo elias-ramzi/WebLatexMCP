@@ -15,6 +15,11 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
   low / medium / high / xhigh / max for Mistral, sent to the API as `reasoning_effort` for the
   reasoning-capable models.
 
+### Fixed
+
+- **The turn-limit note names the agent that stopped**: it said "Claude stopped" even when the
+  Mistral (or Codex) agent hit the limit of turns.
+
 - **`server_info` names the token variables that are set** (`tokenVariablesSet`):
   `WEB_LATEX_MCP_TOKEN`, `GITHUB_TOKEN`, `GITLAB_TOKEN`, `OVERLEAF_GIT_TOKEN`, names only, never
   values. After a Claude Desktop extension update, it shows whether the tokens entered in the
