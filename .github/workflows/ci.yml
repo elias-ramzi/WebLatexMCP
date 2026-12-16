@@ -186,10 +186,8 @@ jobs:
       # lastpage or lipsum.) Cached with
       # cache-apt-pkgs-action so warm runs restore the .debs instead of re-downloading; bump
       # `version` to bust the cache.
-      # Held at v1 (dependabot.yml ignores its majors): what v2.0.3 restores lacks the fmtutil.cnf
-      # entries `fmtutil-sys` below rebuilds the formats from, so every warm run failed with "I
-      # can't find the format file `pdflatex.fmt'", while a cold one, as in the PR that bumped it,
-      # passed. To move to v2, see it pass on a run that says "Cache hit".
+      # A cold run and a warm one ("Cache hit") take different paths through the next two steps;
+      # a change to either must pass both (bump `version` to see a cold one).
       - name: Set up TeX Live
         uses: awalsh128/cache-apt-pkgs-action@9b0ebd2696a96af6cadc7d8863f1facc97353a82 # v2.0.4
         with:
@@ -204,8 +202,15 @@ jobs:
       # `/usr/bin/bibtex` itself: texlive-binaries ships only `bibtex.original` and its post-install
       # makes the command an update-alternatives link, so a cache hit has no `bibtex` and latexmk
       # stops at the bibliography step with no .blg.
+      # First the tex-common triggers v2 does not replay: fmtutil.cnf, updmap.cfg and language.dat
+      # are generated from each package's fragments under /var/lib/tex-common, so a warm v2 run had
+      # an empty fmtutil.cnf, built no format at all, and every compile failed with "I can't find
+      # the format file `pdflatex.fmt'". On a cold run they only regenerate the same files.
       - name: Refresh TeX Live databases
         run: |
+          sudo update-fmtutil
+          sudo update-updmap --quiet
+          sudo update-language
           sudo mktexlsr
           sudo updmap-sys
           sudo fmtutil-sys --all
@@ -213,5 +218,6 @@ jobs:
             sudo update-alternatives --install /usr/bin/bibtex bibtex /usr/bin/bibtex.original 100
           fi
           bibtex --version | head -1
+          test -s /var/lib/texmf/web2c/pdftex/pdflatex.fmt
       - run: npm ci
       - run: npm run test:smoke
