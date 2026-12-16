@@ -144,7 +144,7 @@ export interface SdkMessageLike {
  * The items one SDK message adds to the conversation (often none). A subagent's own messages
  * (`parent_tool_use_id` set) are left out: its call shows as one step, with its report as result.
  */
-export function itemsFromMessage(msg: SdkMessageLike, now = new Date()): ChatItem[] {
+export function itemsFromMessage(msg: SdkMessageLike, now = new Date(), agent = 'Claude'): ChatItem[] {
   const t = now.toISOString();
   if (msg.parent_tool_use_id) return [];
   if (msg.type === 'assistant') {
@@ -189,7 +189,7 @@ export function itemsFromMessage(msg: SdkMessageLike, now = new Date()): ChatIte
     const why =
       msg.errors?.filter(Boolean).join('\n') ||
       (msg.subtype === 'error_max_turns'
-        ? 'Claude stopped: it reached the limit of turns.'
+        ? `${agent} stopped: it reached the limit of turns.`
         : msg.result || 'The turn ended with an error.');
     return [{ k: 'note', text: why, t }];
   }

@@ -492,7 +492,7 @@ class PaperChat {
       }
       if (!this.sawStateEvents) this.turnOver();
     }
-    const items: ChatItem[] = itemsFromMessage(msg);
+    const items: ChatItem[] = itemsFromMessage(msg, undefined, this.mgr.agentLabel(agent));
     await this.mgr.store.append(this.paper, items);
   }
 
@@ -622,6 +622,11 @@ export class ChatManager {
 
   log(line: string): void {
     (this.opts.log ?? ((l: string) => console.error(`[web-latex-mcp ui] ${l}`)))(line);
+  }
+
+  /** The display label of an agent id, for notes the page shows. */
+  agentLabel(id: string): string {
+    return this.backends.get(id)?.label ?? id;
   }
 
   /** The backend a paper chats through, checked it can run now. */
