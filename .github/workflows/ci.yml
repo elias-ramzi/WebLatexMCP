@@ -205,12 +205,17 @@ jobs:
       # First the tex-common triggers v2 does not replay: fmtutil.cnf, updmap.cfg and language.dat
       # are generated from each package's fragments under /var/lib/tex-common, so a warm v2 run had
       # an empty fmtutil.cnf, built no format at all, and every compile failed with "I can't find
-      # the format file `pdflatex.fmt'". On a cold run they only regenerate the same files.
+      # the format file `pdflatex.fmt'". On a cold run they only regenerate the same files. The
+      # language files go through update-language's three generators, called directly: the wrapper
+      # does nothing unless dpkg lists texlive-base as configured, which a v2 restore does not, and
+      # without language.dat.lua the LuaTeX formats fail to build.
       - name: Refresh TeX Live databases
         run: |
           sudo update-fmtutil
           sudo update-updmap --quiet
-          sudo update-language
+          sudo update-language-dat
+          sudo update-language-def
+          sudo update-language-lua
           sudo mktexlsr
           sudo updmap-sys
           sudo fmtutil-sys --all
