@@ -205,20 +205,21 @@ jobs:
       # First the tex-common triggers v2 does not replay: fmtutil.cnf, updmap.cfg and language.dat
       # are generated from each package's fragments under /var/lib/tex-common, so a warm v2 run had
       # an empty fmtutil.cnf, built no format at all, and every compile failed with "I can't find
-      # the format file `pdflatex.fmt'". On a cold run they only regenerate the same files. The
-      # language files go through update-language's three generators, called directly: the wrapper
-      # does nothing unless dpkg lists texlive-base as configured, which a v2 restore does not, and
-      # without language.dat.lua the LuaTeX formats fail to build.
+      # the format file `pdflatex.fmt'". On a cold run they only regenerate the same files.
+      # update-language exits doing nothing unless `dpkg-query` reports texlive-base "install ok
+      # installed", and v2 registers nothing it restores with dpkg (texlive-base reads `un`), with
+      # no option to skip the check. So a copy runs with that one test turned off: the script reads
+      # only the restored /var/lib/tex-common/hyphen-cnf fragments and runs no other program.
+      # Without language.dat.lua the LuaTeX formats fail to build. The `test -s` lines make a
+      # tex-common release that rewords the check fail here, not in the smokes.
       - name: Refresh TeX Live databases
         run: |
-          dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' tex-common texlive-base texlive-binaries || true
-          sudo dpkg --configure -a
-          dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' tex-common texlive-base texlive-binaries || true
           sudo update-fmtutil
           sudo update-updmap --quiet
-          sudo update-language-dat
-          sudo update-language-def
-          sudo update-language-lua
+          sed 's/\$stat ne "install ok installed"/0/' /usr/sbin/update-language > "$RUNNER_TEMP/update-language"
+          sudo perl "$RUNNER_TEMP/update-language"
+          test -s /var/lib/texmf/tex/generic/config/language.dat
+          test -s /var/lib/texmf/tex/generic/config/language.dat.lua
           sudo mktexlsr
           sudo updmap-sys
           sudo fmtutil-sys --all
