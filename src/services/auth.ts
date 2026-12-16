@@ -202,6 +202,16 @@ export class CredentialResolver {
     }
   }
 
+  /**
+   * The standard token variables (`standardTokenEnvNames`) that hold a value for this scope, the
+   * overlay's included: names only, never values. A blank one counts as unset, as `resolve` reads
+   * it. A per-project `tokenEnv` is not listed (it belongs to one registration), nor are tokens
+   * from `gh` or the credential helper, which are asked only when a remote operation needs one.
+   */
+  setTokenVariables(): string[] {
+    return standardTokenEnvNames().filter((name) => this.tokenVar(name) !== undefined);
+  }
+
   /** Every token that could appear in output, so error/redaction covers all providers. */
   allSecrets(): string[] {
     const secrets = new Set<string>([...(this.base?.allSecrets() ?? []), ...this.seenTokens]);

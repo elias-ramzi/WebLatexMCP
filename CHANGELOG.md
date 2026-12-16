@@ -11,6 +11,12 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
 
 ### Added
 
+- **`server_info` names the token variables that are set** (`tokenVariablesSet`):
+  `WEB_LATEX_MCP_TOKEN`, `GITHUB_TOKEN`, `GITLAB_TOKEN`, `OVERLEAF_GIT_TOKEN`, names only, never
+  values. After a Claude Desktop extension update, it shows whether the tokens entered in the
+  extension's settings survived the reinstall. Claude Desktop does not document whether they do,
+  and users have reported them being dropped (#243).
+
 - **`search_files` takes `paths`**, up to 20 files or folders to search, such as the abstract's
   `main.tex`, a figure and the introduction at once. An entry that names no listed file is
   returned in `pathsNotFound` and named in `note`, never reported as "no match". Before, only one
@@ -265,6 +271,12 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
   `extract_text` and `pdf_geometry`.
 
 ### Fixed
+
+- **`update_server` no longer promises that the extension restarts on the new version.** After
+  the install prompt, its advice and the install docs now say to check with `server_info`. If the
+  old version still runs, quit and reopen Claude Desktop. If the token or workspace settings were
+  reset, enter them again. Claude Desktop documents neither the restart nor kept settings (#243).
+  `docs/versioning.md` describes how to check both on real hardware before the next release.
 
 - **Live mode builds a file saved while its first build runs.** On macOS, `tsc --watch` started
   listening to a file only once that first build was over, so a save made meanwhile never reached

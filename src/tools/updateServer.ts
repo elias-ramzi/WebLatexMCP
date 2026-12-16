@@ -71,8 +71,10 @@ export function registerUpdateServer(server: McpServer, ctx: AppContext): void {
         'fetch it. In the Claude Desktop extension, install downloads the release’s ' +
         `${BUNDLE_ASSET}, verifies it (SHA-256 digest published by GitHub, size, zip signature; ` +
         'a release without a digest is refused) and opens it, so Claude Desktop shows its install ' +
-        'prompt: the user confirms the update there, and the extension restarts on the new ' +
-        'version. Nothing is installed without that confirmation. For an npm or git-checkout ' +
+        'prompt: the user confirms the update there. Nothing is installed without that ' +
+        'confirmation. Afterwards, server_info shows whether the new version runs (if not, quit ' +
+        'and reopen Claude Desktop) and whether the extension’s token settings were kept ' +
+        '(tokenVariablesSet); neither is guaranteed by Claude Desktop. For an npm or git-checkout ' +
         'install, nothing is downloaded and the result says what to run. When the running ' +
         'version cannot be compared with the latest (a pre-release build, or `unknown`), ' +
         'nothing is downloaded either and the result gives advice. Reaches github.com, ' +
@@ -146,8 +148,13 @@ export function registerUpdateServer(server: McpServer, ctx: AppContext): void {
         // It sits under the temp dir, which the environment names, so it is quoted and escaped.
         const shownPath = quoteId(bundlePath);
         const advice = bundle.opened
-          ? 'Confirm the update in the Claude Desktop prompt. The extension restarts on the new ' +
-            'version; call server_info afterwards to confirm it. ' +
+          ? // Claude Desktop documents neither a restart onto the new version nor that the
+            // extension's settings survive a reinstall, and users report both failing
+            // (modelcontextprotocol/mcpb#304), so the advice names the check, not a promise (#243).
+            'Confirm the update in the Claude Desktop prompt, then call server_info: it should ' +
+            `report v${check.latestVersion} (if not, quit and reopen Claude Desktop), and ` +
+            'tokenVariablesSet and the workspace show whether the extension’s settings were kept ' +
+            '(if not, enter them again under Settings → Extensions). ' +
             // The OS can accept the open without Claude Desktop handling it (no .mcpb handler:
             // an "Open with" dialog), so the by-hand route is named here too.
             `If no install prompt appears, drag ${shownPath} onto the Claude Desktop window ` +

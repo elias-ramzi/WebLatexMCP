@@ -49,6 +49,34 @@ Releases merge from `dev` into `main` — a required CI gate (`only-dev-into-mai
    tag. Pushing a `v*` tag triggers `publish.yml`, which runs the gate and publishes to npm; it fails fast
    if the tag does not match `package.json`, which is why step 2 keeps the manifests in lock-step.
 
+## Checking the extension update on real hardware
+
+`update_server` can download and verify a bundle anywhere, but only a real Claude Desktop shows
+whether opening it installs the update, runs the new version, and keeps the extension's settings
+(issue #243, items 9–10). Claude Desktop documents none of the three. Run the check on **macOS** and
+**Windows** and record the results under [Update](install/desktop-extension.md#update).
+
+You don't have to wait for a release: install a local bundle that reports a version **below** the
+latest release, and `update_server` offers the real release as its update.
+
+1. In a checkout, set `version` in `package.json` and `manifest.json` to one below the latest release
+   (e.g. `0.8.99` while `v0.9.0` is the latest), run `npm run bundle`, and install the resulting
+   `web-latex-mcp.mcpb` in Claude Desktop. Don't commit the version change: the version-agreement test
+   is meant to catch it.
+2. In the extension's settings, enter a throwaway value for the GitHub token, **leave the Overleaf
+   token blank**, and pick a non-default workspace. The blank one checks that an unset field does not
+   read as set (`token variables set` must not list `OVERLEAF_GIT_TOKEN`), which the after-update
+   check relies on.
+3. Ask Claude to run `server_info`. Note the version (`0.8.99`), `token variables set` and `workspace`.
+4. Ask Claude to run `update_server` with `install: true`. Check that the install prompt appears, then
+   confirm it.
+5. Run `server_info` again, without restarting Claude Desktop first. Is the new version running? Then
+   quit and reopen Claude Desktop if it is not. Are the token variables and the workspace unchanged?
+
+Record per OS: the Claude Desktop version, whether the prompt appeared, whether the new version ran
+with or without a restart, and whether the settings survived. If they didn't, the Update section
+already tells users to enter them again: say there that this has been seen, not only reported.
+
 ## Keeping `dev` a superset of `main` (post-release back-merge)
 
 Merging the release PR adds a merge commit to `main` that `dev` does not have. Because `main` requires

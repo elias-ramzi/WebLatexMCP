@@ -61,10 +61,21 @@ Ask Claude from any chat:
 Claude calls [`update_server`](../tools.md), which compares the running version with the
 [latest release](https://github.com/elias-ramzi/WebLatexMCP/releases/latest). With `install: true` it
 downloads `web-latex-mcp.mcpb`, checks it against the SHA-256 digest GitHub publishes for that file,
-and opens it. Claude Desktop then shows its usual install prompt. **Confirm it there**, and the
-extension restarts on the new version (`server_info` reports which one is running). The shared
-server it relays to is replaced by the new version at once when no other session uses it, or as
-soon as the last one ends (`server_info` shows `restartPending` meanwhile). If the bundle
+and opens it. Claude Desktop then shows its usual install prompt. **Confirm it there.**
+
+Then check the update took, by asking Claude to run `server_info`:
+
+- **Version.** It should report the new version. If it still reports the old one, quit Claude
+  Desktop completely and reopen it.
+- **Settings.** `token variables set` should still list `OVERLEAF_GIT_TOKEN` and/or `GITHUB_TOKEN`
+  if you entered those tokens, and `workspace` should still be your folder. If either was reset,
+  enter it again under Settings → Extensions → WebLatexMCP. Have your tokens at hand before you
+  update: Claude Desktop does not document whether an extension's settings survive a reinstall, and
+  users have reported them being dropped
+  ([modelcontextprotocol/mcpb#304](https://github.com/modelcontextprotocol/mcpb/issues/304)).
+
+The shared server the extension relays to is replaced by the new version at once when no other
+session uses it, or as soon as the last one ends (`server_info` shows `restartPending` meanwhile). If the bundle
 could not be opened automatically, or no install prompt appears, drag the file whose path the tool
 gives onto the Claude Desktop window.
 

@@ -63,6 +63,17 @@ const outputSchema = {
         "They do not apply here: set them in the shared server's own environment. Names only, " +
         'never values. Absent when there are none.',
     ),
+  tokenVariablesSet: z
+    .array(z.string())
+    .describe(
+      'Which of the standard token variables (WEB_LATEX_MCP_TOKEN, GITHUB_TOKEN, GITLAB_TOKEN, ' +
+        'OVERLEAF_GIT_TOKEN) hold a value for this session. Names only, never values. Empty does ' +
+        'not mean git has no credential: a per-project tokenEnv, `gh` and the git credential ' +
+        'helper are asked only when a remote operation needs a token. For the Desktop extension, ' +
+        'the tokens entered in its settings arrive as OVERLEAF_GIT_TOKEN and GITHUB_TOKEN, so ' +
+        'comparing this list before and after an update shows whether those settings were kept ' +
+        '(unless the shared server was started by hand from a shell that sets the same variable).',
+    ),
   compiler: z
     .string()
     .describe(
@@ -186,7 +197,8 @@ export function registerServerInfo(server: McpServer, ctx: AppContext): void {
         'guide://latex/writing-guide resource are both fixed at startup. It also reports when ' +
         'WEB_LATEX_MCP_REFERENCE_SOURCE holds a value that names no bibliography backend, which ' +
         'is the reason search_references would be refusing an unpinned search while every other ' +
-        'tool works. Use this to confirm which ' +
+        'tool works. It names (never shows) the standard token variables that are set. ' +
+        'Use this to confirm which ' +
         'version of the MCP server is running.',
       inputSchema: {},
       outputSchema,
@@ -215,6 +227,7 @@ export function registerServerInfo(server: McpServer, ctx: AppContext): void {
             ctx.config.ignoredClientEnv && ctx.config.ignoredClientEnv.length > 0
               ? [...ctx.config.ignoredClientEnv]
               : undefined,
+          tokenVariablesSet: ctx.credentials.setTokenVariables(),
           compiler: ctx.config.compiler ?? 'latexmk',
           // Absent, not a default id: nothing is pinned unless the user pinned it, and reporting
           // "dblp" here would describe the fallback order's first try as a choice someone made.
@@ -299,6 +312,11 @@ export function registerServerInfo(server: McpServer, ctx: AppContext): void {
             : '') +
           legacyLine +
           writingGuideLine +
+          `token variables set: ${
+            info.tokenVariablesSet.length > 0
+              ? info.tokenVariablesSet.join(', ')
+              : 'none (gh or the git credential helper may still supply one)'
+          }\n` +
           `compiler: ${info.compiler}\n` +
           `references: ${referencesDetail}${contactDetail}\n` +
           `rewrite mode (default): ${info.rewriteMode}` +

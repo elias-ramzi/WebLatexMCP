@@ -861,9 +861,23 @@ describe('update_server tool', () => {
     const fallback =
       `If no install prompt appears, drag ${quoteId(toPosix(opened[0]!))} onto the Claude ` +
       'Desktop window (or Settings → Extensions → Install Extension).';
-    expect(String(sc.advice)).toContain('Confirm the update in the Claude Desktop prompt.');
+    expect(String(sc.advice)).toContain('Confirm the update in the Claude Desktop prompt');
     expect(String(sc.advice)).toContain(fallback);
     expect(text).toContain(fallback);
+  });
+
+  it('names the after-update check instead of promising a restart or kept settings', async () => {
+    // Claude Desktop documents neither, and users report both failing (#243, mcpb#304): the
+    // advice tells the user how to tell, with server_info, and what to do in each case.
+    const { svc } = await makeService({ fetch: fakeFetch(release('v0.9.0')) });
+    const { sc, text } = await call(await connect(svc), { install: true });
+    const advice = String(sc.advice);
+    expect(advice).not.toMatch(/restarts on the new version/);
+    expect(advice).toContain('call server_info: it should report v0.9.0');
+    expect(advice).toContain('quit and reopen Claude Desktop');
+    expect(advice).toContain('tokenVariablesSet');
+    expect(advice).toContain('enter them again under Settings → Extensions');
+    expect(text).toContain(advice);
   });
 
   it('shows the bundle path POSIX and quoted, in the text and the advice', async () => {

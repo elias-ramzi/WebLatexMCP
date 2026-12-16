@@ -9,6 +9,7 @@ import { WRITING_GUIDE_URI } from '../../src/resources/writingGuide.js';
 import { CONCURRENCY_GUIDE_URI } from '../../src/resources/concurrencyGuide.js';
 import { composeWritingGuide } from '../../src/lib/writingGuide.js';
 import type { AppContext } from '../../src/context.js';
+import { CredentialResolver } from '../../src/services/auth.js';
 import type { Skill } from '../../src/lib/skills.js';
 
 // Registration is *almost* context-free — handlers read the bag lazily — so an empty stand-in
@@ -398,6 +399,7 @@ describe('server_info', () => {
         surfacePdf: true,
         compiler: 'latexmk',
       },
+      credentials: new CredentialResolver({}),
     } as unknown as AppContext;
     const server = createServer(ctx);
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -442,6 +444,7 @@ describe('server_info', () => {
           compiler: 'latexmk',
           legacyWorkspaceRoot: legacy,
         },
+        credentials: new CredentialResolver({}),
       } as unknown as AppContext;
       const server = createServer(ctx);
       const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -482,6 +485,7 @@ describe('server_info', () => {
         surfacePdf: false,
         compiler: 'latexmk',
       },
+      credentials: new CredentialResolver({}),
     } as unknown as AppContext;
     const server = createServer(ctx);
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -506,6 +510,7 @@ describe('server_info', () => {
         extraWritingGuidePath: '/home/user/paper/conventions.md',
         extraWritingGuideLoaded: true,
       },
+      credentials: new CredentialResolver({}),
     } as unknown as AppContext;
     const server = createServer(ctx);
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -533,6 +538,7 @@ describe('server_info', () => {
         extraWritingGuidePath: '/home/user/paper/conventions.md',
         extraWritingGuideLoaded: false,
       },
+      credentials: new CredentialResolver({}),
     } as unknown as AppContext;
     const server = createServer(ctx);
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -561,6 +567,7 @@ describe('server_info', () => {
         rewriteMode: 'off',
         rewriteModeExplicit: false,
       },
+      credentials: new CredentialResolver({}),
     } as unknown as AppContext;
     const server = createServer(ctx);
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -585,6 +592,7 @@ describe('server_info', () => {
         surfacePdf: false,
         compiler: 'latexmk',
       },
+      credentials: new CredentialResolver({}),
     } as unknown as AppContext;
     const server = createServer(ctx);
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -608,6 +616,7 @@ describe('server_info', () => {
         rewriteMode: 'off',
         rewriteModeExplicit: true,
       },
+      credentials: new CredentialResolver({}),
     } as unknown as AppContext;
     const server = createServer(ctx);
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -641,6 +650,7 @@ describe('server_info', () => {
           extraWritingGuidePath: guidePath,
           extraWritingGuideLoaded: true,
         },
+        credentials: new CredentialResolver({}),
       } as unknown as AppContext;
       const server = createServer(ctx);
       const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -682,6 +692,7 @@ describe('server_info', () => {
           extraWritingGuidePath: guidePath,
           extraWritingGuideLoaded: false,
         },
+        credentials: new CredentialResolver({}),
       } as unknown as AppContext;
       const server = createServer(ctx);
       const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
