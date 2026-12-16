@@ -53,6 +53,9 @@ export const MISTRAL_MODELS: AgentModel[] = [
   { id: 'codestral-latest', label: 'Codestral', desc: 'for code' },
 ];
 
+/** Effort levels the page offers for Mistral, sent as the API's `reasoning_effort`. */
+export const MISTRAL_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+
 /** Tools that only read (or compile, which keeps the PDF in step): no card for these. */
 const READ_ONLY_TOOLS = new Set([
   'read_file',
@@ -143,6 +146,7 @@ interface ToolCall {
 class MistralSession implements AgentSession {
   private readonly sessionId: string;
   private readonly model: string;
+  private readonly effort: string;
   private mode: string;
   private mcp: McpTools | undefined;
   private toolDefs: unknown[] = [];
@@ -168,6 +172,7 @@ class MistralSession implements AgentSession {
   ) {
     this.sessionId = ctx.meta.sessionId ?? randomUUID();
     this.model = ctx.meta.model?.trim() || 'mistral-large-latest';
+    this.effort = ctx.meta.effort?.trim() ?? '';
     this.mode = ctx.meta.mode ?? 'default';
     this.history = [{ role: 'system', content: ctx.systemPrompt }, ...rebuildHistory(ctx.history)];
     void this.pump();
@@ -469,6 +474,7 @@ class MistralSession implements AgentSession {
         messages: this.history,
         tools: this.toolDefs,
         stream: true,
+        ...(this.effort ? { reasoning_effort: this.effort } : {}),
       }),
       signal,
     });
@@ -636,6 +642,7 @@ export function mistralBackend(deps: MistralBackendDeps = {}): AgentBackend {
     id: 'mistral',
     label: 'Mistral',
     models: MISTRAL_MODELS,
+    efforts: MISTRAL_EFFORTS,
     unavailable: () => {
       checked ??= Promise.resolve(
         env[API_KEY_VAR]?.trim()

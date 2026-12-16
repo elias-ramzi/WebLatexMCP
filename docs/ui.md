@@ -66,7 +66,8 @@ one (the page still lists the papers and shows their PDFs):
 
 - **Mistral** runs on Mistral's API, with `MISTRAL_API_KEY` set in the environment the UI runs in
   (it is read there and sent only to Mistral), and no extra package. Its tools are the shared
-  server's only.
+  server's only. The **effort** pill sets the API's `reasoning_effort` (low to max), for the
+  reasoning-capable models.
 
 - **Codex** uses the [Codex CLI](https://learn.chatgpt.com/docs/app-server) on the machine running
   the UI. Install a recent Codex CLI, run `codex login` as the user running the UI, and restart

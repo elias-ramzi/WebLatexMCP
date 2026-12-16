@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   API_KEY_VAR,
   MISTRAL_API_URL,
+  MISTRAL_EFFORTS,
   mistralBackend,
   type McpTools,
 } from '../../src/ui/agents/mistral.js';
@@ -159,7 +160,7 @@ describe('the Mistral backend', () => {
     const off = mistralBackend({ env: {} });
     expect(off.id).toBe('mistral');
     expect(off.label).toBe('Mistral');
-    expect(off.efforts).toBeUndefined();
+    expect(off.efforts).toEqual(MISTRAL_EFFORTS);
     expect(await off.unavailable()).toContain(API_KEY_VAR);
     await expect(off.start(makeCtx({ env: {} }).ctx)).rejects.toThrow(API_KEY_VAR);
     const on = mistralBackend({ env: { [API_KEY_VAR]: 'k' } });
@@ -220,6 +221,7 @@ describe('the Mistral backend', () => {
     const body = JSON.parse(bodies[0]!) as any;
     expect(body.model).toBe('mistral-large-latest');
     expect(body.stream).toBe(true);
+    expect(body.reasoning_effort).toBeUndefined();
     expect(body.messages[0]).toEqual({ role: 'system', content: 'you help with the paper' });
     expect(body.messages.at(-1)).toEqual({ role: 'user', content: 'hello' });
     expect(body.tools).toEqual([
@@ -234,6 +236,25 @@ describe('the Mistral backend', () => {
     ]);
     session.close?.();
     expect(mcp.closed).toBe(true);
+  });
+
+  it('sends the chosen effort as reasoning_effort', async () => {
+    const bodies: string[] = [];
+    const fetchFn: typeof fetch = (async (_u: unknown, init?: RequestInit) => {
+      bodies.push(String(init?.body));
+      return sseResponse([textChunk('ok'), done()]);
+    }) as typeof fetch;
+    const { connect } = fakeMcp([]);
+    const backend = mistralBackend({ env: { [API_KEY_VAR]: 'k' }, fetchFn, connect });
+    const { ctx, input } = makeCtx();
+    ctx.meta.effort = 'high';
+    const session = await backend.start(ctx);
+    input.push(userMsg('hello'));
+    await until(session, idle);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- the API's JSON, untyped here
+    const body = JSON.parse(bodies[0]!) as any;
+    expect(body.reasoning_effort).toBe('high');
+    session.close?.();
   });
 
   it('runs a tool call as a card, then the MCP call, and feeds the result back', async () => {
