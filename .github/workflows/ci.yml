@@ -211,6 +211,9 @@ jobs:
       # without language.dat.lua the LuaTeX formats fail to build.
       - name: Refresh TeX Live databases
         run: |
+          dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' tex-common texlive-base texlive-binaries || true
+          sudo dpkg --configure -a
+          dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' tex-common texlive-base texlive-binaries || true
           sudo update-fmtutil
           sudo update-updmap --quiet
           sudo update-language-dat
