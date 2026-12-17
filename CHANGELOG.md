@@ -17,6 +17,10 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
 
 ### Fixed
 
+- **Codex chat starts without a standalone MCP registration.** The web UI now disables its
+  standalone `web-latex-mcp` registration only when one exists. Codex previously exited while
+  parsing the transportless entry created by the override.
+
 - **The turn-limit note names the agent that stopped**: it said "Claude stopped" even when the
   Mistral (or Codex) agent hit the limit of turns.
 

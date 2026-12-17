@@ -23,6 +23,9 @@ const exec = promisify(execFile);
 
 type JsonObject = Record<string, unknown>;
 type RpcId = string | number;
+type CodexLauncher = (
+  ctx: AgentStartContext,
+) => ChildProcessWithoutNullStreams | Promise<ChildProcessWithoutNullStreams>;
 
 function object(value: unknown): JsonObject {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -30,7 +33,7 @@ function object(value: unknown): JsonObject {
     : {};
 }
 
-function codexOptions(ctx: AgentStartContext): string[] {
+function codexOptions(ctx: AgentStartContext, hasStandaloneServer: boolean): string[] {
   const prefix = `mcp_servers.${SERVER}`;
   return [
     'app-server',
@@ -42,9 +45,7 @@ function codexOptions(ctx: AgentStartContext): string[] {
     `${prefix}.http_headers={ "${HEADER_SESSION}" = ${JSON.stringify(ctx.sessionId)}, "${HEADER_APPROVALS}" = "ask"${ctx.dev ? '' : `, "${HEADER_DEFAULT_PROJECT}" = ${JSON.stringify(ctx.paper)}`} }`,
     '-c',
     `${prefix}.required=true`,
-    // The standalone registration may point to a different workspace.
-    '-c',
-    `mcp_servers.${TOOL_SERVER}.enabled=false`,
+    ...(hasStandaloneServer ? ['-c', `mcp_servers.${TOOL_SERVER}.enabled=false`] : []),
     '-c',
     `shell_environment_policy.set.${TOKEN_ENV}=""`,
   ];
@@ -67,23 +68,14 @@ class CodexSession implements AgentSession {
   private readonly input: AsyncIterator<UserInput>;
   private mode: string;
   private closed = false;
+  private child?: ChildProcessWithoutNullStreams;
 
-  constructor(
-    private readonly ctx: AgentStartContext,
-    private readonly child: ChildProcessWithoutNullStreams,
-  ) {
+  constructor(private readonly ctx: AgentStartContext, launch: CodexLauncher) {
     this.input = ctx.input[Symbol.asyncIterator]();
     this.mode = ctx.meta.mode ?? 'default';
-    createInterface({ input: child.stdout }).on('line', (line) => this.receive(line));
-    child.stderr.resume(); // App-server stderr can contain server configuration and tool details.
-    child.stdin.on('error', (err) => this.fail(err));
-    child.once('error', (err) => this.fail(err));
-    child.once('close', (code, signal) =>
-      this.fail(new Error(`Codex app-server exited (${signal ?? code}).`)),
-    );
     ctx.abort.signal.addEventListener('abort', this.close, { once: true });
     if (ctx.abort.signal.aborted) this.close();
-    else void this.start().catch((err: unknown) => this.fail(err));
+    else void this.start(launch).catch((err: unknown) => this.fail(err));
   }
 
   [Symbol.asyncIterator](): AsyncIterator<AgentMessage> {
@@ -91,7 +83,7 @@ class CodexSession implements AgentSession {
   }
 
   private send(message: JsonObject): void {
-    if (!this.closed) this.child.stdin.write(JSON.stringify(message) + '\n');
+    if (!this.closed) this.child?.stdin.write(JSON.stringify(message) + '\n');
   }
 
   private request(method: string, params: JsonObject): Promise<JsonObject> {
@@ -114,7 +106,21 @@ class CodexSession implements AgentSession {
     });
   }
 
-  private async start(): Promise<void> {
+  private async start(launch: CodexLauncher): Promise<void> {
+    const child = await launch(this.ctx);
+    this.child = child;
+    createInterface({ input: child.stdout }).on('line', (line) => this.receive(line));
+    child.stderr.resume(); // App-server stderr can contain server configuration and tool details.
+    child.stdin.on('error', (err) => this.fail(err));
+    child.once('error', (err) => this.fail(err));
+    child.once('close', (code, signal) =>
+      this.fail(new Error(`Codex app-server exited (${signal ?? code}).`)),
+    );
+    if (this.closed) {
+      child.stdin.end();
+      child.kill();
+      return;
+    }
     await this.request('initialize', {
       clientInfo: { name: 'web-latex-mcp-ui', version: '1.0.0' },
       capabilities: { experimentalApi: true },
@@ -491,8 +497,8 @@ class CodexSession implements AgentSession {
     for (const settle of this.pending.values())
       settle({ error: { message: 'The Codex session ended.' } });
     void this.input.return?.().catch(() => undefined);
-    this.child.stdin.end();
-    this.child.kill();
+    this.child?.stdin.end();
+    this.child?.kill();
     this.output.push(null);
   };
 }
@@ -562,7 +568,7 @@ async function discoverModels(): Promise<AgentModel[]> {
 }
 
 export function codexBackend(
-  launch: typeof spawnCodex = spawnCodex,
+  launch: CodexLauncher = spawnCodex,
   fetchModels: typeof discoverModels = discoverModels,
 ): AgentBackend {
   let available: Promise<string | undefined> | undefined;
@@ -603,13 +609,36 @@ export function codexBackend(
       return available;
     },
     async start(ctx) {
-      return new CodexSession(ctx, launch(ctx));
+      return new CodexSession(ctx, launch);
     },
   };
 }
 
-function spawnCodex(ctx: AgentStartContext): ChildProcessWithoutNullStreams {
-  return spawn('codex', codexOptions(ctx), {
+async function hasStandaloneRegistration(ctx: AgentStartContext): Promise<boolean> {
+  try {
+    const { stdout } = await exec('codex', ['mcp', 'list', '--json'], {
+      cwd: ctx.cwd,
+      env: ctx.env,
+      timeout: 5000,
+      windowsHide: true,
+      signal: ctx.abort.signal,
+    });
+    const servers: unknown = JSON.parse(stdout);
+    if (Array.isArray(servers)) {
+      return servers.some((server: unknown) => object(server).name === TOOL_SERVER);
+    }
+  } catch {
+    // Codex diagnostics can include private MCP configuration.
+  }
+  throw new Error('Could not read the Codex MCP configuration. Check `codex mcp list`.');
+}
+
+async function spawnCodex(ctx: AgentStartContext): Promise<ChildProcessWithoutNullStreams> {
+  // The standalone registration can point to another workspace. Only disable it when it
+  // exists: Codex rejects an enabled-only entry because it has no transport.
+  const hasStandaloneServer = await hasStandaloneRegistration(ctx);
+  ctx.abort.signal.throwIfAborted();
+  return spawn('codex', codexOptions(ctx, hasStandaloneServer), {
     cwd: ctx.cwd,
     env: { ...ctx.env, [TOKEN_ENV]: ctx.endpoint.token },
     stdio: 'pipe',
