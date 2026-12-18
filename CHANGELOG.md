@@ -11,6 +11,12 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
 
 ### Added
 
+- **Flexible workspace layouts.** Choose any combination of Chat, PDF, and LaTeX, arrange them
+  side by side or stacked, reorder panels, and drag the dividers to resize them.
+
+- **Pull with local edits in the web UI.** The Pull button rebases local commits when possible,
+  and asks the selected agent to finish the pull when local work or conflicts block it.
+
 - **Send comments from the viewer toolbar.** The arrow next to the comment count sends all
   open comments on the current document to the selected agent.
 

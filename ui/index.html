@@ -19,7 +19,7 @@ try {
 } catch (e) { /* no storage: the defaults */ }
 </script>
 </head>
-<body class="homing arts-on">
+<body class="homing">
 <section id="chat">
   <aside id="c-side" aria-label="Papers">
     <div class="s-head">
@@ -48,7 +48,7 @@ try {
     </div>
   </aside>
   <div id="s-backdrop"></div>
-  <div id="c-main">
+  <div id="workspace">
     <div class="c-head">
       <span class="c-headnav">
         <button id="c-side-btn" class="ghost ico" title="Show the side bar (Alt+S)" aria-label="Show the side bar">
@@ -63,86 +63,84 @@ try {
       <span id="dev" class="chip" hidden>dev</span>
       <span id="c-badge" class="badge idle"></span>
       <button type="button" id="c-pull" class="ghost" hidden
-        title="Pull&#10;Fetches the latest version from the remote (Overleaf, GitHub…), then recompiles the PDF."
+        title="Pull&#10;Fetches and rebases local commits if needed, then recompiles. Asks the agent if local work blocks the pull."
         ><span aria-hidden="true">⟳</span> Pull</button>
-      <button type="button" id="c-arts-btn" class="ghost" title="Show or hide the PDF (Alt+A)">PDF</button>
+      <button type="button" id="cx-btn" title="Save and compile (Ctrl+S)" hidden>Compile</button>
+      <button type="button" id="layout-btn" class="ghost" title="Arrange panels (Alt+A)" aria-haspopup="dialog"
+        aria-expanded="false" hidden><span class="layout-icon" aria-hidden="true">▥</span> Layout ▾</button>
     </div>
-    <div id="c-scroll"><div id="c-log" role="log" aria-label="Conversation"></div>
-      <!-- The agent's question, permission request or plan: the conversation's last item, as on claude.ai -->
-      <div id="c-ask" hidden aria-live="polite"></div>
-      <div id="c-needs" hidden><span class="dot"></span>Needs your input</div>
-      <div id="c-status" hidden><span class="spin dots4" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
-        <span id="c-status-txt" aria-live="polite"></span></div>
-    </div>
-    <div class="c-bottom"><div>
-      <button type="button" id="c-down" hidden title="Go to the end of the conversation" aria-label="Go to the end"
-        ><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><svg viewBox="0 0 16 16" fill="none"
-        stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"
-        ><path d="M8 3v10M4 9l4 4 4-4"/></svg></button>
-      <button type="button" id="c-needs-jump" hidden title="Go to what the agent asks"><span class="dot"></span>Needs your
-        input <span aria-hidden="true">⌄</span></button>
-      <ul id="c-picker" role="listbox" aria-label="Slash commands" hidden></ul>
-      <ul id="c-queue" hidden></ul>
-      <form id="c-box">
-        <button type="button" id="c-add" title="Slash commands: skills and commands (or type /)"
-          aria-label="Commands" aria-haspopup="menu"><span data-icon="slash"></span></button>
-        <textarea id="c-input" rows="1" spellcheck="true" placeholder="Ask about this paper"
-          aria-label="Message to the agent" aria-autocomplete="list"></textarea>
-        <div class="sendcol">
-          <div class="sendrow">
-            <button type="submit" class="primary" id="c-send" title="Send (Enter)" aria-label="Send">
-              <span data-icon="enter"></span></button>
-          </div>
-        </div>
-      </form>
-      <div class="c-tools">
-        <span id="c-working" hidden>working…</span>
-        <span class="pills">
-          <button type="button" id="c-ctx-btn" class="pill" title="Context" aria-haspopup="menu" aria-expanded="false" hidden>
-            <span id="c-ctx-gauge" class="gauge" aria-hidden="true" hidden><span id="c-ctx-fill"></span></span><span id="c-ctx-pct">Context</span></button>
-          <button type="button" id="c-agent-btn" class="pill" title="The agent behind this chat, for this paper"
-            aria-haspopup="menu" aria-expanded="false">Agent</button>
-          <button type="button" id="c-model-btn" class="pill" title="Model and effort, for this paper"
-            aria-haspopup="menu" aria-expanded="false">Model</button>
-          <button type="button" id="c-mode-btn" class="pill" title="Permission mode, for this paper"
-            aria-haspopup="menu" aria-expanded="false">Mode</button>
-        </span>
-        <div id="c-pop" hidden role="menu"></div>
-        <div id="c-pop2" hidden role="menu"></div>
-      </div>
-    </div></div>
-  </div>
-  <aside id="c-arts" class="tex" aria-label="The live PDF">
-    <div class="rs" id="arts-rs" title="Drag to resize (double-click: back to the default)"></div>
-    <div class="a-top"><nav class="rtabs" aria-label="Right bar">
-        <button type="button" id="rt-tex" class="on" title="The live viewer: it reloads on each compile">PDF</button>
-        <button type="button" id="rt-src" title="The paper's files, to edit: saved as you type">Source</button>
-      </nav>
-      <button type="button" id="cx-btn" title="Save and compile (Ctrl+S)">Compile</button>
-      <button type="button" class="ghost" id="tx-swap" title="Put the PDF on the other side">⇄</button>
-      <button type="button" class="ghost" id="a-close" title="Hide (Alt+A)">✕</button></div>
     <div id="cx-out" role="status" hidden></div>
-    <div id="texv">
-      <div class="tx-top"><span id="tx-what"></span>
-        <button type="button" class="ghost" id="tx-reload" title="Reload the viewer">↻</button>
-        <a class="ghost" id="tx-open" target="_blank" rel="noopener noreferrer" title="Open in a new tab">↗</a></div>
-      <iframe id="tx-frame" title="The live PDF" hidden
-        sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads"></iframe>
-      <div id="tx-none" hidden></div>
+    <div id="work-area">
+      <div id="c-main" role="region" aria-label="Chat">
+        <div id="c-scroll"><div id="c-log" role="log" aria-label="Conversation"></div>
+          <!-- The agent's question, permission request or plan: the conversation's last item, as on claude.ai -->
+          <div id="c-ask" hidden aria-live="polite"></div>
+          <div id="c-needs" hidden><span class="dot"></span>Needs your input</div>
+          <div id="c-status" hidden><span class="spin dots4" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+            <span id="c-status-txt" aria-live="polite"></span></div>
+        </div>
+        <div class="c-bottom"><div>
+          <button type="button" id="c-down" hidden title="Go to the end of the conversation" aria-label="Go to the end"
+            ><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><svg viewBox="0 0 16 16" fill="none"
+            stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"
+            ><path d="M8 3v10M4 9l4 4 4-4"/></svg></button>
+          <button type="button" id="c-needs-jump" hidden title="Go to what the agent asks"><span class="dot"></span>Needs your
+            input <span aria-hidden="true">⌄</span></button>
+          <ul id="c-picker" role="listbox" aria-label="Slash commands" hidden></ul>
+          <ul id="c-queue" hidden></ul>
+          <form id="c-box">
+            <button type="button" id="c-add" title="Slash commands: skills and commands (or type /)"
+              aria-label="Commands" aria-haspopup="menu"><span data-icon="slash"></span></button>
+            <textarea id="c-input" rows="1" spellcheck="true" placeholder="Ask about this paper"
+              aria-label="Message to the agent" aria-autocomplete="list"></textarea>
+            <div class="sendcol">
+              <div class="sendrow">
+                <button type="submit" class="primary" id="c-send" title="Send (Enter)" aria-label="Send">
+                  <span data-icon="enter"></span></button>
+              </div>
+            </div>
+          </form>
+          <div class="c-tools">
+            <span id="c-working" hidden>working…</span>
+            <span class="pills">
+              <button type="button" id="c-ctx-btn" class="pill" title="Context" aria-haspopup="menu" aria-expanded="false" hidden>
+                <span id="c-ctx-gauge" class="gauge" aria-hidden="true" hidden><span id="c-ctx-fill"></span></span><span id="c-ctx-pct">Context</span></button>
+              <button type="button" id="c-agent-btn" class="pill" title="The agent behind this chat, for this paper"
+                aria-haspopup="menu" aria-expanded="false">Agent</button>
+              <button type="button" id="c-model-btn" class="pill" title="Model and effort, for this paper"
+                aria-haspopup="menu" aria-expanded="false">Model</button>
+              <button type="button" id="c-mode-btn" class="pill" title="Permission mode, for this paper"
+                aria-haspopup="menu" aria-expanded="false">Mode</button>
+            </span>
+            <div id="c-pop" hidden role="menu"></div>
+            <div id="c-pop2" hidden role="menu"></div>
+          </div>
+        </div></div>
+      </div>
+      <div id="texv" role="region" aria-label="PDF" hidden>
+        <div class="tx-top"><span class="pane-name">PDF</span><span id="tx-what"></span>
+          <button type="button" class="ghost" id="tx-reload" title="Reload the viewer">↻</button>
+          <a class="ghost" id="tx-open" target="_blank" rel="noopener noreferrer" title="Open in a new tab">↗</a></div>
+        <iframe id="tx-frame" title="The live PDF" hidden
+          sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads"></iframe>
+        <div id="tx-none" hidden></div>
+      </div>
+      <div id="srcv" role="region" aria-label="LaTeX" hidden>
+        <div class="tx-top">
+          <span class="pane-name">LaTeX</span>
+          <button type="button" class="ghost" id="src-file" title="Open another file" aria-haspopup="menu"
+            ><span id="src-name">Open a file</span> ▾</button>
+          <span id="src-state" role="status"></span>
+          <button type="button" class="ghost" id="src-pdf" title="Show this line in the PDF (Ctrl+Enter)" hidden>Show in PDF</button></div>
+        <div id="src-note" hidden></div>
+        <div id="src-ed" hidden></div>
+        <div id="src-none" hidden></div>
+        <button type="button" id="src-ask" class="agent-send" title="Ask the agent about the selection" aria-label="Ask the agent about the selection" hidden></button>
+      </div>
     </div>
-    <div id="srcv" hidden>
-      <div class="tx-top">
-        <button type="button" class="ghost" id="src-file" title="Open another file" aria-haspopup="menu"
-          ><span id="src-name">Open a file</span> ▾</button>
-        <span id="src-state" role="status"></span>
-        <button type="button" class="ghost" id="src-pdf" title="Show this line in the PDF (Ctrl+Enter)" hidden>Show in PDF</button></div>
-      <div id="src-note" hidden></div>
-      <div id="src-ed" hidden></div>
-      <div id="src-none" hidden></div>
-      <button type="button" id="src-ask" class="agent-send" title="Ask the agent about the selection" aria-label="Ask the agent about the selection" hidden></button>
-    </div>
-  </aside>
+  </div>
 </section>
+<div id="layout-pop" role="dialog" aria-label="Workspace layout" hidden></div>
 <div id="src-menu" hidden role="menu" aria-label="The paper's files">
   <input type="text" id="src-find" placeholder="Find a file" autocomplete="off" spellcheck="false" aria-label="Find a file">
   <div id="src-list"></div>

@@ -87,12 +87,11 @@ function setSize(z) {
     () => applySize(sideStore("size") || 16));
 }
 
-// ---- the bars' widths: drag their inner edge (kept in this browser); a double-click puts it back
-/** @param {string} which @param {number | null} w */
-function setWidth(which, w) {
-  const [v, lo, hi] = which === "side" ? ["--side-w", 200, 560] : ["--tex-w", 300, 1600];
-  if (w) document.documentElement.style.setProperty(v, Math.max(lo, Math.min(hi, Math.round(w))) + "px");
-  else document.documentElement.style.removeProperty(v);
+// ---- the side bar width: drag its inner edge (kept in this browser); a double-click puts it back
+/** @param {number | null} w */
+function setWidth(w) {
+  if (w) document.documentElement.style.setProperty("--side-w", Math.max(200, Math.min(560, Math.round(w))) + "px");
+  else document.documentElement.style.removeProperty("--side-w");
 }
 
 export function wireSettings() {
@@ -126,25 +125,22 @@ export function wireSettings() {
     pop.style.bottom = (window.innerHeight - r.top + 6) + "px";
   };
 
-  setWidth("side", sideStore("side-w")); setWidth("tex", sideStore("tex-w"));
-  [["side", "#side-rs", "#c-side"], ["tex", "#arts-rs", "#c-arts"]].forEach(([which, handle, bar]) => {
-    const el = $(handle);
-    el.addEventListener("pointerdown", (/** @type {PointerEvent} */ e) => {
-      e.preventDefault();
-      el.setPointerCapture(e.pointerId);
-      el.classList.add("on"); document.body.classList.add("resizing");
-      const r = $(bar).getBoundingClientRect();
-      // the side bar grows from its left edge; the PDF from the edge facing the chat
-      const fromLeft = which === "side" || document.body.classList.contains("view-left");
-      const move = (/** @type {PointerEvent} */ ev) => setWidth(which, fromLeft ? ev.clientX - r.left : r.right - ev.clientX);
-      const up = () => {
-        el.removeEventListener("pointermove", move); el.removeEventListener("pointerup", up);
-        el.classList.remove("on"); document.body.classList.remove("resizing");
-        sideStore(which + "-w", Math.round($(bar).getBoundingClientRect().width));
-      };
-      el.addEventListener("pointermove", move);
-      el.addEventListener("pointerup", up);
-    });
-    el.addEventListener("dblclick", () => { sideStore(which + "-w", null); setWidth(which, null); });
+  setWidth(sideStore("side-w"));
+  const el = $("#side-rs"), bar = $("#c-side");
+  el.addEventListener("pointerdown", (/** @type {PointerEvent} */ e) => {
+    e.preventDefault();
+    el.setPointerCapture(e.pointerId);
+    el.classList.add("on"); document.body.classList.add("resizing");
+    const r = bar.getBoundingClientRect();
+    const move = (/** @type {PointerEvent} */ ev) => setWidth(ev.clientX - r.left);
+    const up = () => {
+      el.removeEventListener("pointermove", move);
+      el.removeEventListener("lostpointercapture", up);
+      el.classList.remove("on"); document.body.classList.remove("resizing");
+      sideStore("side-w", Math.round(bar.getBoundingClientRect().width));
+    };
+    el.addEventListener("pointermove", move);
+    el.addEventListener("lostpointercapture", up);
   });
+  el.addEventListener("dblclick", () => { sideStore("side-w", null); setWidth(null); });
 }

@@ -821,16 +821,10 @@ h1, h2, h3, h4, dialog h3 { text-wrap: balance; }
 }
 
 /* ---- WebLatexMCP's own */
-/* the PDF beside the chat: always the right bar's content, or the left one's (⇄); narrower than cc-servers' LaTeX
-   tab, for the conversation beside it */
-#c-arts.tex { width: var(--tex-w, min(48vw, 900px)); }
 #tx-frame { flex: 1; width: 100%; border: 0; background: #3b3e41; }
 #tx-none { padding: 18px; color: var(--muted); font-size: .8438rem; line-height: 1.5; }
 #tx-none b { color: var(--fg); }
 #c-side { order: -2; }
-body.view-left #c-arts { order: -1; border-left: none; border-right: 1px solid var(--line); }
-body.view-left #arts-rs { left: auto; right: -4px; }
-@media (max-width: 1100px) { body.view-left #c-arts { right: auto; left: 0; } }
 body.homing #c-pull { display: none !important; }
 #c-pull { white-space: nowrap; }
 #c-pull:disabled { opacity: .6; cursor: progress; }
@@ -889,9 +883,7 @@ body.dev-on #s-version { display: none; }
 #phone-list .pn { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #phone-code { text-align: center; }
 #phone-qr { border-radius: 10px; }
-/* the Source tab: the editor over the PDF, which stays laid out under it (pdf.js measures its pages) */
-.rtabs button:disabled { opacity: .45; }
-#c-arts.src #texv { position: absolute; inset: 0; visibility: hidden; pointer-events: none; z-index: -1; }
+/* The LaTeX editor */
 #srcv { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 #srcv .tx-top { min-width: 0; }
 #src-file { display: flex; gap: 5px; min-width: 0; color: var(--fg); font: .7812rem/1.5 var(--term-font); }
@@ -957,3 +949,44 @@ body.dev-on #s-version { display: none; }
 #cx-out ul { margin: 4px 0 0; padding: 0; list-style: none; }
 #cx-out li { padding: 2px 0; overflow-wrap: anywhere; }
 #cx-out li button { padding: 0 6px; font: .75rem/1.6 var(--term-font); color: var(--bad); }
+
+/* Workspace panels. The viewer and editor remain mounted as the grid changes. */
+#workspace { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
+#workspace > .c-head { flex: none; flex-wrap: wrap; }
+#layout-btn, #cx-btn { white-space: nowrap; flex: none; }
+#work-area { flex: 1; min-height: 0; min-width: 0; display: grid; overflow: auto; background: var(--line); }
+#work-area > #c-main, #work-area > #texv, #work-area > #srcv {
+  min-width: 0; min-height: 0; overflow: hidden; background: var(--bg);
+}
+#work-area > #texv, #work-area > #srcv { background: var(--card); }
+#work-area .c-tools .pills { flex-wrap: wrap; justify-content: flex-end; max-width: 100%; }
+.pane-name { color: var(--fg); font-weight: 600; flex: none; }
+#src-file { flex-shrink: 1; }
+.pane-divider { touch-action: none; background: var(--line); position: relative; outline: none; }
+.pane-divider.vertical { cursor: col-resize; }
+.pane-divider.horizontal { cursor: row-resize; }
+.pane-divider:hover, .pane-divider:focus-visible, .pane-divider.on { background: var(--accent); }
+body.resizing-rows { cursor: row-resize; }
+#layout-pop { position: fixed; inset: auto; margin: 0; z-index: 9; width: min(340px, calc(100vw - 16px));
+  max-height: calc(100dvh - 82px); overflow: auto; padding: 14px; background: var(--card);
+  color: var(--fg); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 10px 30px rgba(0,0,0,.22); }
+#layout-pop h2 { font-size: .75rem; font-weight: 600; color: var(--muted); margin: 12px 0 7px; }
+#layout-pop h2:first-child { margin-top: 0; }
+.layout-panels { display: flex; gap: 6px; }
+.layout-panels button { flex: 1; font-size: .8125rem; }
+.layout-panels button[aria-pressed="true"], .layout-preset[aria-pressed="true"] { border-color: var(--accent); }
+.layout-panels button[aria-pressed="true"] { color: var(--accent); background: var(--soft); }
+.layout-presets { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+.layout-preset { display: flex; flex-direction: column; align-items: stretch; gap: 5px;
+  padding: 7px; font-size: .75rem; text-align: center; }
+.layout-preset[aria-pressed="true"] { color: var(--accent); background: var(--soft); }
+.layout-preview { height: 48px; display: grid; gap: 3px; border-radius: 4px; overflow: hidden; }
+.layout-tile { display: grid; place-items: center; min-width: 0; min-height: 0; border-radius: 3px;
+  background: var(--bg); color: var(--fg); border: 1px solid var(--line); font-size: .65rem; }
+.layout-tile.pdf { background: var(--soft); }
+.layout-tile.latex { font-family: var(--term-font); }
+.layout-order { display: flex; gap: 6px; }
+.layout-order label { display: flex; align-items: center; min-width: 0; flex: 1; gap: 4px; color: var(--muted); font-size: .75rem; }
+.layout-order select { min-width: 0; width: 100%; padding: 5px 3px; font: inherit; color: var(--fg); background: var(--bg);
+  border: 1px solid var(--line); border-radius: 6px; }
+.layout-reset { margin-top: 12px; width: 100%; font-size: .75rem; }

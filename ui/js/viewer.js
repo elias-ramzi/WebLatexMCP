@@ -2,7 +2,7 @@
 // The live PDF beside the chat: the server's own viewer (the `viewer` tool's page), framed, as
 // cc-servers frames it in its LaTeX tab. The page's colours go to it as cc-servers sends them to
 // its embedded apps (`cc-theme`), once it says it is ready.
-import { $, h, api, sideStore } from "./dom.js";
+import { $, h, api } from "./dom.js";
 import { chat, chatSay } from "./chat.js";
 import { allCommentsMessage, openComments } from "./comments.js";
 
@@ -149,17 +149,4 @@ export function wireViewer() {
     if (view.url) { f.src = "about:blank"; setTimeout(() => { f.src = view.url; waitReady(); }, 30); }
     else if (view.paper) showViewer(view.paper);
   };
-  const setLeft = (/** @type {boolean} */ on) => { document.body.classList.toggle("view-left", on); sideStore("view-left", on); };
-  if (sideStore("view-left") === true) document.body.classList.add("view-left");
-  $("#tx-swap").onclick = () => setLeft(!document.body.classList.contains("view-left"));
-  const toggle = () => {
-    document.body.classList.toggle("arts-on");
-    sideStore("arts-off", !document.body.classList.contains("arts-on"));
-  };
-  if (sideStore("arts-off") === true) document.body.classList.remove("arts-on");
-  $("#a-close").onclick = toggle;
-  $("#c-arts-btn").onclick = toggle;
-  document.addEventListener("keydown", (e) => {
-    if (e.altKey && (e.key === "a" || e.key === "A")) { e.preventDefault(); toggle(); }
-  });
 }

@@ -53,6 +53,11 @@ import { DEV_CHAT } from '../../src/ui/devMode.js';
 import { liveChildArgs, parseUiArgs } from '../../src/ui/uiCommand.js';
 import { readUiInfo, removeUiInfo, writeUiInfo } from '../../src/ui/uiFiles.js';
 import type { ToolAnswer } from '../../src/ui/daemonClient.js';
+import {
+  LocalChangesOverwriteError,
+  UntrackedOverwriteError,
+  uncommittedModificationsMessage,
+} from '../../src/services/gitService.js';
 
 const dirs: string[] = [];
 afterEach(async () => {
@@ -1099,7 +1104,11 @@ describe('UiServer', () => {
       },
       compile: { structured: { success: true }, text: 'ok', isError: false },
     };
+    const codex = testBackend('codex');
+    const { mgr } = await manager({ backends: [codex.backend] });
+    await mgr.setAgent('p', 'codex');
     const { srv, port } = await server({
+      chats: mgr,
       backend: {
         async call(name, args) {
           calls.push(`${name} ${JSON.stringify(args ?? {})}`);
@@ -1110,7 +1119,8 @@ describe('UiServer', () => {
               isError: false,
             };
           }
-          return answers[name] ?? { structured: undefined, text: 'no', isError: true };
+          const key = name === 'project_sync' && args?.mode === 'rebase' ? 'rebase' : name;
+          return answers[key] ?? { structured: undefined, text: 'no', isError: true };
         },
       },
     });
@@ -1149,6 +1159,80 @@ describe('UiServer', () => {
         status: 400,
         body: { error: 'Not possible to fast-forward' },
       });
+      expect(codex.sessions).toHaveLength(0);
+
+      // When the histories diverge, replay the local commits and compile the result.
+      calls.length = 0;
+      const diverged = { structured: { action: 'diverged' }, text: 'p: diverged', isError: false };
+      answers.project_sync = diverged;
+      answers.rebase = { structured: { action: 'rebased' }, text: 'p: rebased', isError: false };
+      answers.compile = { structured: { success: true }, text: 'ok', isError: false };
+      expect((await pull()).body).toMatchObject({ action: 'rebased', compiled: true });
+      expect(calls.filter((c) => !c.startsWith('list_projects'))).toEqual([
+        'project_sync {"project":"p"}',
+        'project_sync {"project":"p","mode":"rebase"}',
+        'compile {"project":"p"}',
+      ]);
+      expect(codex.sessions).toHaveLength(0);
+
+      // An aborted rebase, a local change that the pull would overwrite, or a peer's
+      // in-flight work is handed to the paper's actual selected agent, not compiled or pushed.
+      const blocked = [
+        {
+          result: { structured: { action: 'conflict' }, text: 'p: conflict', isError: false },
+          rebase: true,
+        },
+        {
+          result: {
+            structured: undefined,
+            text: new LocalChangesOverwriteError(['main.tex']).message,
+            isError: true,
+          },
+          rebase: false,
+        },
+        {
+          result: {
+            structured: undefined,
+            text: new UntrackedOverwriteError(['main.tex'], 'pull').message,
+            isError: true,
+          },
+          rebase: false,
+        },
+        {
+          result: {
+            structured: undefined,
+            text: uncommittedModificationsMessage(['main.tex'], [], 'sync'),
+            isError: true,
+          },
+          rebase: true,
+        },
+        {
+          result: {
+            structured: undefined,
+            text: "Uncommitted changes in the shared clone are not this session's: main.tex.",
+            isError: true,
+          },
+          rebase: true,
+        },
+      ];
+      for (const { result, rebase } of blocked) {
+        calls.length = 0;
+        answers.project_sync = rebase ? diverged : result;
+        if (rebase) answers.rebase = result;
+        expect(await pull()).toMatchObject({
+          status: 200,
+          body: { action: 'asked-agent', compiled: null },
+        });
+        expect(calls.some((c) => c.startsWith('compile') || c.startsWith('push'))).toBe(false);
+      }
+      const q = codex.sessions[0]!;
+      await until(() => q.sent.length === blocked.length);
+      expect(q.ctx.paper).toBe('p');
+      for (const input of q.sent) {
+        expect(input.message.content).toContain('Please pull the latest remote changes');
+        expect(input.message.content).toContain('preserving all local edits');
+        expect(input.message.content).toContain('Keep the result local');
+      }
 
       const missing = await req(port, {
         path: '/api/sync',
@@ -1158,6 +1242,7 @@ describe('UiServer', () => {
       });
       expect(missing.status).toBe(404);
     } finally {
+      mgr.stopAll();
       await srv.close();
     }
   });

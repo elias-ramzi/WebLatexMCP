@@ -1,9 +1,10 @@
 // @ts-check
-// The Source tab, beside the PDF's: a paper's files, edited here and saved as you type; Compile (Ctrl+S); a jump from
+// The LaTeX panel: a paper's files, edited here and saved as you type; Compile (Ctrl+S); a jump from
 // the PDF to its line and back; and a selection sent to Claude. The server keeps your edits and Claude's apart
 // until they meet: a save carries what you changed since the text you started from, and comes back merged with what
 // changed on disk meanwhile (src/ui/sourceFiles.ts).
 import { $, h, api, flash, menuInit, menuOpen, menuClose, sideStore, ICONS } from "./dom.js";
+import { isPaneVisible, revealPane } from "./layout.js";
 import { chatSay } from "./chat.js";
 import { selectionMessage } from "./comments.js";
 import { viewerHooks, showInPdf, sourceAt } from "./viewer.js";
@@ -30,19 +31,7 @@ let cm = null;
 /** @type {any} */
 let style = null;
 
-const inSource = () => $("#c-arts").classList.contains("src");
-
-/** @param {"pdf" | "src"} tab */
-export function setTab(tab) {
-  const on = tab === "src";
-  // the PDF stays laid out under the editor: pdf.js measures its pages
-  $("#c-arts").classList.toggle("src", on);
-  $("#srcv").hidden = !on;
-  $("#rt-src").classList.toggle("on", on);
-  $("#rt-tex").classList.toggle("on", !on);
-  sideStore("rtab", tab);
-  if (on) openDefault();
-}
+const inSource = () => isPaneVisible("latex");
 
 /** Another paper is shown (or none). @param {string | null} paper */
 export function showSource(paper) {
@@ -57,7 +46,6 @@ export function showSource(paper) {
   cx.errors = [];
   $("#cx-out").hidden = true;
   $("#cx-btn").hidden = !paper;
-  $("#rt-src").disabled = !paper;
   if (src.ed) src.ed.setState(cm.EditorState.create({ doc: "" }));
   status();
   if (paper && inSource()) openDefault();
@@ -146,9 +134,10 @@ async function openDefault() {
 
 /** Open a file in the tab, at a line. @param {string} path @param {number} [line] @param {boolean} [focus] */
 export async function openSource(path, line, focus = true) {
-  const paper = src.paper, gen = ++src.gen;
+  const paper = src.paper;
   if (!paper) return;
-  if (!inSource()) { setTabOnly(); }
+  revealPane("latex");
+  const gen = ++src.gen;
   try {
     await load();
     let f = src.open.get(path);
@@ -179,14 +168,6 @@ export async function openSource(path, line, focus = true) {
     if (gen === src.gen) { status(); flash(/** @type {Error} */ (e).message, 8000); }
   }
 }
-function setTabOnly() {
-  $("#c-arts").classList.add("src");
-  $("#srcv").hidden = false;
-  $("#rt-src").classList.add("on");
-  $("#rt-tex").classList.remove("on");
-  sideStore("rtab", "src");
-}
-
 /** @param {number} n */
 function goLine(n) {
   const doc = src.ed.state.doc, at = doc.line(Math.max(1, Math.min(doc.lines, n)));
@@ -265,7 +246,7 @@ function put(f, from, to) {
 }
 
 /** Save all that is not; true once nothing is left. */
-async function flushAll() {
+export async function flushAll() {
   return (await Promise.all([...src.open.values()].map((f) => (isDirty(f) || f.saving || f.conflict ? save(f) : true)))).every(Boolean);
 }
 
@@ -390,12 +371,13 @@ function diagnose() {
 
 // ---- to the PDF, and from it
 async function toPdf() {
-  const f = src.cur;
-  if (!f || !src.paper) return;
+  const f = src.cur, paper = src.paper;
+  if (!f || !paper) return;
   const line = src.ed.state.doc.lineAt(src.ed.state.selection.main.head).number;
   try {
-    await showInPdf(src.paper, f.path, line);
-    setTab("pdf");
+    revealPane("pdf");
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    await showInPdf(paper, f.path, line);
   } catch (e) { flash(/** @type {Error} */ (e).message, 5000); }
 }
 
@@ -494,8 +476,23 @@ function fileMenu() {
 }
 
 export function wireSource() {
-  $("#rt-tex").onclick = () => setTab("pdf");
-  $("#rt-src").onclick = () => setTab("src");
+  let wasVisible = false;
+  document.addEventListener("workspace-layout", () => {
+    const visible = inSource();
+    if (visible) {
+      if (!wasVisible) {
+        // Defer opening the default so a jump from the PDF can finish opening its own file.
+        const gen = src.gen;
+        requestAnimationFrame(() => { if (gen === src.gen && inSource()) openDefault(); });
+      }
+      src.ed?.requestMeasure();
+    } else {
+      $("#src-ask").hidden = true;
+      menuClose($("#src-menu"));
+      menuClose($("#src-say"));
+    }
+    wasVisible = visible;
+  });
   $("#cx-btn").onclick = compile;
   $("#src-file").onclick = fileMenu;
   $("#src-pdf").onclick = toPdf;
@@ -532,5 +529,4 @@ export function wireSource() {
       await openSource(hit.file, hit.line);
     } catch (e) { flash("No source line there: " + /** @type {Error} */ (e).message, 4000); }
   };
-  if (sideStore("rtab") === "src") setTabOnly();
 }

@@ -148,9 +148,9 @@ The chat message includes the source location, selected text, and note for each 
 batch is too large for one chat message, the agent receives a request to read the open comments
 with `list_comments`. In a standalone viewer tab, **Copy prompt** puts a prompt on the clipboard.
 
-## The Source tab: edit the files yourself
+## The LaTeX panel: edit the files yourself
 
-**Source**, beside **PDF** over the right panel, opens the paper's files in an editor
+The **LaTeX** panel opens the paper's files in an editor
 ([CodeMirror](https://codemirror.net)): LaTeX colours, search (Ctrl+F), undo.
 
 - **The file's name** opens the list of the paper's files; type to filter it. Ctrl+click on an
@@ -194,14 +194,19 @@ older one runs, it says so.
 - A paper's dot shows its Claude's state: working, waiting for you, idle, or off.
 
 **⟳ Pull**, in a git paper's header, fetches the latest version from its remote (Overleaf,
-GitHub…) through `project_sync`, then recompiles so the PDF shows it. The pull is fast-forward only:
-when the clone has commits the remote lacks, or local edits the pull would overwrite, nothing is
-merged and the page says why (ask Claude to commit, push, or sort it out). A local folder has no
-Pull button.
+GitHub…) through `project_sync` and recompiles the PDF. The UI saves any open source edits first.
+If local commits and the remote have diverged, Pull attempts a guarded rebase. If local work or a
+merge conflict blocks that operation, Pull sends a message to the paper's chat asking its agent
+to finish the pull while preserving local edits. Pull leaves the remote unchanged. A local folder
+has no Pull button.
 
 Settings (the ⚙ at the bottom): the theme (the same nine as cc-servers), the font and the text size.
-They are kept in the browser. **Alt+S** hides the side bar, and **Alt+A** hides the PDF. **⇄** moves
-the PDF to the other side, and dragging a bar's edge resizes it.
+They are kept in the browser. **Alt+S** hides the side bar.
+
+**Layout** (Alt+A) lets you choose which of Chat, PDF, and LaTeX are visible, their order, and how
+they are arranged: side by side, stacked, or with two panels sharing one side. Drag a divider to
+resize the panels, or double-click it to equalize their sizes. The arrangement is remembered in
+the browser. Jumps between the PDF and LaTeX reveal the destination panel.
 
 ## Dev mode: improve the UI from the UI
 

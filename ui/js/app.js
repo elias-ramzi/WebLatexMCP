@@ -5,7 +5,8 @@ import { $, api, fillIcons, flash, sideStore, S } from "./dom.js";
 import { side, renderSide, toggleSide, openAdd, newGroup, paperMenu, papersOp, paperTitle } from "./side.js";
 import { chat, openChat, wireChat, resetChat } from "./chat.js";
 import { showViewer, wireViewer } from "./viewer.js";
-import { showSource, wireSource } from "./source.js";
+import { showSource, wireSource, flushAll } from "./source.js";
+import { wireLayout, setWorkspace } from "./layout.js";
 import { wireSettings } from "./settings.js";
 import { wirePhone } from "./phone.js";
 import { DEV, openDev, restoreDev, updateDev, wireDev } from "./dev.js";
@@ -45,10 +46,13 @@ async function pullPaper() {
   const label = btn.lastChild.textContent;
   btn.lastChild.textContent = " Pulling…";
   try {
+    if (!(await flushAll())) { flash("Save or resolve the open source file before pulling.", 6000); return; }
     const r = await api("POST", "/api/sync", { paper: p.id });
     if (r.action === "up-to-date") flash(paperTitle(p) + " is up to date.", 3000);
-    else if (r.action === "pulled" || r.action === "cloned") {
-      const what = r.action === "cloned" ? "Cloned " + paperTitle(p) : "Pulled the latest version";
+    else if (r.action === "asked-agent") flash(r.text, 5000);
+    else if (r.action === "pulled" || r.action === "cloned" || r.action === "rebased") {
+      const what = r.action === "cloned" ? "Cloned " + paperTitle(p) : r.action === "rebased"
+        ? "Rebased local commits onto the latest version" : "Pulled the latest version";
       flash(what + (r.compiled ? "; the PDF is recompiled." : r.compiled === false
         ? ". The compile failed: " + (r.compileText || "ask Claude to look.") : "."), r.compiled === false ? 9000 : 4000);
     } else flash(r.text || r.action, 12000);
@@ -89,6 +93,7 @@ function routeDev() {
   openChat(DEV);
   showViewer(null);
   showSource(null);
+  setWorkspace(false);
   $("#tx-what").textContent = "";
   $("#tx-none").hidden = false;
   $("#tx-none").textContent = "The dev chat has no PDF: pick a paper at the left to see one.";
@@ -110,6 +115,7 @@ function route() {
   openChat(S.paper);
   showViewer(S.paper);
   showSource(S.paper);
+  setWorkspace(!!id);
   if (!id) {
     $("#c-log").replaceChildren();
     const home = document.createElement("div");
@@ -120,6 +126,7 @@ function route() {
   }
 }
 
+wireLayout();
 wireSettings();
 wirePhone();
 wireViewer();
