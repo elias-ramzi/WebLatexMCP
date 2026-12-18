@@ -7,7 +7,7 @@
 - **in the middle, the chat**: one conversation per paper, with the agent you pick (Claude, with
   Claude Code's whole toolset, Mistral, or Codex) plus the web-latex-mcp tools;
 - **at the right, the live PDF**: the server's own viewer, which reloads on each compile. You can
-  comment on it and Claude reads the comments, as in the browser viewer. The **Source** tab beside it
+  comment on it and Claude reads the comments, as in the browser viewer. The **LaTeX** panel beside it
   edits the paper's files. Use **↓ Download PDF** in the viewer toolbar to save the current compiled file.
 
 It runs on top of the [shared server](install/shared-server.md): the UI is a client of it, as a
@@ -148,13 +148,16 @@ The chat message includes the source location, selected text, and note for each 
 batch is too large for one chat message, the agent receives a request to read the open comments
 with `list_comments`. In a standalone viewer tab, **Copy prompt** puts a prompt on the clipboard.
 
-## The Source tab: edit the files yourself
+## The LaTeX panel: edit the files yourself
 
-**Source**, beside **PDF** over the right panel, opens the paper's files in an editor
+The **LaTeX** panel opens the paper's files in an editor
 ([CodeMirror](https://codemirror.net)): LaTeX colours, search (Ctrl+F), undo.
 
-- **The file's name** opens the list of the paper's files; type to filter it. Ctrl+click on an
-  `\input{…}` opens that file.
+- **+** opens the list of the paper's files; type to filter it. Ctrl+click on an
+  `\input{…}` opens that file in its own tab.
+- **File tabs** retain the editor's state when you switch between files. Click a tab's **×** to
+  close it after its edits are saved. Closing the final tab hides the LaTeX panel. The panel's
+  own **×** hides the panel while retaining its open tabs, which are remembered per paper.
 - **It saves as you type**, about a second after you stop. The word beside the name says so.
 - **Compile** (or **Ctrl+S**, anywhere in the page) saves, then compiles. Errors are listed over the
   panel and marked on their lines; a click opens the line, and the **↑** button hands them over.
@@ -194,14 +197,26 @@ older one runs, it says so.
 - A paper's dot shows its Claude's state: working, waiting for you, idle, or off.
 
 **⟳ Pull**, in a git paper's header, fetches the latest version from its remote (Overleaf,
-GitHub…) through `project_sync`, then recompiles so the PDF shows it. The pull is fast-forward only:
-when the clone has commits the remote lacks, or local edits the pull would overwrite, nothing is
-merged and the page says why (ask Claude to commit, push, or sort it out). A local folder has no
-Pull button.
+GitHub…) through `project_sync` and recompiles the PDF. The UI saves any open source edits first.
+If local commits and the remote have diverged, Pull attempts a guarded rebase. If local work or a
+merge conflict blocks that operation, Pull sends a message to the paper's chat asking its agent
+to finish the pull while preserving local edits. Pull leaves the remote unchanged. A local folder
+has no Pull or Push button.
+
+**↑ Push** sends committed changes to the configured remote through the guarded push tool, which
+rebases onto the latest remote version first. The UI saves open source edits before the operation
+and refreshes the PDF when it completes. If uncommitted changes or conflicts block a push, the
+selected agent is asked to review the intended edits, commit them safely, and complete the push.
 
 Settings (the ⚙ at the bottom): the theme (the same nine as cc-servers), the font and the text size.
-They are kept in the browser. **Alt+S** hides the side bar, and **Alt+A** hides the PDF. **⇄** moves
-the PDF to the other side, and dragging a bar's edge resizes it.
+They are kept in the browser. **Alt+S** hides the side bar.
+
+**Layout** (Alt+A) lets you choose which of Chat, PDF, and LaTeX are visible, their order, and how
+they are arranged: side by side, stacked, or with two panels sharing one side. Drag a divider to
+resize the panels, or double-click it to equalize their sizes. The arrangement is remembered in
+the browser. Jumps between the PDF and LaTeX reveal the destination panel. Use **×** in either
+panel’s header to close it and return to the remaining panels. **Default** restores Chat and PDF
+side by side. **Overleaf** places LaTeX on the left and PDF on the right.
 
 ## Dev mode: improve the UI from the UI
 

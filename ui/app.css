@@ -821,19 +821,13 @@ h1, h2, h3, h4, dialog h3 { text-wrap: balance; }
 }
 
 /* ---- WebLatexMCP's own */
-/* the PDF beside the chat: always the right bar's content, or the left one's (⇄); narrower than cc-servers' LaTeX
-   tab, for the conversation beside it */
-#c-arts.tex { width: var(--tex-w, min(48vw, 900px)); }
 #tx-frame { flex: 1; width: 100%; border: 0; background: #3b3e41; }
 #tx-none { padding: 18px; color: var(--muted); font-size: .8438rem; line-height: 1.5; }
 #tx-none b { color: var(--fg); }
 #c-side { order: -2; }
-body.view-left #c-arts { order: -1; border-left: none; border-right: 1px solid var(--line); }
-body.view-left #arts-rs { left: auto; right: -4px; }
-@media (max-width: 1100px) { body.view-left #c-arts { right: auto; left: 0; } }
-body.homing #c-pull { display: none !important; }
-#c-pull { white-space: nowrap; }
-#c-pull:disabled { opacity: .6; cursor: progress; }
+body.homing #c-pull, body.homing #c-push { display: none !important; }
+#c-pull, #c-push { white-space: nowrap; }
+#c-pull:disabled, #c-push:disabled { opacity: .6; cursor: progress; }
 /* the side bar: the papers, their labels as the Artifacts page of cc-servers draws its own */
 #s-add-paper, #s-add-group { display: flex; align-items: center; gap: 10px; margin: 0 10px 2px; padding: 8px 10px;
   width: calc(100% - 20px); border: 0; border-radius: 9px; background: transparent; color: var(--fg); font-size: .875rem;
@@ -889,13 +883,22 @@ body.dev-on #s-version { display: none; }
 #phone-list .pn { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #phone-code { text-align: center; }
 #phone-qr { border-radius: 10px; }
-/* the Source tab: the editor over the PDF, which stays laid out under it (pdf.js measures its pages) */
-.rtabs button:disabled { opacity: .45; }
-#c-arts.src #texv { position: absolute; inset: 0; visibility: hidden; pointer-events: none; z-index: -1; }
+/* The LaTeX editor */
 #srcv { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 #srcv .tx-top { min-width: 0; }
-#src-file { display: flex; gap: 5px; min-width: 0; color: var(--fg); font: .7812rem/1.5 var(--term-font); }
-#src-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* File tabs stay mounted in the panel's state even when the panel is hidden. */
+.src-tabbar { display: flex; align-items: stretch; min-width: 0; flex: none; background: var(--card); border-bottom: 1px solid var(--line); }
+#src-tabs { display: flex; flex: 1; align-items: stretch; min-width: 0; overflow-x: auto; scrollbar-width: thin; }
+.src-tab { display: flex; align-items: center; flex: none; max-width: 210px; border-right: 1px solid var(--line); border-bottom: 2px solid transparent; }
+.src-tab.on { background: var(--bg); border-bottom-color: var(--accent); }
+.src-tab-name { display: flex; align-items: center; gap: 4px; min-width: 0; overflow: hidden; border: 0; background: transparent;
+  white-space: nowrap; text-overflow: ellipsis; font: .75rem/1.5 var(--term-font); padding: 5px 8px; color: var(--muted); }
+.src-tab.on .src-tab-name { color: var(--fg); }
+.src-tab-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.src-tab-dirty { color: var(--accent); font-size: .6rem; }
+.src-tab-close { flex: none; border: 0; padding: 0 6px; font-size: 1rem; color: var(--muted); }
+#src-file { flex: none; display: grid; place-items: center; border: 0; border-left: 1px solid var(--line); border-radius: 0; padding: 3px 8px; }
+#src-file svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; }
 #src-state { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted);
   font-size: .75rem; }
 #src-state.bad { color: var(--bad); }
@@ -957,3 +960,46 @@ body.dev-on #s-version { display: none; }
 #cx-out ul { margin: 4px 0 0; padding: 0; list-style: none; }
 #cx-out li { padding: 2px 0; overflow-wrap: anywhere; }
 #cx-out li button { padding: 0 6px; font: .75rem/1.6 var(--term-font); color: var(--bad); }
+
+/* Workspace panels. The viewer and editor remain mounted as the grid changes. */
+#workspace { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
+#workspace > .c-head { flex: none; flex-wrap: wrap; }
+#layout-btn, #cx-btn { white-space: nowrap; flex: none; }
+#work-area { flex: 1; min-height: 0; min-width: 0; display: grid; overflow: auto; background: var(--line); }
+#work-area > #c-main, #work-area > #texv, #work-area > #srcv {
+  min-width: 0; min-height: 0; overflow: hidden; background: var(--bg);
+}
+#work-area > #texv, #work-area > #srcv { background: var(--card); }
+#work-area .c-tools .pills { flex-wrap: wrap; justify-content: flex-end; max-width: 100%; }
+.pane-name { color: var(--fg); font-weight: 600; flex: none; }
+.tx-top .pane-close { flex: none; font-size: 1.05rem; line-height: 1.15; padding: 1px 6px; }
+.pane-divider { touch-action: none; background: var(--line); position: relative; outline: none; }
+.pane-divider.vertical { cursor: col-resize; }
+.pane-divider.horizontal { cursor: row-resize; }
+.pane-divider:hover, .pane-divider:focus-visible, .pane-divider.on { background: var(--accent); }
+body.resizing-rows { cursor: row-resize; }
+#layout-pop { position: fixed; inset: auto; margin: 0; z-index: 9; width: min(340px, calc(100vw - 16px));
+  max-height: calc(100dvh - 82px); overflow: auto; padding: 14px; background: var(--card);
+  color: var(--fg); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 10px 30px rgba(0,0,0,.22); }
+#layout-pop h2 { font-size: .75rem; font-weight: 600; color: var(--muted); margin: 12px 0 7px; }
+#layout-pop h2:first-child { margin-top: 0; }
+.layout-panels { display: flex; gap: 6px; }
+.layout-panels button { flex: 1; font-size: .8125rem; }
+.layout-panels button[aria-pressed="true"], .layout-preset[aria-pressed="true"] { border-color: var(--accent); }
+.layout-panels button[aria-pressed="true"] { color: var(--accent); background: var(--soft); }
+.layout-presets { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+.layout-preset { display: flex; flex-direction: column; align-items: stretch; gap: 5px;
+  padding: 7px; font-size: .75rem; text-align: center; }
+.layout-preset[aria-pressed="true"] { color: var(--accent); background: var(--soft); }
+.layout-preview { height: 48px; display: grid; gap: 3px; border-radius: 4px; overflow: hidden; }
+.layout-tile { display: grid; place-items: center; min-width: 0; min-height: 0; border-radius: 3px;
+  background: var(--bg); color: var(--fg); border: 1px solid var(--line); font-size: .65rem; }
+.layout-tile.pdf { background: var(--soft); }
+.layout-tile.latex { font-family: var(--term-font); }
+.layout-order { display: flex; gap: 6px; }
+.layout-order label { display: flex; align-items: center; min-width: 0; flex: 1; gap: 4px; color: var(--muted); font-size: .75rem; }
+.layout-order select { min-width: 0; width: 100%; padding: 5px 3px; font: inherit; color: var(--fg); background: var(--bg);
+  border: 1px solid var(--line); border-radius: 6px; }
+.layout-reset { margin-top: 12px; width: 100%; font-size: .75rem; }
+.layout-quick { display: flex; gap: 6px; margin-top: 8px; }
+.layout-quick button { flex: 1; font-size: .8125rem; }

@@ -5,7 +5,8 @@ import { $, api, fillIcons, flash, sideStore, S } from "./dom.js";
 import { side, renderSide, toggleSide, openAdd, newGroup, paperMenu, papersOp, paperTitle } from "./side.js";
 import { chat, openChat, wireChat, resetChat } from "./chat.js";
 import { showViewer, wireViewer } from "./viewer.js";
-import { showSource, wireSource } from "./source.js";
+import { showSource, wireSource, flushAll } from "./source.js";
+import { wireLayout, setWorkspace } from "./layout.js";
 import { wireSettings } from "./settings.js";
 import { wirePhone } from "./phone.js";
 import { DEV, openDev, restoreDev, updateDev, wireDev } from "./dev.js";
@@ -37,26 +38,30 @@ function current() {
   return S.state && S.state.papers.find((/** @type {any} */ p) => p.id === S.paper);
 }
 
-/** The header's Pull: the paper's remote (Overleaf…) into its clone, then a compile for the PDF. */
-async function pullPaper() {
-  const p = current(), btn = $("#c-pull");
-  if (!p || btn.disabled) return;
-  btn.disabled = true;
+/** Synchronize the current paper via the guarded tools. @param {"pull" | "push"} operation */
+async function syncPaper(operation) {
+  const p = current(), pull = $("#c-pull"), push = $("#c-push"), isPush = operation === "push";
+  const btn = isPush ? push : pull, verb = isPush ? "Push" : "Pull";
+  if (!p || pull.disabled || push.disabled) return;
+  pull.disabled = push.disabled = true;
   const label = btn.lastChild.textContent;
-  btn.lastChild.textContent = " Pulling…";
+  btn.lastChild.textContent = isPush ? " Pushing…" : " Pulling…";
   try {
-    const r = await api("POST", "/api/sync", { paper: p.id });
+    if (!(await flushAll())) { flash("Save or resolve the open source file before " + (isPush ? "pushing." : "pulling."), 6000); return; }
+    const r = await api("POST", isPush ? "/api/push" : "/api/sync", { paper: p.id });
     if (r.action === "up-to-date") flash(paperTitle(p) + " is up to date.", 3000);
-    else if (r.action === "pulled" || r.action === "cloned") {
-      const what = r.action === "cloned" ? "Cloned " + paperTitle(p) : "Pulled the latest version";
+    else if (r.action === "asked-agent") flash(r.text, 5000);
+    else if (["pulled", "cloned", "rebased", "pushed", "nothing-to-push"].includes(r.action)) {
+      const what = isPush ? (r.text || "Push completed").replace(/\.$/, "") : r.action === "cloned" ? "Cloned " + paperTitle(p) : r.action === "rebased"
+        ? "Rebased local commits onto the latest version" : "Pulled the latest version";
       flash(what + (r.compiled ? "; the PDF is recompiled." : r.compiled === false
-        ? ". The compile failed: " + (r.compileText || "ask Claude to look.") : "."), r.compiled === false ? 9000 : 4000);
+        ? ". The compile failed: " + (r.compileText || "ask the agent to look.") : "."), r.compiled === false ? 9000 : 4000);
     } else flash(r.text || r.action, 12000);
     await refresh();
   } catch (e) {
-    flash("Pull failed: " + /** @type {Error} */ (e).message, 12000);
+    flash(verb + " failed: " + /** @type {Error} */ (e).message, 12000);
   } finally {
-    btn.disabled = false;
+    pull.disabled = push.disabled = false;
     btn.lastChild.textContent = label;
   }
 }
@@ -66,12 +71,13 @@ function updateHead() {
     $("#c-title").textContent = "Improve WebLatexMCP";
     $("#c-meta").textContent = (S.state && S.state.dev && S.state.dev.repo) || "";
     document.title = "Improve WebLatexMCP";
-    $("#c-pull").hidden = true;
+    $("#c-pull").hidden = $("#c-push").hidden = true;
     return;
   }
   const p = current();
   // a local folder has no remote to pull from
   $("#c-pull").hidden = !p || p.mode === "local";
+  $("#c-push").hidden = !p || p.mode === "local" || !p.cloned;
   if (!$("#c-title").isContentEditable) $("#c-title").textContent = p ? paperTitle(p) : "WebLatexMCP";
   $("#c-meta").textContent = p ? p.id : "";
   document.title = p ? paperTitle(p) + " · WebLatexMCP" : "WebLatexMCP";
@@ -89,6 +95,7 @@ function routeDev() {
   openChat(DEV);
   showViewer(null);
   showSource(null);
+  setWorkspace(false);
   $("#tx-what").textContent = "";
   $("#tx-none").hidden = false;
   $("#tx-none").textContent = "The dev chat has no PDF: pick a paper at the left to see one.";
@@ -110,6 +117,7 @@ function route() {
   openChat(S.paper);
   showViewer(S.paper);
   showSource(S.paper);
+  setWorkspace(!!id);
   if (!id) {
     $("#c-log").replaceChildren();
     const home = document.createElement("div");
@@ -120,6 +128,7 @@ function route() {
   }
 }
 
+wireLayout();
 wireSettings();
 wirePhone();
 wireViewer();
@@ -164,7 +173,8 @@ $("#c-more").onclick = (/** @type {MouseEvent} */ e) => {
   const p = current();
   if (p) paperMenu(p, /** @type {Element} */ (e.currentTarget));
 };
-$("#c-pull").onclick = pullPaper;
+$("#c-pull").onclick = () => syncPaper("pull");
+$("#c-push").onclick = () => syncPaper("push");
 document.addEventListener("keydown", (e) => {
   if (e.altKey && (e.key === "s" || e.key === "S")) { e.preventDefault(); toggleSide(); }
 });

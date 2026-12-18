@@ -8,7 +8,7 @@ import { getServerVersion } from '../lib/version.js';
 import { ChatError, type AgentState, type ChatManager } from './chatEngine.js';
 import { DEFAULT_AGENT } from './agents.js';
 import { orderedIds, UiInputError, type PaperMetaStore } from './paperMeta.js';
-import type { ToolAnswer } from './daemonClient.js';
+import type { CallOptions, ToolAnswer } from './daemonClient.js';
 import { DEV_CHAT, type PageRev } from './devMode.js';
 import type { BuildState, LiveStatus } from './liveMode.js';
 import type { RemoteAccess } from './remoteAccess.js';
@@ -33,12 +33,12 @@ import type { SaveRequest, SourceFiles } from './sourceFiles.js';
  * a list of calls shorter than the page's.
  *
  * Everything about projects goes through the daemon's own tools (`list_projects`,
- * `register_project`, `unregister_project`, `viewer`, `project_sync`, `compile`), so their guards
+ * `register_project`, `unregister_project`, `viewer`, `project_sync`, `push`, `compile`), so their guards
  * apply here as for any client.
  */
 
 export interface UiBackend {
-  call(name: string, args?: Record<string, unknown>): Promise<ToolAnswer>;
+  call(name: string, args?: Record<string, unknown>, opts?: CallOptions): Promise<ToolAnswer>;
 }
 
 export interface UiServerOptions {
@@ -436,6 +436,8 @@ export class UiServer {
           return await this.unregister(await this.requirePaper(body.paper));
         case 'POST /api/sync':
           return await this.sync(await this.requirePaper(body.paper));
+        case 'POST /api/push':
+          return await this.push(await this.requirePaper(body.paper));
         case 'GET /api/viewer': {
           const paper = await this.requirePaper(url.searchParams.get('paper'));
           const v = await this.openViewer(paper);
@@ -583,34 +585,127 @@ export class UiServer {
   }
 
   /**
-   * The paper's "Pull" button: `project_sync` (ff-only, so it never merges over local work), then,
-   * when it brought new commits, a `compile`, so the PDF beside the chat shows them. The compile's
-   * failure does not make the pull fail: it is reported apart.
+   * The paper's "Pull" button: clone or fast-forward when possible, and use the guarded rebase
+   * for diverged commits. If local work blocks the sync, ask the paper's agent to finish it.
+   * A successful update is compiled so its PDF is current.
    */
   private async sync(paper: string): Promise<unknown> {
     if (paper === DEV_CHAT) throw new HttpError(404, 'The dev chat has no paper to pull.');
-    const r = await this.opts.backend.call('project_sync', { project: paper });
+    let r = await this.opts.backend.call('project_sync', { project: paper });
+    if (!r.isError && r.structured?.action === 'diverged') {
+      r = await this.opts.backend.call('project_sync', { project: paper, mode: 'rebase' });
+    }
     this.projectsCache = undefined;
-    if (r.isError) throw new HttpError(400, r.text || 'project_sync failed.');
     const action = typeof r.structured?.action === 'string' ? r.structured.action : null;
-    let compiled: boolean | null = null;
-    let compileText: string | undefined;
-    if (action === 'pulled' || action === 'cloned') {
-      const c = await this.opts.backend
-        .call('compile', { project: paper })
-        .catch((err: unknown) => ({
-          structured: undefined,
-          text: err instanceof Error ? err.message : String(err),
-          isError: true,
-        }));
-      compiled = !c.isError && c.structured?.success === true;
-      if (!compiled) compileText = c.text.split('\n')[0]?.slice(0, 300) || 'The compile failed.';
+    if (r.isError && !this.localWorkRefusal(r.text)) {
+      throw new HttpError(400, r.text || 'project_sync failed.');
+    }
+    if (r.isError || action === 'conflict' || action === 'diverged') {
+      return this.askAgent(
+        paper,
+        'pull',
+        r.text,
+        'Please pull the latest remote changes into this paper and recompile the PDF. ' +
+          'The automatic pull was blocked because local work needs to be reconciled. ' +
+          'Inspect status and use project_sync with mode "rebase", preserving all local edits ' +
+          "and respecting other sessions' ownership. Keep the result local. " +
+          'Ask me if a conflict cannot be resolved safely with the available tools.',
+      );
+    }
+    const compiled =
+      action === 'pulled' || action === 'cloned' || action === 'rebased'
+        ? await this.compileAfterUpdate(paper)
+        : { compiled: null };
+    return { action, text: r.text, ...compiled };
+  }
+
+  /** Push existing commits with the tool's normal rebase and live-peer guards.
+   * The agent can review and commit intended local work when those guards refuse a push.
+   */
+  private async push(paper: string): Promise<unknown> {
+    if (paper === DEV_CHAT) throw new HttpError(404, 'The dev chat has no paper to push.');
+    const r = await this.opts.backend.call(
+      'push',
+      { project: paper, confirm: true },
+      { retry: false },
+    );
+    this.projectsCache = undefined;
+    const action = r.structured?.status;
+    if (r.isError && !this.localWorkRefusal(r.text)) {
+      throw new HttpError(400, r.text || 'push failed.');
+    }
+    if (r.isError || action === 'conflict' || action === 'remote-moved') {
+      return this.askAgent(
+        paper,
+        'push',
+        r.text,
+        "Please push this paper's intended local changes to its configured remote. " +
+          'The automatic push was blocked because local work or remote changes need attention. ' +
+          'Inspect status and diff, commit only the intended paper edits with an appropriate message, ' +
+          'and use the guarded push tool with confirm=true and no commit message. ' +
+          "Preserve all local work and respect other sessions' ownership. " +
+          'Recompile the PDF once the push succeeds. ' +
+          'Ask me if a conflict or ownership issue cannot be resolved safely.',
+      );
+    }
+    if (action !== 'pushed' && action !== 'nothing-to-push') {
+      throw new HttpError(502, r.text || 'The push did not return a result.');
+    }
+    const text =
+      r.text ||
+      (typeof r.structured?.summary === 'string' ? r.structured.summary : 'Push completed.');
+    // A push may have brought upstream edits into the clone, including when all our
+    // commits were already upstream. Refresh the PDF after the successful operation.
+    return { action, text, ...(await this.compileAfterUpdate(paper)) };
+  }
+
+  /** Known local-work refusals from the pull/rebase and push tools. */
+  private localWorkRefusal(text: string): boolean {
+    return [
+      'The pull was refused; nothing changed',
+      'The rebase a push needs was aborted. Nothing was pushed',
+      'Uncommitted changes to tracked file(s):',
+      "Uncommitted changes in the shared clone are not this session's:",
+    ].some((prefix) => text.startsWith(prefix));
+  }
+
+  private async askAgent(
+    paper: string,
+    operation: 'pull' | 'push',
+    blockedText: string,
+    request: string,
+  ): Promise<unknown> {
+    try {
+      await this.opts.chats.send(paper, request);
+    } catch (err) {
+      const reason =
+        blockedText.split('\n')[0]?.slice(0, 300) || `The automatic ${operation} was blocked.`;
+      throw new HttpError(
+        400,
+        `${reason}\nCould not ask the agent to ${operation}: ${(err as Error).message}`,
+      );
     }
     return {
-      action,
-      text: r.text,
+      action: 'asked-agent',
+      text: `Asked the agent to complete the ${operation}.`,
+      compiled: null,
+    };
+  }
+
+  private async compileAfterUpdate(
+    paper: string,
+  ): Promise<{ compiled: boolean; compileText?: string }> {
+    const c = await this.opts.backend.call('compile', { project: paper }).catch((err: unknown) => ({
+      structured: undefined,
+      text: err instanceof Error ? err.message : String(err),
+      isError: true,
+    }));
+    const compiled = !c.isError && c.structured?.success === true;
+    return {
       compiled,
-      ...(compileText ? { compileText } : {}),
+      ...(!compiled
+        ? { compileText: c.text.split('\n')[0]?.slice(0, 300) || 'The compile failed.' }
+        : {}),
     };
   }
 

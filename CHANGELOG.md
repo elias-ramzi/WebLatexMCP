@@ -11,6 +11,20 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
 
 ### Added
 
+- **LaTeX file tabs.** Open several source files at once, including from PDF navigation, and
+  keep their tabs when hiding the panel. Closing the last file tab closes the panel.
+
+- **Push from the web UI.** Push local commits to the configured remote using the guarded rebase
+  and push tool, with an agent handover when local work or conflicts block the operation.
+
+- **Flexible workspace layouts.** Choose any combination of Chat, PDF, and LaTeX, arrange them
+  side by side or stacked, reorder panels, drag dividers to resize them, and close the PDF or
+  LaTeX panel directly from its header. Switch to Chat + PDF or LaTeX + PDF with the **Default**
+  and **Overleaf** presets.
+
+- **Pull with local edits in the web UI.** The Pull button rebases local commits when possible,
+  and asks the selected agent to finish the pull when local work or conflicts block it.
+
 - **Send comments from the viewer toolbar.** The arrow next to the comment count sends all
   open comments on the current document to the selected agent.
 

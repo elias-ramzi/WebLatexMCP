@@ -200,8 +200,10 @@ struct SyncResult: Decodable {
     func message(for paper: String) -> (String, ok: Bool) {
         switch action {
         case "up-to-date": return ("\(paper) is up to date.", true)
-        case "pulled", "cloned":
-            let what = action == "cloned" ? "Cloned \(paper)" : "Pulled the latest version"
+        case "asked-agent": return (text ?? "Asked the agent to complete the pull.", true)
+        case "pulled", "cloned", "rebased":
+            let what = action == "cloned" ? "Cloned \(paper)" : action == "rebased"
+                ? "Rebased local commits onto the latest version" : "Pulled the latest version"
             switch compiled {
             case true?: return ("\(what); the PDF is recompiled.", true)
             case false?: return ("\(what). The compile failed: \(compileText ?? "ask Claude to look.")", false)
