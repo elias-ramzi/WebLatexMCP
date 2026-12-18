@@ -19,6 +19,7 @@ import {
   type AgentMessage,
   type AgentModel,
   type AgentSession,
+  type ContextUsage,
   type DaemonEndpoint,
   type Permission,
   type PermissionContext,
@@ -85,7 +86,8 @@ export interface ChatSnapshot {
   mode: string;
   model?: string;
   effort?: string;
-  context?: { tokens: number; window: number };
+  context?: ContextUsage;
+  canCompact?: boolean;
   costUsd?: number;
   /** Messages sent during the current turn, that the agent has not taken in yet. */
   queued: string[];
@@ -215,7 +217,7 @@ class PaperChat {
   liveBlock = -1;
   asks: Ask[] = [];
   busySince: number | undefined;
-  context: { tokens: number; window: number } | undefined;
+  context: ContextUsage | undefined;
   window = 0;
   costUsd = 0;
   error: string | undefined;
@@ -254,9 +256,12 @@ class PaperChat {
     return this.status === 'working' || this.status === 'waiting' || this.status === 'starting';
   }
 
-  async send(text: string): Promise<void> {
+  async send(text: string, compact = false): Promise<void> {
     const meta = await this.mgr.store.meta(this.paper);
     const backend = await this.mgr.backendFor(this.paper, meta.agent);
+    if (compact && (!meta.sessionId || !backend.compaction)) {
+      throw new ChatError('There is no conversation this agent can compact.');
+    }
     const endpoint = await this.mgr.endpointNow();
     if (this.q && this.endpoint && sameEndpoint(this.endpoint, endpoint) === false) {
       // The shared server was restarted: this session's MCP connection holds a dead token.
@@ -471,12 +476,20 @@ class PaperChat {
       this.onStream(msg.event as Record<string, unknown> | undefined, msg.parent_tool_use_id);
       return;
     }
+    if (msg.type === 'system' && msg.subtype === 'context_usage' && msg.context) {
+      this.context = msg.context;
+      return;
+    }
+    if (agent === DEFAULT_AGENT && msg.type === 'system' && msg.subtype === 'compact_boundary') {
+      // Claude reports the pre-compaction count. Wait for usage from the next model reply.
+      this.context = undefined;
+    }
     if (msg.type === 'assistant' && !msg.parent_tool_use_id) {
       this.live = '';
       this.liveBlock = -1;
       if (this.status === 'starting') this.status = 'working';
       const tokens = contextTokens(msg);
-      if (tokens) this.context = { tokens, window: this.window || 200_000 };
+      if (tokens) this.context = { tokens, window: this.window || (agent === DEFAULT_AGENT ? 200_000 : 0) };
     }
     if (msg.type === 'user' && !msg.parent_tool_use_id) this.takeQueued(msg);
     if (msg.type === 'result') {
@@ -548,6 +561,8 @@ class PaperChat {
 
   /** Apply a new model or effort: now when idle, else after the turn (the next query resumes). */
   settingsChanged(): void {
+    this.context = undefined;
+    this.window = 0;
     if (!this.q) return;
     if (this.working) this.restartWhenIdle = true;
     else this.stop();
@@ -568,6 +583,8 @@ class PaperChat {
     }
     this.status = 'off';
     this.live = '';
+    this.context = undefined;
+    this.window = 0;
     this.busySince = undefined;
     this.queued = [];
     this.denyAll('The session ended.');
@@ -704,12 +721,14 @@ export class ChatManager {
   async snapshot(paper: string): Promise<ChatSnapshot> {
     const meta = await this.store.meta(paper);
     const model = meta.model ?? this.models.get(paper);
-    return this.chat(paper).snapshot({
+    const snapshot = this.chat(paper).snapshot({
       ...(model ? { model } : {}),
       ...(meta.effort ? { effort: meta.effort } : {}),
       ...(meta.mode ? { mode: meta.mode } : paper === DEV_CHAT ? { mode: 'auto' } : {}),
       ...(meta.agent ? { agent: meta.agent } : {}),
     });
+    if (meta.sessionId && this.backends.get(snapshot.agent)?.compaction) snapshot.canCompact = true;
+    return snapshot;
   }
 
   async send(paper: string, text: string): Promise<void> {
@@ -719,6 +738,10 @@ export class ChatManager {
       throw new ChatError('The dev chat runs in dev mode only.');
     }
     await this.chat(paper).send(text);
+  }
+
+  async compact(paper: string): Promise<void> {
+    await this.chat(paper).send('/compact', true);
   }
 
   async interrupt(paper: string): Promise<void> {

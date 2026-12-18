@@ -64,7 +64,7 @@ try {
       <span id="c-badge" class="badge idle"></span>
       <button type="button" id="c-pull" class="ghost" hidden
         title="Pull&#10;Fetches the latest version from the remote (Overleaf, GitHub…), then recompiles the PDF."
-        ><span aria-hidden="true">⤓</span> Pull</button>
+        ><span aria-hidden="true">⟳</span> Pull</button>
       <button type="button" id="c-arts-btn" class="ghost" title="Show or hide the PDF (Alt+A)">PDF</button>
     </div>
     <div id="c-scroll"><div id="c-log" role="log" aria-label="Conversation"></div>
@@ -98,8 +98,8 @@ try {
       <div class="c-tools">
         <span id="c-working" hidden>working…</span>
         <span class="pills">
-          <button type="button" id="c-ctx-btn" class="pill" title="Context used" hidden>
-            <span class="gauge"><span id="c-ctx-fill"></span></span><span id="c-ctx-pct"></span></button>
+          <button type="button" id="c-ctx-btn" class="pill" title="Context" aria-haspopup="menu" aria-expanded="false" hidden>
+            <span id="c-ctx-gauge" class="gauge" aria-hidden="true" hidden><span id="c-ctx-fill"></span></span><span id="c-ctx-pct">Context</span></button>
           <button type="button" id="c-agent-btn" class="pill" title="The agent behind this chat, for this paper"
             aria-haspopup="menu" aria-expanded="false">Agent</button>
           <button type="button" id="c-model-btn" class="pill" title="Model and effort, for this paper"

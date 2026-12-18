@@ -219,6 +219,7 @@ body.homing .c-bottom, body.homing #c-more, body.homing #c-arts-btn, body.homing
 button.pill .gauge { display: inline-block; width: 34px; height: 6px; border-radius: 3px; background: var(--line);
   overflow: hidden; vertical-align: 1px; margin-right: 6px; }
 button.pill .gauge span { display: block; height: 100%; background: var(--ok); }
+button.pill .gauge[hidden] { display: none; }
 button.pill .gauge span.warn { background: var(--warn); } button.pill .gauge span.bad { background: var(--bad); }
 @media (max-width: 1100px) {
   #c-arts { position: fixed; z-index: 4; top: 0; bottom: 0; right: 0; width: min(340px, 90vw);
@@ -441,7 +442,8 @@ button.pill.busy { opacity: .6; }
 #c-pop .ph { color: var(--muted); font-size: .7812rem; padding: 6px 10px 4px; }
 #c-pop .row { display: flex; align-items: flex-start; gap: 10px; width: 100%; border: none; background: transparent;
   text-align: left; padding: 7px 10px; border-radius: 9px; font-size: .875rem; color: var(--fg); }
-#c-pop .row:hover, #c-pop .row.hl { background: var(--soft); }
+#c-pop .row:hover:not(:disabled), #c-pop .row.hl { background: var(--soft); }
+#c-pop .row:disabled { opacity: .6; cursor: default; }
 #c-pop .row .what { flex: 1; min-width: 0; }
 #c-pop .row .d { display: block; color: var(--muted); font-size: .7812rem; margin-top: 1px; }
 #c-pop .row .ck { color: var(--busy); width: 16px; text-align: center; }

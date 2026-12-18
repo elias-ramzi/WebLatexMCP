@@ -62,6 +62,8 @@ class CodexSession implements AgentSession {
   private threadId?: string;
   private turnId?: string;
   private turnCompleted = false;
+  // A compaction is acknowledged before the server may send turn/started.
+  private compacting = false;
   private startingTurn?: Promise<void>;
   private interrupting = false;
   private streamedItem?: string;
@@ -168,7 +170,7 @@ class CodexSession implements AgentSession {
   }
 
   private dispatch(): void {
-    if (this.closed || this.startingTurn || this.turnId || this.interrupting) return;
+    if (this.closed || this.startingTurn || this.turnId || this.compacting || this.interrupting) return;
     const input = this.queued.shift();
     if (!input) return;
     this.turnCompleted = false;
@@ -183,6 +185,11 @@ class CodexSession implements AgentSession {
   }
 
   private async beginTurn(input: UserInput): Promise<void> {
+    if (input.message.content.trim() === '/compact') {
+      this.compacting = true;
+      await this.request('thread/compact/start', { threadId: this.threadId });
+      return;
+    }
     const workspaceWrite = this.mode === 'acceptEdits' || this.mode === 'auto';
     const result = await this.request('turn/start', {
       threadId: this.threadId,
@@ -215,7 +222,7 @@ class CodexSession implements AgentSession {
   }
 
   private afterTurn(): void {
-    if (this.closed || this.startingTurn || this.interrupting) return;
+    if (this.closed || this.startingTurn || this.compacting || this.interrupting) return;
     if (this.queued.length) this.dispatch();
     else this.emit({ type: 'system', subtype: 'session_state_changed', state: 'idle' });
   }
@@ -240,14 +247,25 @@ class CodexSession implements AgentSession {
 
   private notify(method: string, params: JsonObject): void {
     if (params.threadId !== this.threadId) return;
+    if (method === 'thread/tokenUsage/updated') {
+      const { last, modelContextWindow } = object(params.tokenUsage);
+      const tokens = object(last).totalTokens;
+      if (typeof tokens === 'number' && Number.isFinite(tokens) && tokens >= 0) {
+        const window = typeof modelContextWindow === 'number' && modelContextWindow > 0
+          ? modelContextWindow : 0;
+        this.emit({ type: 'system', subtype: 'context_usage', context: { tokens, window } });
+      }
+      return;
+    }
     const turn = object(params.turn);
     if (method === 'turn/started' && typeof turn.id === 'string') this.turnId = turn.id;
     if (
       method === 'turn/completed' &&
-      (turn.id === this.turnId || (!this.turnId && this.startingTurn))
+      (turn.id === this.turnId || (!this.turnId && (this.startingTurn || this.compacting)))
     ) {
       this.turnCompleted = true;
       this.turnId = undefined;
+      this.compacting = false;
       this.activeItems.clear();
       for (const controller of this.requests.values()) controller.abort();
       this.streamedItem = undefined;
@@ -280,6 +298,9 @@ class CodexSession implements AgentSession {
   }
 
   private item(item: JsonObject, completed: boolean): void {
+    if (item.type === 'contextCompaction' && completed) {
+      this.emit({ type: 'system', subtype: 'compact_boundary' });
+    }
     if (item.type === 'agentMessage' && completed && typeof item.text === 'string') {
       this.assistant({ type: 'text', text: item.text });
     }
@@ -600,6 +621,7 @@ export function codexBackend(
       return refresh;
     },
     efforts: ['low', 'medium', 'high', 'xhigh'],
+    compaction: true,
     unavailable() {
       available ??= exec('codex', ['--version'], { timeout: 5000 }).then(
         () => undefined,

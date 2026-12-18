@@ -323,7 +323,8 @@ function paperDetails(p) {
   add("Claude", STATUS_TEXT[/** @type {keyof typeof STATUS_TEXT} */ (p.status)]);
   if (r) {
     add("Model", r.model);
-    if (r.context) add("Context", Math.round(100 * r.context.tokens / r.context.window) + "% used");
+    if (r.context) add("Context", r.context.window > 0
+      ? Math.round(100 * r.context.tokens / r.context.window) + "% used" : r.context.tokens.toLocaleString() + " tokens used");
     if (r.costUsd) add("Cost", "$" + r.costUsd.toFixed(2) + " this run");
   }
   $("#d-title").textContent = paperTitle(p);

@@ -389,6 +389,7 @@ export class UiServer {
           const chats = this.opts.chats;
           if (body.reset === true) await chats.reset(paper);
           else if (body.interrupt === true) await chats.interrupt(paper);
+          else if (body.compact === true) await chats.compact(paper);
           else if (typeof body.text === 'string') await chats.send(paper, body.text);
           else if (typeof body.mode === 'string') await chats.setMode(paper, body.mode);
           else if (typeof body.agent === 'string') await chats.setAgent(paper, body.agent);
@@ -398,7 +399,7 @@ export class UiServer {
               ...(typeof body.effort === 'string' ? { effort: body.effort } : {}),
             });
           } else {
-            throw new HttpError(400, 'Nothing to do: send text, interrupt, reset, mode, agent or settings.');
+            throw new HttpError(400, 'Nothing to do: send text, interrupt, compact, reset, mode, agent or settings.');
           }
           return { ok: true, ...(await chats.snapshot(paper)) };
         }

@@ -752,7 +752,7 @@ export function pickerKey(e) {
 // ---- model, effort and mode menus (as claude.ai's)
 const pop = { /** @type {string | null} */ kind: null, /** @type {any[]} */ rows: [], hl: -1,
   /** @type {any[] | null} the effort panel's rows, while it is open */ side: null, pinned: false };
-const POP_OPENERS = { agent: "#c-agent-btn", model: "#c-model-btn", mode: "#c-mode-btn" };
+const POP_OPENERS = { context: "#c-ctx-btn", agent: "#c-agent-btn", model: "#c-model-btn", mode: "#c-mode-btn" };
 /** @param {string | null} kind */
 const opener = (kind) => $(POP_OPENERS[/** @type {keyof typeof POP_OPENERS} */ (kind)] || "#c-input");
 function popGone() {  // what the menu leaves behind once closed (by the page, or by the browser: a click outside, Esc)
@@ -780,6 +780,7 @@ function showPop(kind, head, rows) {
     if (o.sep) kids.push(h("hr", {}));
     const radio = o.on !== undefined;  // a choice among others (a model, a mode): its state for a screen reader too
     kids.push(h("button", { type: "button", class: "row", role: radio ? "menuitemradio" : "menuitem",
+      disabled: o.disabled,
       "aria-checked": radio ? String(!!o.on) : null, "data-side": o.side ? "1" : null,
       onclick: (/** @type {Event} */ e) => { e.stopPropagation(); if (o.side) pop.pinned = true; o.go(); },
       onmouseenter: o.side ? () => { if ($("#c-pop2").hidden) { pop.pinned = false; o.go(); } } : () => sideAway() },
@@ -801,14 +802,14 @@ function showPop(kind, head, rows) {
 function popKeys(/** @type {KeyboardEvent} */ e) {
   if (!pop.kind) return;
   const side = !!pop.side;  // the effort panel is open: the keys go to it
-  const btns = /** @type {HTMLElement[]} */ ([...document.querySelectorAll(side ? "#c-pop2 .row" : "#c-pop .row")]);
+  const btns = /** @type {HTMLElement[]} */ ([...document.querySelectorAll(side ? "#c-pop2 .row" : "#c-pop .row:not(:disabled)")]);
   if (e.key === "Escape") {
     e.preventDefault();
     if (side) { pop.pinned = false; sideAway(); } else closePop();
   } else if (/^[1-9]$/.test(e.key)) {
     const b = btns[Number(e.key) - 1];
     if (b && b.dataset.side !== "1") { e.preventDefault(); b.click(); }
-  } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+  } else if (btns.length && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
     e.preventDefault();
     const at = btns.indexOf(/** @type {HTMLElement} */ (document.activeElement));
     const i = at < 0 ? (e.key === "ArrowDown" ? 0 : btns.length - 1)
@@ -922,6 +923,33 @@ export function openModePop() {
     on: id === cur, go: () => setSetting({ mode: id }, said + " on") })));
 }
 
+let compactPending = false;
+/** @param {any} r */
+function compactReady(r) { return r?.canCompact && (r.status === "idle" || r.status === "off") && !compactPending; }
+async function compactNow() {
+  if (!chat.paper || !compactReady(chat.last)) return;
+  closePop();
+  compactPending = true;
+  try { await api("POST", "/api/chat", { paper: chat.paper, compact: true }); }
+  catch (e) { flash(/** @type {Error} */ (e).message, 7000); }
+  finally { compactPending = false; pollSoon(); }
+}
+/** @param {any} r */
+function contextDetails(r) {
+  const c = r.context;
+  if (!c) return "Context · Usage appears after a reply";
+  const used = fmtTokens(c.tokens) + (c.window > 0 ? " of " + fmtTokens(c.window) : "") + " tokens used";
+  return "Context · " + used + (r.costUsd ? " · $" + r.costUsd.toFixed(2) + " this run" : "");
+}
+/** @param {any} r */
+function showContextPop(r) {
+  showPop("context", contextDetails(r), r.canCompact ? [{ label: "Compact now", num: "",
+    desc: "Summarize earlier messages to free up context", disabled: !compactReady(r), go: compactNow }] : []);
+}
+function openContextPop() {
+  if (!toggledOff("context") && chat.last) showContextPop(chat.last);
+}
+
 /** @param {any} r */
 function updatePills(r) {
   $("#c-agent-btn").textContent = agentLabel(curAgent(r));
@@ -930,15 +958,24 @@ function updatePills(r) {
   const mode = MODE_ROWS.find(([id]) => id === (r.mode || "default"));
   $("#c-mode-btn").textContent = mode ? mode[1] : r.mode;
   const c = r.context, btn = $("#c-ctx-btn");
-  btn.hidden = !c;
-  if (c) {
-    const pct = Math.min(100, Math.round(100 * c.tokens / c.window));
+  btn.hidden = false;
+  const pct = c?.window > 0 ? Math.min(100, Math.round(100 * c.tokens / c.window)) : null;
+  $("#c-ctx-gauge").hidden = pct === null;
+  $("#c-ctx-pct").textContent = pct !== null ? pct + "%" : c ? fmtTokens(c.tokens) : "Context";
+  btn.title = contextDetails(r);
+  btn.setAttribute("aria-label", btn.title);
+  if (pct !== null) {
     const fill = $("#c-ctx-fill");
     fill.style.width = pct + "%";
     fill.className = pct >= 85 ? "bad" : pct >= 65 ? "warn" : "";
-    $("#c-ctx-pct").textContent = pct + "%";
-    btn.title = "Context used\n" + fmtTokens(c.tokens) + " of " + fmtTokens(c.window) + " tokens" +
-      (r.costUsd ? " · $" + r.costUsd.toFixed(2) + " this run" : "");
+  }
+  if (pop.kind === "context") {
+    const action = $("#c-pop .row");
+    if (Boolean(action) !== Boolean(r.canCompact)) showContextPop(r);
+    else {
+      $("#c-pop .ph").textContent = btn.title;
+      if (action) action.disabled = !compactReady(r);
+    }
   }
 }
 /** @param {number} n */
@@ -963,6 +1000,7 @@ export function openChat(paper) {
   $("#c-ask").hidden = true;
   $("#c-queue").hidden = true;
   $("#c-status").hidden = true;
+  $("#c-ctx-btn").hidden = true;
   closePop();
   pickerClose();
   if (!paper) return;
@@ -1040,7 +1078,7 @@ export function wireChat() {
       if (!$("#c-pop").matches(":hover") && !$("#c-pop2").matches(":hover")) sideAway();
     }, 250);
   }));
-  [["agent", openAgentPop], ["model", openModelPop], ["mode", openModePop]].forEach(([kind, open]) => {
+  [["context", openContextPop], ["agent", openAgentPop], ["model", openModelPop], ["mode", openModePop]].forEach(([kind, open]) => {
     const b = opener(/** @type {string} */ (kind));
     // the press that closes its menu (a click outside, as the browser judges it) must not open it again
     let was = false;
