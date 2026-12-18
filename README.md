@@ -29,9 +29,9 @@ every change, and nothing reaches Overleaf until you say so.
 
 ## Highlights
 
+- 🖥️ **Web UI + live PDF review** — run `npx web-latex-mcp ui` to organize papers into groups, add labels, and chat with Claude beside each live PDF. The viewer hot-reloads on every compile, works in a browser or a **VS Code** tab, and lets you leave notes on selected text for Claude to apply at the right source line ([details](docs/ui.md)).
 - 🗂️ **Any project, with or without a remote** — Overleaf, GitHub, or a local folder.
 - 🧪 **Local compiles** — two backends run on your machine: `latexmk`, which is what Overleaf runs, or `tectonic`.
-- 🖥️ **Web UI + live PDF review** — run `npx web-latex-mcp ui` to organize papers into groups, add labels, and chat with Claude beside each live PDF. The viewer hot-reloads on every compile, works in a browser or a **VS Code** tab, and lets you leave notes on selected text for Claude to apply at the right source line ([details](docs/ui.md)).
 - 📚 **Citations checked, not trusted** — API (CrossRef, OpenAlex) calls to verify, or add citations.
 - 🧑‍⚖️ **Pre-submission peer review** — a multi-model reviewer panel, merged into one verified review ([how it works](https://claude.ai/artifact/Kg5Zuk3wvu9XfprmPgv2rR)).
 - 🧩 **Bundled Claude Code skills** — project cleanup, typo hunting, writing-guide review, citation audits, bibliography normalization.
