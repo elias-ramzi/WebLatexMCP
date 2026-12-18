@@ -35,7 +35,7 @@ every change, and nothing reaches Overleaf until you say so.
 - 📚 **Citations checked, not trusted** — API (CrossRef, OpenAlex) calls to verify, or add citations.
 - 🧑‍⚖️ **Pre-submission peer review** — a multi-model reviewer panel, merged into one verified review ([how it works](https://claude.ai/artifact/Kg5Zuk3wvu9XfprmPgv2rR)).
 - 🧩 **Bundled Claude Code skills** — project cleanup, typo hunting, writing-guide review, citation audits, bibliography normalization.
-- 🔐 **Tokens stay in memory** — never written to `.git/config`, and scrubbed from all output.
+- 🔐 **Private credential handling** — the local credential portal keeps tokens out of the agent's context. The server handles Git authentication, redacts tokens from tool output, and keeps them out of `.git/config`.
 
 ## Install
 
