@@ -245,6 +245,17 @@ export function wireLayout() {
   $("#pdf-close").onclick = () => closePane("pdf");
   $("#latex-close").onclick = () => closePane("latex");
   menuInit(pop, () => btn.setAttribute("aria-expanded", "false"));
+  // Native light dismissal is document-local; a press inside the embedded PDF does not
+  // bubble to this page. Close on outside presses and on focus moving into that frame.
+  document.addEventListener("pointerdown", (e) => {
+    const target = /** @type {Node} */ (e.target);
+    if (!pop.hidden && !pop.contains(target) && !btn.contains(target)) menuClose(pop);
+  }, true);
+  window.addEventListener("blur", () => {
+    if (!pop.hidden) setTimeout(() => {
+      if (!pop.hidden && document.activeElement === $("#tx-frame")) menuClose(pop);
+    }, 0);
+  });
   let wasOpen = false;
   btn.addEventListener("pointerdown", () => { wasOpen = !pop.hidden; });
   btn.onclick = (/** @type {MouseEvent} */ e) => {
@@ -252,6 +263,7 @@ export function wireLayout() {
     wasOpen = false;
     if (close) { menuClose(pop); return; }
     renderMenu();
+    btn.focus({ preventScroll: true });
     const r = btn.getBoundingClientRect();
     pop.style.top = (r.bottom + 6) + "px";
     menuOpen(pop, btn);
