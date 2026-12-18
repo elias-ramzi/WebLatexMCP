@@ -65,6 +65,9 @@ try {
       <button type="button" id="c-pull" class="ghost" hidden
         title="Pull&#10;Fetches and rebases local commits if needed, then recompiles. Asks the agent if local work blocks the pull."
         ><span aria-hidden="true">⟳</span> Pull</button>
+      <button type="button" id="c-push" class="ghost" hidden
+        title="Push&#10;Pushes local commits to the Git remote, rebasing if needed. Asks the agent if local work blocks the push."
+        ><span aria-hidden="true">↑</span> Push</button>
       <button type="button" id="cx-btn" title="Save and compile (Ctrl+S)" hidden>Compile</button>
       <button type="button" id="layout-btn" class="ghost" title="Arrange panels (Alt+A)" aria-haspopup="dialog"
         aria-expanded="false" hidden><span class="layout-icon" aria-hidden="true">▥</span> Layout ▾</button>
@@ -120,7 +123,8 @@ try {
       <div id="texv" role="region" aria-label="PDF" hidden>
         <div class="tx-top"><span class="pane-name">PDF</span><span id="tx-what"></span>
           <button type="button" class="ghost" id="tx-reload" title="Reload the viewer">↻</button>
-          <a class="ghost" id="tx-open" target="_blank" rel="noopener noreferrer" title="Open in a new tab">↗</a></div>
+          <a class="ghost" id="tx-open" target="_blank" rel="noopener noreferrer" title="Open in a new tab">↗</a>
+          <button type="button" class="ghost pane-close" id="pdf-close" title="Close PDF panel" aria-label="Close PDF panel">×</button></div>
         <iframe id="tx-frame" title="The live PDF" hidden
           sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads"></iframe>
         <div id="tx-none" hidden></div>
@@ -131,7 +135,8 @@ try {
           <button type="button" class="ghost" id="src-file" title="Open another file" aria-haspopup="menu"
             ><span id="src-name">Open a file</span> ▾</button>
           <span id="src-state" role="status"></span>
-          <button type="button" class="ghost" id="src-pdf" title="Show this line in the PDF (Ctrl+Enter)" hidden>Show in PDF</button></div>
+          <button type="button" class="ghost" id="src-pdf" title="Show this line in the PDF (Ctrl+Enter)" hidden>Show in PDF</button>
+          <button type="button" class="ghost pane-close" id="latex-close" title="Close LaTeX panel" aria-label="Close LaTeX panel">×</button></div>
         <div id="src-note" hidden></div>
         <div id="src-ed" hidden></div>
         <div id="src-none" hidden></div>

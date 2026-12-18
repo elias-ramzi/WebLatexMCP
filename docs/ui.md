@@ -198,7 +198,12 @@ GitHub…) through `project_sync` and recompiles the PDF. The UI saves any open 
 If local commits and the remote have diverged, Pull attempts a guarded rebase. If local work or a
 merge conflict blocks that operation, Pull sends a message to the paper's chat asking its agent
 to finish the pull while preserving local edits. Pull leaves the remote unchanged. A local folder
-has no Pull button.
+has no Pull or Push button.
+
+**↑ Push** sends committed changes to the configured remote through the guarded push tool, which
+rebases onto the latest remote version first. The UI saves open source edits before the operation
+and refreshes the PDF when it completes. If uncommitted changes or conflicts block a push, the
+selected agent is asked to review the intended edits, commit them safely, and complete the push.
 
 Settings (the ⚙ at the bottom): the theme (the same nine as cc-servers), the font and the text size.
 They are kept in the browser. **Alt+S** hides the side bar.
@@ -206,7 +211,8 @@ They are kept in the browser. **Alt+S** hides the side bar.
 **Layout** (Alt+A) lets you choose which of Chat, PDF, and LaTeX are visible, their order, and how
 they are arranged: side by side, stacked, or with two panels sharing one side. Drag a divider to
 resize the panels, or double-click it to equalize their sizes. The arrangement is remembered in
-the browser. Jumps between the PDF and LaTeX reveal the destination panel.
+the browser. Jumps between the PDF and LaTeX reveal the destination panel. Use **×** in either
+panel’s header to close it and return to the remaining panels.
 
 ## Dev mode: improve the UI from the UI
 

@@ -825,9 +825,9 @@ h1, h2, h3, h4, dialog h3 { text-wrap: balance; }
 #tx-none { padding: 18px; color: var(--muted); font-size: .8438rem; line-height: 1.5; }
 #tx-none b { color: var(--fg); }
 #c-side { order: -2; }
-body.homing #c-pull { display: none !important; }
-#c-pull { white-space: nowrap; }
-#c-pull:disabled { opacity: .6; cursor: progress; }
+body.homing #c-pull, body.homing #c-push { display: none !important; }
+#c-pull, #c-push { white-space: nowrap; }
+#c-pull:disabled, #c-push:disabled { opacity: .6; cursor: progress; }
 /* the side bar: the papers, their labels as the Artifacts page of cc-servers draws its own */
 #s-add-paper, #s-add-group { display: flex; align-items: center; gap: 10px; margin: 0 10px 2px; padding: 8px 10px;
   width: calc(100% - 20px); border: 0; border-radius: 9px; background: transparent; color: var(--fg); font-size: .875rem;
@@ -961,6 +961,7 @@ body.dev-on #s-version { display: none; }
 #work-area > #texv, #work-area > #srcv { background: var(--card); }
 #work-area .c-tools .pills { flex-wrap: wrap; justify-content: flex-end; max-width: 100%; }
 .pane-name { color: var(--fg); font-weight: 600; flex: none; }
+.tx-top .pane-close { flex: none; font-size: 1.05rem; line-height: 1.15; padding: 1px 6px; }
 #src-file { flex-shrink: 1; }
 .pane-divider { touch-action: none; background: var(--line); position: relative; outline: none; }
 .pane-divider.vertical { cursor: col-resize; }

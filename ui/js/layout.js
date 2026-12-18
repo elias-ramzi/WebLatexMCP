@@ -60,7 +60,7 @@ export function isPaneVisible(pane) { return active ? layout.order.includes(pane
 function choose(order, shape) {
   if (order.length !== layout.order.length || shape !== layout.shape) {
     const cells = grid(order, shape);
-    layout = { order, shape, widths: sizes(null, cells[0].length), heights: sizes(null, cells.length) };
+    layout = { order, shape, widths: sizes(layout.widths, cells[0].length), heights: sizes(layout.heights, cells.length) };
   } else layout = { ...layout, order };
   save();
   render();
@@ -192,6 +192,14 @@ function togglePane(pane) {
   choose(order, shape);
 }
 
+/** Close a document pane directly; if it was alone, return to the conversation. @param {Pane} pane */
+function closePane(pane) {
+  if (!active || !isPaneVisible(pane)) return;
+  if (layout.order.length === 1) choose(["chat"], "columns");
+  else togglePane(pane);
+  $("#layout-btn").focus();
+}
+
 function renderMenu() {
   const pop = $("#layout-pop");
   const focused = document.activeElement?.getAttribute("data-layout-control");
@@ -234,6 +242,8 @@ function renderMenu() {
 
 export function wireLayout() {
   const pop = $("#layout-pop"), btn = $("#layout-btn");
+  $("#pdf-close").onclick = () => closePane("pdf");
+  $("#latex-close").onclick = () => closePane("latex");
   menuInit(pop, () => btn.setAttribute("aria-expanded", "false"));
   let wasOpen = false;
   btn.addEventListener("pointerdown", () => { wasOpen = !pop.hidden; });

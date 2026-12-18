@@ -1247,6 +1247,129 @@ describe('UiServer', () => {
     }
   });
 
+  it('pushes committed paper changes safely and asks the selected agent when blocked', async () => {
+    const calls: string[] = [];
+    let answer: ToolAnswer = {
+      structured: { status: 'pushed', summary: 'Pushed 1 commit(s) to origin/main.' },
+      text: 'Pushed 1 commit(s) to origin/main. The clone has a hand-set origin.',
+      isError: false,
+    };
+    let compile = { structured: { success: true }, text: 'ok', isError: false };
+    const codex = testBackend('codex');
+    const { mgr } = await manager({ backends: [codex.backend] });
+    await mgr.setAgent('p', 'codex');
+    const { srv, port } = await server({
+      chats: mgr,
+      backend: {
+        async call(name, args, opts) {
+          calls.push(name);
+          if (name === 'list_projects') {
+            return {
+              structured: { projects: [{ project: 'p', path: '/x', mode: 'git', cloned: true }] },
+              text: '',
+              isError: false,
+            };
+          }
+          if (name === 'push') {
+            expect(args).toEqual({ project: 'p', confirm: true });
+            expect(opts).toEqual({ retry: false });
+            return answer;
+          }
+          if (name === 'compile') return compile;
+          throw Error('Unexpected tool: ' + name);
+        },
+      },
+    });
+    const push = () =>
+      req(port, { path: '/api/push', method: 'POST', headers: auth, body: { paper: 'p' } });
+    try {
+      expect(await push()).toMatchObject({
+        status: 200,
+        body: {
+          action: 'pushed',
+          text: 'Pushed 1 commit(s) to origin/main. The clone has a hand-set origin.',
+          compiled: true,
+        },
+      });
+      expect(calls.filter((name) => name !== 'list_projects')).toEqual(['push', 'compile']);
+      expect(codex.sessions).toHaveLength(0);
+
+      answer = {
+        structured: { status: 'nothing-to-push', summary: 'Nothing to push.' },
+        text: 'Nothing to push.',
+        isError: false,
+      };
+      compile = { structured: { success: false }, text: 'Compile failed', isError: false };
+      expect(await push()).toMatchObject({
+        status: 200,
+        body: { action: 'nothing-to-push', compiled: false, compileText: 'Compile failed' },
+      });
+      expect(codex.sessions).toHaveLength(0);
+
+      const blocked: ToolAnswer[] = [
+        {
+          structured: undefined,
+          text: uncommittedModificationsMessage(['main.tex'], []),
+          isError: true,
+        },
+        {
+          structured: undefined,
+          text: new UntrackedOverwriteError(['main.tex'], 'push').message,
+          isError: true,
+        },
+        {
+          structured: undefined,
+          text: "Uncommitted changes in the shared clone are not this session's: main.tex.",
+          isError: true,
+        },
+        { structured: { status: 'conflict' }, text: 'Rebase conflict', isError: false },
+        { structured: { status: 'remote-moved' }, text: 'Remote moved', isError: false },
+      ];
+      for (const result of blocked) {
+        answer = result;
+        calls.length = 0;
+        expect(await push()).toMatchObject({
+          status: 200,
+          body: {
+            action: 'asked-agent',
+            text: 'Asked the agent to complete the push.',
+            compiled: null,
+          },
+        });
+        expect(calls.filter((name) => name !== 'list_projects')).toEqual(['push']);
+      }
+      const q = codex.sessions[0]!;
+      await until(() => q.sent.length === blocked.length);
+      expect(q.ctx.paper).toBe('p');
+      for (const input of q.sent) {
+        expect(input.message.content).toContain("Please push this paper's intended local changes");
+        expect(input.message.content).toContain('commit only the intended paper edits');
+        expect(input.message.content).toContain('confirm=true and no commit message');
+        expect(input.message.content).toContain('Preserve all local work');
+      }
+
+      answer = { structured: undefined, text: 'Authentication failed', isError: true };
+      expect(await push()).toMatchObject({ status: 400, body: { error: 'Authentication failed' } });
+      expect(q.sent).toHaveLength(blocked.length);
+      expect(
+        (await req(port, { path: '/api/push', method: 'POST', body: { paper: 'p' } })).status,
+      ).toBe(401);
+      expect(
+        (
+          await req(port, {
+            path: '/api/push',
+            method: 'POST',
+            headers: auth,
+            body: { paper: 'nope' },
+          })
+        ).status,
+      ).toBe(404);
+    } finally {
+      mgr.stopAll();
+      await srv.close();
+    }
+  });
+
   it('serves the dev chat and the build id in dev mode only', async () => {
     const plain = await server();
     const st = await req(plain.port, { path: '/api/state', headers: auth });
