@@ -8,7 +8,7 @@
   Claude Code's whole toolset, Mistral, or Codex) plus the web-latex-mcp tools;
 - **at the right, the live PDF**: the server's own viewer, which reloads on each compile. You can
   comment on it and Claude reads the comments, as in the browser viewer. The **Source** tab beside it
-  edits the paper's files.
+  edits the paper's files. Use **↓ Download PDF** in the viewer toolbar to save the current compiled file.
 
 It runs on top of the [shared server](install/shared-server.md): the UI is a client of it, as a
 Claude Code session is.
@@ -122,19 +122,27 @@ The **mode** pill sets the permission mode for the paper, and it applies at once
 The **model** pill picks the model (and the effort, for agents that have one), and takes effect
 from the next turn.
 
+The **Context** pill shows token usage after a reply. Open it for the counts and select
+**Compact now** to summarize earlier messages in a Claude or Codex conversation.
+
 A message sent while the agent works reaches it at its next step. With the box empty, its button
 interrupts the agent instead (**Esc** does not, as in cc-servers). **Reset conversation…**, in the
 paper's menu (the **⌄** by its title, or its **⋯** in the side bar), starts afresh; the old
 conversation is set aside on disk, not deleted.
 
+## Citation previews
+
+Hover over a linked citation in the PDF, or focus it with the keyboard, to preview its bibliography
+entry. Click the citation to jump to the full entry.
+
 ## Comments on the PDF
 
-Select text in the PDF or Markdown viewer, press **💬 Comment**, and write a note. The **↑** button
-sends every open comment on the current document to the paper's selected agent. In the note popup
-it saves the note first. **Send all** at the top of the list does the same, and **Save** alone keeps
-a comment for later. **Shift+Enter** saves the note. **Ctrl+Enter** (**Command+Enter** on macOS)
-saves it and sends the open comments to the agent. Anywhere else in the viewer, **Ctrl+Enter**
-is the **↑** button: it sends the open comments.
+Select text in the PDF or Markdown viewer, press **💬 Comment**, and write a note. The **↑** next
+to the comment count sends every open comment on the current document to the paper's selected
+agent. It saves any open note first. You can also send from the note popup or use **Send all** at
+the top of the comment list. **Save** or **Shift+Enter** saves the note for later. **Ctrl+Enter**
+(**Command+Enter** on macOS) saves it and sends the open comments to the agent. Anywhere else in
+the viewer, **Ctrl+Enter** is the **↑** button: it sends the open comments.
 
 The chat message includes the source location, selected text, and note for each comment. If the
 batch is too large for one chat message, the agent receives a request to read the open comments
@@ -185,7 +193,7 @@ older one runs, it says so.
 - Rest the pointer on a paper for its state, its id and its remote. **⋯ → Details** shows the rest.
 - A paper's dot shows its Claude's state: working, waiting for you, idle, or off.
 
-**⤓ Pull**, in a git paper's header, fetches the latest version from its remote (Overleaf,
+**⟳ Pull**, in a git paper's header, fetches the latest version from its remote (Overleaf,
 GitHub…) through `project_sync`, then recompiles so the PDF shows it. The pull is fast-forward only:
 when the clone has commits the remote lacks, or local edits the pull would overwrite, nothing is
 merged and the page says why (ask Claude to commit, push, or sort it out). A local folder has no

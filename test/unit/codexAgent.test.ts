@@ -233,4 +233,45 @@ describe('Codex UI agent', () => {
       f.abort.abort();
     }
   });
+
+  it('reports the latest request’s context and waits for native compaction before the next turn', async () => {
+    const f = await fixture();
+    try {
+      f.push('/compact');
+      const request = await f.command();
+      expect(request).toMatchObject({
+        method: 'thread/compact/start',
+        params: { threadId: 'thread-1' },
+      });
+      expect(await f.next()).toMatchObject({ state: 'running' });
+      expect(await f.next()).toMatchObject({ type: 'user' });
+      const write = vi.spyOn(f.child.stdin, 'write');
+      f.send({ id: request.id, result: {} });
+      f.push('after compaction');
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(write).not.toHaveBeenCalled();
+
+      f.notify('turn/started', { turn: { id: 'compact-1' } });
+      f.notify('item/completed', { item: { id: 'item-1', type: 'contextCompaction' } });
+      f.notify('thread/tokenUsage/updated', {
+        tokenUsage: {
+          last: { totalTokens: 1200 },
+          total: { totalTokens: 45000 },
+          modelContextWindow: 80000,
+        },
+      });
+      expect(await f.next()).toMatchObject({ type: 'system', subtype: 'compact_boundary' });
+      expect(await f.next()).toMatchObject({
+        subtype: 'context_usage',
+        context: { tokens: 1200, window: 80000 },
+      });
+      f.notify('turn/completed', { turn: { id: 'compact-1', status: 'completed' } });
+      expect(await f.command()).toMatchObject({
+        method: 'turn/start',
+        params: { input: [{ type: 'text', text: 'after compaction' }] },
+      });
+    } finally {
+      f.abort.abort();
+    }
+  });
 });

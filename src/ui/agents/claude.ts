@@ -99,6 +99,7 @@ export function claudeBackend(deps: ClaudeBackendDeps = {}): AgentBackend {
     label: 'Claude',
     models: CLAUDE_MODELS,
     efforts: CLAUDE_EFFORTS,
+    compaction: true,
     unavailable: async () => (await sdkState()).error,
     async start(ctx: AgentStartContext): Promise<AgentSession> {
       const s = await sdkState();

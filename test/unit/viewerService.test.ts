@@ -184,6 +184,22 @@ describe('ViewerService', () => {
     expect(html).toContain("externalLinkRel: 'noopener noreferrer'");
   });
 
+  it('offers the viewer’s compiled PDF for download under the project name', async () => {
+    const html = await (await fetch(`${base}/p/demo?embed=1`)).text();
+    expect(html).toContain('<a id="download-pdf" href="/p/demo/pdf" download="demo.pdf"');
+    expect(html).toContain('downloadPdf.hidden = !r.ok;');
+  });
+
+  it('finds the start of a tightly spaced citation below its raised PDF destination', async () => {
+    const html = await (await fetch(`${base}/p/demo`)).text();
+    const helper = /function citationStart\(items, dest\) \{[\s\S]*?\n\}/.exec(html)?.[0];
+    expect(helper).toBeDefined();
+    const locate = new Function('items', 'dest', `${helper}; return citationStart(items, dest);`);
+    // Natbib can place a destination on the preceding entry's baseline when bibsep is zero.
+    const line = (y: number) => ({ transform: [10, 0, 0, 10, 77, y], height: 10 });
+    expect(locate([line(512), line(500), line(488)], [0, { name: 'XYZ' }, 77, 512])).toBe(1);
+  });
+
   it('serves a viewer module script that parses (guards against JS syntax regressions)', async () => {
     const html = await (await fetch(`${base}/p/demo`)).text();
     const script = /<script type="module">([\s\S]*?)<\/script>/.exec(html)?.[1];
@@ -801,12 +817,25 @@ describe('ViewerService document view', () => {
       );
       // a press outside the popup saves it (or just closes an empty one), before anything else
       expect(script).toMatch(
-        /if \(e\.target && e\.target\.closest && e\.target\.closest\('#pop'\)\) return;\s*if \(popnote\.value\.trim\(\)\) document\.getElementById\('popsave'\)\.click\(\);\s*else closePop\(\);\s*\}, true\);/,
+        /if \(e\.target && e\.target\.closest && e\.target\.closest\('#pop, #send-comments'\)\) return;\s*if \(popnote\.value\.trim\(\)\) document\.getElementById\('popsave'\)\.click\(\);\s*else closePop\(\);\s*\}, true\);/,
       );
       // a highlight opens on press + release at one spot: pdf.js can swallow the 'click'
       expect(script).toContain("document.addEventListener('pointerup', (e) => {");
       expect(script).not.toMatch(
         /document\.addEventListener\('click', \(e\) => \{\s*if \(e\.button !== 0 \|\| e\.target\.closest\(PANEL_KEEP\)/,
+      );
+    }
+  });
+
+  it('places the shared Send all control beside the comment count on both pages', async () => {
+    reset();
+    for (const page of [`${base}/p/demo`, `${base}/p/demo/doc${q('review.md')}`]) {
+      const html = await (await fetch(page)).text();
+      expect(html).toMatch(
+        /id="ccount">0<\/span><\/button>\s*<button type="button" id="send-comments" class="wlm-send"[^>]* aria-label="Send all open comments to the agent" disabled>/,
+      );
+      expect(html).toContain(
+        "window.parent.postMessage({ type: 'wlm-send', all: true, document: SURFACE }, agentHost)",
       );
     }
   });

@@ -510,6 +510,46 @@ describe('the Claude backend', () => {
 });
 
 describe('ChatManager', () => {
+  it('exposes agent context and compacts only a supported conversation with a session', async () => {
+    const claude = testBackend();
+    claude.backend.compaction = true;
+    const { mgr } = await manager({ backends: [claude.backend, testBackend('mistral').backend] });
+    try {
+      await expect(mgr.compact('p')).rejects.toThrow('no conversation');
+      await mgr.send('p', 'hello');
+      const q = claude.sessions[0]!;
+      q.emit({ type: 'system', subtype: 'init', session_id: 'context-session' });
+      q.emit({
+        type: 'system',
+        subtype: 'context_usage',
+        context: { tokens: 1500, window: 20000 },
+      });
+      q.emit({ type: 'result', subtype: 'success' });
+      await until(() => mgr.status('p') === 'idle');
+      expect(await mgr.snapshot('p')).toMatchObject({
+        canCompact: true,
+        context: { tokens: 1500, window: 20000 },
+      });
+      await mgr.compact('p');
+      await until(() => q.sent.length === 2);
+      expect(q.sent[1]?.message.content).toBe('/compact');
+      q.emit({ type: 'system', subtype: 'compact_boundary' });
+      q.emit({ type: 'result', subtype: 'success' });
+      await until(() => mgr.status('p') === 'idle');
+      expect((await mgr.snapshot('p')).context).toBeUndefined();
+      expect((await mgr.store.read('p')).items).toContainEqual(
+        expect.objectContaining({ k: 'note', text: 'The conversation was compacted.' }),
+      );
+
+      await mgr.setAgent('p', 'mistral');
+      await mgr.store.setMeta('p', { sessionId: 'other-session' });
+      expect((await mgr.snapshot('p')).canCompact).toBeUndefined();
+      await expect(mgr.compact('p')).rejects.toThrow('no conversation');
+    } finally {
+      mgr.stopAll();
+    }
+  });
+
   it('starts a session in the paper’s folder, fed by the message queue', async () => {
     const { mgr, sessions, ws } = await manager();
     await mgr.send('p', 'hello');

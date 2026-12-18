@@ -226,11 +226,13 @@ const BAR_CSS = `  #bar { position: absolute; top: 0; left: 0; right: 0; height:
     font: 13px/1.4 -apple-system, system-ui, sans-serif; color: #ddd; background: #111;
     padding: 6px 12px; display: flex; gap: 10px; align-items: center; }
   #bar b { color: #fff; } #msg { color: #9aa; }
+  #bar.pdf-bar b, #bar.pdf-bar #msg { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   #dot { width: 8px; height: 8px; border-radius: 50%; background: #3fb950; transition: background .3s; }
   #tools { margin-left: auto; display: flex; gap: 6px; align-items: center; }
-  #bar button { font: 13px system-ui, sans-serif; color: #ddd; background: #2a2a2a; border: 1px solid #444;
+  #bar button, #download-pdf { font: 13px system-ui, sans-serif; color: #ddd; background: #2a2a2a; border: 1px solid #444;
     border-radius: 4px; padding: 0 8px; height: 20px; cursor: pointer; line-height: 18px; }
-  #bar button:hover { background: #3a3a3a; }
+  #bar button:hover, #download-pdf:hover { background: #3a3a3a; }
+  #download-pdf { box-sizing: border-box; text-decoration: none; }
   #zlvl { color: #9aa; min-width: 40px; text-align: center; font-variant-numeric: tabular-nums; cursor: default; }`;
 
 /**
@@ -246,7 +248,8 @@ const EMBED_CSS = `  :root[data-embed] html, :root[data-embed] body { background
     box-shadow: inset 0 -1px 0 var(--wlm-line); }
   :root[data-embed] #bar b { color: var(--wlm-text); }
   :root[data-embed] #msg, :root[data-embed] #zlvl, :root[data-embed] #empty { color: var(--wlm-muted); }
-  :root[data-embed] #bar button { background: var(--wlm-bg); color: var(--wlm-text); border-color: var(--wlm-line); }`;
+  :root[data-embed] #bar button, :root[data-embed] #download-pdf {
+    background: var(--wlm-bg); color: var(--wlm-text); border-color: var(--wlm-line); }`;
 
 /**
  * The script half of `EMBED_CSS`, inlined in each page's own script.
@@ -304,12 +307,20 @@ const SEND_ARROW =
 const POP_SEND =
   '<button id="popsend" class="wlm-send" title="Save and send all open comments to the agent" ' +
   `aria-label="Save and send all open comments to the agent">${SEND_ARROW}</button>`;
+const TOOLBAR_SEND =
+  '<button type="button" id="send-comments" class="wlm-send" title="Send all open comments to the agent" ' +
+  `aria-label="Send all open comments to the agent" disabled>${SEND_ARROW}</button>`;
 
 /** The shared comment actions for the PDF and Markdown viewers. */
 const SEND_COMMENTS_JS = `
 let sending = null; // comment id -> note at the time of this send
+let savingForSend = false;
+const toolbarSend = document.getElementById('send-comments');
 const sentNotes = new Map();
 const isSent = (c) => sentNotes.get(c.id) === c.note;
+function updateToolbarSend() {
+  toolbarSend.disabled = !lastComments.length || Boolean(sending) || savingForSend;
+}
 function commentShortcut(e, save, send, cancel) {
   if (e.isComposing) return;
   if (e.key === 'Escape') {
@@ -338,9 +349,10 @@ window.addEventListener('keydown', (e) => pageSendShortcut(e, () => {
   else flash('No open comment to send');
 }));
 function sendAllComments(saved) {
-  if (!agentHost || sending) return;
+  if (!agentHost || sending || savingForSend) return;
   sending = new Map(lastComments.map((c) => [c.id, c.note]));
   if (saved) sending.set(saved.id, saved.note);
+  updateToolbarSend();
   window.parent.postMessage({ type: 'wlm-send', all: true, document: SURFACE }, agentHost);
 }
 function commentSendButton(c) {
@@ -354,10 +366,19 @@ function commentSendButton(c) {
   b.onclick = () => sendAllComments();
   return b;
 }
-document.getElementById('popsend').onclick = async () => {
-  if (sending) return;
-  const c = await savePop();
+async function saveAndSend() {
+  if (!agentHost || sending || savingForSend) return;
+  savingForSend = true;
+  updateToolbarSend();
+  let c;
+  try { c = await savePop(); }
+  finally { savingForSend = false; updateToolbarSend(); }
   if (c) sendAllComments(c);
+}
+document.getElementById('popsend').onclick = saveAndSend;
+toolbarSend.onclick = () => {
+  if (pop.style.display === 'block' && popnote.value.trim()) return saveAndSend();
+  sendAllComments();
 };
 onAgent = (answer) => {
   if (!answer) {
@@ -373,6 +394,7 @@ onAgent = (answer) => {
     sending = null;
     flash(answer.ok === true ? 'Sent comments to the agent' : 'Not sent: ' + String(answer.error || 'no answer'));
   }
+  updateToolbarSend();
   refreshComments();
 };
 if (agentHost) onAgent(null);
@@ -383,7 +405,8 @@ const COMMENT_CSS = `  button.wlm-send { display: none; }
   :root[data-agent] button.wlm-send { display: inline-flex; align-items: center; justify-content: center;
     background: var(--wlm-panel, #292929); color: var(--wlm-text, #fff); border: 1px solid var(--wlm-line, #555);
     border-radius: 4px; padding: 0 6px; cursor: pointer; }
-  :root[data-agent] button.wlm-send:hover { background: var(--wlm-bg, #383838); }
+  :root[data-agent] button.wlm-send:hover:not(:disabled) { background: var(--wlm-bg, #383838); }
+  :root[data-agent] button.wlm-send:disabled { opacity: .5; cursor: default; }
   :root[data-agent] button.wlm-send.sent { background: none; color: var(--wlm-muted, #aaa); border-color: transparent; }
   :root[data-agent] #askclaude { display: inline-flex; align-items: center; gap: 4px; }
   #ctoggle.on { background: #2d4a7a; border-color: #3a5f9a; }
@@ -468,18 +491,30 @@ ${COMMENT_CSS}
     z-index: 3; animation: wlm-goto 2.2s ease-out forwards; }
   @keyframes wlm-goto { 60% { opacity: 1; } 100% { opacity: 0; } }
   .wlm-num { color: #e0863a; font-weight: 600; }
+  #citation-preview { position: fixed; z-index: 12; box-sizing: border-box;
+    width: max-content; max-width: min(340px, calc(100vw - 16px)); max-height: min(200px, 45vh);
+    overflow: auto; overflow-wrap: anywhere; padding: 9px 12px; border-radius: 6px;
+    font: 13px/1.45 system-ui, sans-serif;
+    color: var(--wlm-text, light-dark(#222, #eee));
+    background: var(--wlm-panel, light-dark(#fff, #222));
+    border: 1px solid var(--wlm-line, light-dark(#ccc, #555));
+    box-shadow: 0 4px 16px #0004; }
 </style></head>
 <body>
-<div id="bar"><span id="dot"></span><b>${safe}</b><span id="msg">live — reloads on compile</span>
+<div id="bar" class="pdf-bar"><span id="dot"></span><b>${safe}</b><span id="msg">live — reloads on compile</span>
   <span id="tools">
     <button id="ctoggle" title="Comments — select PDF text to add one">💬 <span id="ccount">0</span></button>
+    ${TOOLBAR_SEND}
     <button id="zout" title="Zoom out (⌘/Ctrl -)">&minus;</button>
     <span id="zlvl">—</span>
     <button id="zin" title="Zoom in (⌘/Ctrl +)">+</button>
     <button id="fit" title="Fit width (⌘/Ctrl 0)">fit</button>
+    <a id="download-pdf" href="/p/${encodeURIComponent(id)}/pdf" download="${safe}.pdf"
+      title="Download PDF" aria-label="Download PDF" hidden>↓</a>
   </span>
 </div>
 <div id="viewerContainer"><div id="viewer" class="pdfViewer"></div></div>
+<div id="citation-preview" role="tooltip" hidden></div>
 <div id="empty">No compiled PDF yet. Run <code>compile</code> in Claude — this updates automatically.</div>
 <button class="wlm-fab" id="fab">💬 Comment</button>
 <div class="wlm-pop" id="pop">
@@ -504,6 +539,7 @@ const container = document.getElementById('viewerContainer');
 const empty = document.getElementById('empty');
 const dot = document.getElementById('dot');
 const msg = document.getElementById('msg');
+const downloadPdf = document.getElementById('download-pdf');
 
 const eventBus = new pdfjsViewer.EventBus();
 // External annotations open outside the viewer. Internal destinations still use the link service.
@@ -516,6 +552,156 @@ const pdfViewer = new pdfjsViewer.PDFViewer({
   container, viewer: document.getElementById('viewer'), eventBus, linkService,
 });
 linkService.setViewer(pdfViewer);
+
+// LaTeX citation links land on named cite.* destinations in the compiled bibliography. Use
+// the PDF's own text so the preview follows the paper's bibliography style and current build.
+const citationPreview = document.getElementById('citation-preview');
+const citationDocuments = new WeakMap();
+let citationHover = null;
+let citationShowTimer;
+let citationHideTimer;
+
+function citationStart(items, dest) {
+  let start = -1;
+  let distance = Infinity;
+  for (let i = 0; i < items.length; i++) {
+    const { transform: [, , , , x, y], height } = items[i];
+    const dx = Math.abs(x - dest[2]);
+    const dy = dest[3] - y;
+    // Hyperref normally raises the target about one line. In a tight bibliography it can
+    // sit on the preceding entry's baseline, so compare against the expected first line.
+    if (dx > height * 3 || dy < -1 || dy > height * 2.4) continue;
+    const score = Math.abs(dy - height * 1.2) + dx;
+    if (score >= distance) continue;
+    start = i;
+    distance = score;
+  }
+  return start;
+}
+
+async function citationPage(doc, destinations, pageIndex) {
+  const page = await doc.getPage(pageIndex + 1);
+  const { items: raw } = await page.getTextContent();
+  const items = raw.filter(item => item.str?.trim() && item.height > 0);
+  const starts = new Map();
+  for (const [name, dest] of Object.entries(destinations)) {
+    if (!name.startsWith('cite.') || dest?.[1]?.name !== 'XYZ' ||
+      !Number.isFinite(dest[2]) || !Number.isFinite(dest[3])) continue;
+    const ref = dest[0];
+    const here = typeof ref === 'number' ? ref === pageIndex :
+      ref && page.ref && ref.num === page.ref.num && ref.gen === page.ref.gen;
+    if (!here) continue;
+    const start = citationStart(items, dest);
+    if (start >= 0) starts.set(name, start);
+  }
+  return { items, starts };
+}
+
+async function citationText(doc, name) {
+  let cached = citationDocuments.get(doc);
+  if (!cached) {
+    cached = { destinations: doc.getDestinations(), pages: new Map() };
+    citationDocuments.set(doc, cached);
+  }
+  const destinations = await cached.destinations;
+  const ref = destinations[name]?.[0];
+  if (ref == null) return '';
+  const pageIndex = typeof ref === 'number' ? ref : await doc.getPageIndex(ref);
+  if (!cached.pages.has(pageIndex)) {
+    cached.pages.set(pageIndex, citationPage(doc, destinations, pageIndex));
+  }
+  const { items, starts } = await cached.pages.get(pageIndex);
+  const start = starts.get(name);
+  if (start === undefined) return '';
+  let end = items.length;
+  for (const next of starts.values()) {
+    if (next > start && next < end) end = next;
+  }
+  const first = items[start];
+  let previous = first;
+  let text = first.str.trim();
+  for (let i = start + 1; i < end && text.length <= 640; i++) {
+    const item = items[i];
+    const x = item.transform[4];
+    const rise = item.transform[5] - previous.transform[5];
+    const gap = x - previous.transform[4] - previous.width;
+    const em = first.height;
+    const newLine = rise < -em * 0.6;
+    // Stop at a new column, a heading, or the page footer after the last reference.
+    if (rise > em || (newLine && (-rise > em * 1.8 || Math.abs(x - first.transform[4]) > em * 6)) ||
+      (!newLine && (gap > em * 3 || gap < -em * 2))) break;
+    if (newLine || gap > em * 0.12 || /\\s$/.test(previous.str) || /^\\s/.test(item.str)) text += ' ';
+    text += item.str.trim();
+    previous = item;
+  }
+  return text.length > 640 ? text.slice(0, 639).trimEnd() + '…' : text;
+}
+
+function hideCitation() {
+  clearTimeout(citationShowTimer);
+  clearTimeout(citationHideTimer);
+  if (citationHover?.describedBy != null) {
+    citationHover.link.setAttribute('aria-describedby', citationHover.describedBy);
+  } else citationHover?.link.removeAttribute('aria-describedby');
+  citationHover = null;
+  citationPreview.hidden = true;
+}
+
+function showCitation(link) {
+  if (citationHover?.link === link) {
+    clearTimeout(citationHideTimer);
+    return;
+  }
+  hideCitation();
+  const doc = pdfViewer.pdfDocument;
+  if (!doc) return;
+  // PDFLinkService encodes named destinations with escape() in the href.
+  const name = unescape(link.getAttribute('href').slice(1));
+  const hover = { link, describedBy: link.getAttribute('aria-describedby') };
+  citationHover = hover;
+  citationShowTimer = setTimeout(async () => {
+    const text = await citationText(doc, name).catch(() => '');
+    if (!text || citationHover !== hover || pdfViewer.pdfDocument !== doc ||
+      !link.isConnected || !link.matches(':hover, :focus')) return;
+    citationPreview.textContent = text;
+    citationPreview.hidden = false;
+    const anchor = link.getBoundingClientRect();
+    const top = anchor.bottom + 5;
+    const height = citationPreview.offsetHeight;
+    citationPreview.style.left = Math.max(8, Math.min(anchor.left, innerWidth - citationPreview.offsetWidth - 8)) + 'px';
+    citationPreview.style.top = (top + height <= innerHeight - 8 ? top : Math.max(8, anchor.top - height - 5)) + 'px';
+    link.setAttribute('aria-describedby', [hover.describedBy, citationPreview.id].filter(Boolean).join(' '));
+  }, 200);
+}
+
+function hideCitationSoon() {
+  clearTimeout(citationHideTimer);
+  citationHideTimer = setTimeout(() => {
+    if (!citationHover?.link.matches(':hover, :focus') && !citationPreview.matches(':hover')) hideCitation();
+  }, 150);
+}
+
+function citationLink(target) {
+  return target instanceof Element ? target.closest('.linkAnnotation[data-internal-link] > a[href^="#cite."]') : null;
+}
+container.addEventListener('pointerover', e => {
+  const link = citationLink(e.target);
+  if (link && e.pointerType !== 'touch') showCitation(link);
+});
+container.addEventListener('focusin', e => {
+  const link = citationLink(e.target);
+  if (link) showCitation(link);
+});
+for (const event of ['pointerout', 'focusout']) {
+  container.addEventListener(event, e => { if (citationLink(e.target)) hideCitationSoon(); });
+}
+citationPreview.addEventListener('pointerenter', () => clearTimeout(citationHideTimer));
+citationPreview.addEventListener('pointerleave', hideCitationSoon);
+container.addEventListener('click', e => { if (citationLink(e.target)) hideCitation(); });
+container.addEventListener('scroll', hideCitation, { passive: true });
+eventBus.on('scalechanging', hideCitation);
+window.addEventListener('resize', hideCitation);
+window.addEventListener('keydown', e => { if (e.key === 'Escape') hideCitation(); });
 
 // 'auto' is pdf.js's own default: fits width but caps the zoom (~1.25x max) so wide windows
 // don't blow the page up the way 'page-width' does. A user's own zoom is preserved via restore.
@@ -588,6 +774,7 @@ window.addEventListener('keydown', (e) => {
 });
 
 async function load(v) {
+  hideCitation();
   const url = '/p/' + encodeURIComponent(ID) + '/pdf?v=' + encodeURIComponent(v);
   const doc = await pdfjsLib.getDocument({
     url,
@@ -602,6 +789,7 @@ async function load(v) {
 async function tick() {
   try {
     const r = await fetch('/p/' + encodeURIComponent(ID) + '/version', { cache: 'no-store' });
+    downloadPdf.hidden = !r.ok;
     if (r.ok) {
       const v = await r.text();
       if (v !== cur) {
@@ -741,7 +929,7 @@ document.getElementById('popcancel').onclick = closePop;
 // closes it. An empty note just closes: no new comment, and an edited one is left as it was.
 document.addEventListener('pointerdown', (e) => {
   if (e.button !== 0 || pop.style.display !== 'block') return;
-  if (e.target && e.target.closest && e.target.closest('#pop')) return;
+  if (e.target && e.target.closest && e.target.closest('#pop, #send-comments')) return;
   if (popnote.value.trim()) document.getElementById('popsave').click();
   else closePop();
 }, true);
@@ -959,6 +1147,7 @@ async function refreshComments() {
   } catch { return; }
   ccount.textContent = String(list.length);
   lastComments = list;
+  updateToolbarSend();
   // Build the panel first so nothing (e.g. a highlight error) can keep the list from rendering.
   panellist.innerHTML = '';
   if (!list.length) {
@@ -1222,6 +1411,7 @@ ${COMMENT_CSS}
 <div id="bar"><span id="dot"></span><b>${safeId}</b><span id="docpath">${safePath}</span><span id="msg">live — reloads on change</span>
   <span id="tools">
     <button id="ctoggle" title="Comments — select text to add one">💬 <span id="ccount">0</span></button>
+    ${TOOLBAR_SEND}
   </span>
 </div>
 <div id="content"><article id="paper"><p>Loading…</p></article></div>
@@ -1394,7 +1584,7 @@ document.getElementById('popcancel').onclick = closePop;
 // closes it. An empty note just closes: no new comment, and an edited one is left as it was.
 document.addEventListener('pointerdown', (e) => {
   if (e.button !== 0 || pop.style.display !== 'block') return;
-  if (e.target && e.target.closest && e.target.closest('#pop')) return;
+  if (e.target && e.target.closest && e.target.closest('#pop, #send-comments')) return;
   if (popnote.value.trim()) document.getElementById('popsave').click();
   else closePop();
 }, true);
@@ -1653,6 +1843,7 @@ async function refreshComments() {
   if (!Array.isArray(list)) return;
   ccount.textContent = String(list.length);
   lastComments = list;
+  updateToolbarSend();
   panellist.innerHTML = '';
   if (!list.length) {
     const d = document.createElement('div');

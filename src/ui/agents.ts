@@ -19,9 +19,15 @@ export interface DaemonEndpoint {
   token: string;
 }
 
+/** Context used in the latest model request and the window size (0 when unreported). */
+export interface ContextUsage {
+  tokens: number;
+  window: number;
+}
+
 /** A message from the agent, in the Agent SDK's shape (see `chatItems.ts`). */
 export type AgentMessage = Omit<SdkMessageLike, 'message'> &
-  Record<string, unknown> & { message?: Record<string, unknown> };
+  Record<string, unknown> & { message?: Record<string, unknown>; context?: ContextUsage };
 
 /** What `start()` returns: the conversation's message stream and its controls. */
 export interface AgentSession extends AsyncIterable<AgentMessage> {
@@ -100,6 +106,8 @@ export interface AgentBackend {
   listModels?(): Promise<AgentModel[]>;
   /** The effort levels this agent understands, if any. */
   efforts?: string[];
+  /** Whether this backend handles the /compact command. */
+  compaction?: boolean;
   /** Why this agent cannot run now, or undefined when it can. */
   unavailable(): Promise<string | undefined>;
   start(ctx: AgentStartContext): Promise<AgentSession>;

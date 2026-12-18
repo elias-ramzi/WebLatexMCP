@@ -11,6 +11,17 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
 
 ### Added
 
+- **Send comments from the viewer toolbar.** The arrow next to the comment count sends all
+  open comments on the current document to the selected agent.
+
+- **Context usage and compaction in chat.** The Context meter shows the latest token usage and
+  offers **Compact now** for Claude and Codex conversations.
+
+- **Download the compiled PDF** from the PDF viewer toolbar.
+
+- **Citation previews in the PDF viewer.** Hover over a linked LaTeX citation or focus it with
+  the keyboard to read its bibliography entry in place.
+
 - **The web UI's Mistral agent takes an effort level**: the model/effort menu offers
   low / medium / high / xhigh / max for Mistral, sent to the API as `reasoning_effort` for the
   reasoning-capable models.

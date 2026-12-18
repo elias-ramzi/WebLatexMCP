@@ -29,16 +29,13 @@ every change, and nothing reaches Overleaf until you say so.
 
 ## Highlights
 
+- 🖥️ **Web UI + live PDF review** — run `npx web-latex-mcp ui` to organize papers into groups, add labels, and chat with Claude beside each live PDF. The viewer hot-reloads on every compile, works in a browser or a **VS Code** tab, and lets you leave notes on selected text for Claude to apply at the right source line ([details](docs/ui.md)).
 - 🗂️ **Any project, with or without a remote** — Overleaf, GitHub, or a local folder.
 - 🧪 **Local compiles** — two backends run on your machine: `latexmk`, which is what Overleaf runs, or `tectonic`.
-- 👀 **Live PDF viewer + review comments** — a viewer that hot-reloads on every compile, in a browser or a **VS Code** tab. Select text in the PDF to leave a note, and Claude applies it at the right source line.
 - 📚 **Citations checked, not trusted** — API (CrossRef, OpenAlex) calls to verify, or add citations.
 - 🧑‍⚖️ **Pre-submission peer review** — a multi-model reviewer panel, merged into one verified review ([how it works](https://claude.ai/artifact/Kg5Zuk3wvu9XfprmPgv2rR)).
 - 🧩 **Bundled Claude Code skills** — project cleanup, typo hunting, writing-guide review, citation audits, bibliography normalization.
-- 🔐 **Tokens stay in memory** — never written to `.git/config`, and scrubbed from all output.
-- 🖥️ **A web UI** — `npx web-latex-mcp ui`: your papers in groups and labels, a Claude chat beside each one's live PDF ([details](docs/ui.md)).
-- 📱 **An iPhone app** — the same papers, chats and PDFs from your phone, over your own network; you install it with Xcode ([details](docs/iphone.md)).
-- 🪶 **One server for all your sessions** — every Claude session on a workspace shares one background server, so ten sessions cost one process, and each still commits only its own lines ([details](docs/install/shared-server.md)).
+- 🔐 **Private credential handling** — the local credential portal keeps tokens out of the agent's context. The server handles Git authentication, redacts tokens from tool output, and keeps them out of `.git/config`.
 
 ## Install
 
