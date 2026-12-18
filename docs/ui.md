@@ -215,7 +215,8 @@ They are kept in the browser. **Alt+S** hides the side bar.
 they are arranged: side by side, stacked, or with two panels sharing one side. Drag a divider to
 resize the panels, or double-click it to equalize their sizes. The arrangement is remembered in
 the browser. Jumps between the PDF and LaTeX reveal the destination panel. Use **×** in either
-panel’s header to close it and return to the remaining panels.
+panel’s header to close it and return to the remaining panels. **Default** restores Chat and PDF
+side by side. **Overleaf** places LaTeX on the left and PDF on the right.
 
 ## Dev mode: improve the UI from the UI
 

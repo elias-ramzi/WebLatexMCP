@@ -19,7 +19,8 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
 
 - **Flexible workspace layouts.** Choose any combination of Chat, PDF, and LaTeX, arrange them
   side by side or stacked, reorder panels, drag dividers to resize them, and close the PDF or
-  LaTeX panel directly from its header.
+  LaTeX panel directly from its header. Switch to Chat + PDF or LaTeX + PDF with the **Default**
+  and **Overleaf** presets.
 
 - **Pull with local edits in the web UI.** The Pull button rebases local commits when possible,
   and asks the selected agent to finish the pull when local work or conflicts block it.

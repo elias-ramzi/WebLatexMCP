@@ -56,11 +56,12 @@ const save = () => sideStore("panel-layout", layout);
 /** @param {Pane} pane */
 export function isPaneVisible(pane) { return active ? layout.order.includes(pane) : pane === "chat"; }
 
-/** @param {Pane[]} order @param {string} shape */
-function choose(order, shape) {
-  if (order.length !== layout.order.length || shape !== layout.shape) {
+/** @param {Pane[]} order @param {string} shape @param {boolean} [resetSizes] */
+function choose(order, shape, resetSizes = false) {
+  if (resetSizes || order.length !== layout.order.length || shape !== layout.shape) {
     const cells = grid(order, shape);
-    layout = { order, shape, widths: sizes(layout.widths, cells[0].length), heights: sizes(layout.heights, cells.length) };
+    layout = { order, shape, widths: sizes(resetSizes ? null : layout.widths, cells[0].length),
+      heights: sizes(resetSizes ? null : layout.heights, cells.length) };
   } else layout = { ...layout, order };
   save();
   render();
@@ -236,7 +237,12 @@ function renderMenu() {
     h("button", { type: "button", class: "ghost layout-reset", onclick: () => {
       layout.widths = sizes(null, layout.widths.length); layout.heights = sizes(null, layout.heights.length);
       applySizes(); save();
-    } }, "Reset panel sizes"));
+    } }, "Reset panel sizes"),
+    h("div", { class: "layout-quick" },
+      h("button", { type: "button", "data-layout-control": "default", title: "Chat on the left, PDF on the right",
+        onclick: () => choose(["chat", "pdf"], "columns", true) }, "Default"),
+      h("button", { type: "button", "data-layout-control": "overleaf", title: "LaTeX on the left, PDF on the right",
+        onclick: () => choose(["latex", "pdf"], "columns", true) }, "Overleaf")));
   if (focused) pop.querySelector('[data-layout-control="' + focused + '"]')?.focus();
 }
 

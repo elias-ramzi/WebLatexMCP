@@ -1001,3 +1001,5 @@ body.resizing-rows { cursor: row-resize; }
 .layout-order select { min-width: 0; width: 100%; padding: 5px 3px; font: inherit; color: var(--fg); background: var(--bg);
   border: 1px solid var(--line); border-radius: 6px; }
 .layout-reset { margin-top: 12px; width: 100%; font-size: .75rem; }
+.layout-quick { display: flex; gap: 6px; margin-top: 8px; }
+.layout-quick button { flex: 1; font-size: .8125rem; }
