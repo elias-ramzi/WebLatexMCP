@@ -11,6 +11,9 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
 
 ### Added
 
+- **LaTeX file tabs.** Open several source files at once, including from PDF navigation, and
+  keep their tabs when hiding the panel. Closing the last file tab closes the panel.
+
 - **Push from the web UI.** Push local commits to the configured remote using the guarded rebase
   and push tool, with an agent handover when local work or conflicts block the operation.
 

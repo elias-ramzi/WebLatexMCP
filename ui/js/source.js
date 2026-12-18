@@ -4,7 +4,7 @@
 // until they meet: a save carries what you changed since the text you started from, and comes back merged with what
 // changed on disk meanwhile (src/ui/sourceFiles.ts).
 import { $, h, api, flash, menuInit, menuOpen, menuClose, sideStore, ICONS } from "./dom.js";
-import { isPaneVisible, revealPane } from "./layout.js";
+import { isPaneVisible, revealPane, closePane } from "./layout.js";
 import { chatSay } from "./chat.js";
 import { selectionMessage } from "./comments.js";
 import { viewerHooks, showInPdf, sourceAt } from "./viewer.js";
@@ -14,16 +14,22 @@ const SAVE_AFTER = 900, SAVE_AT_LEAST = 6000, FOLLOW = 2000;  // ms: after the l
 /**
  * A file open here. `base` is its text as last saved or read, at revision `rev`; `since`, what was typed after the
  * text being saved was taken, so a change that comes back can be put in the right place.
- * @typedef {{ path: string, sep: string, base: string, rev: string, readOnly: string, state: any, since: any,
- *   saving: Promise<boolean> | null, timer: any, dirtyAt: number, conflict: any, error: string, scroll: number }} File
+ * @typedef {{ paper: string, path: string, sep: string, base: string, rev: string, readOnly: string, state: any, since: any,
+ *   saving: Promise<boolean> | null, timer: any, dirtyAt: number, conflict: any, error: string, scroll: number, pendingLine?: number }} File
  */
+/** @typedef {{ tabs: string[], open: Map<string, File>, active: string | null, line?: number }} PaperTabs */
+/** @type {Map<string, PaperTabs>} */
+const papers = new Map();
 const src = {
   /** @type {string | null} */ paper: null,
   /** @type {{ path: string, readOnly?: boolean }[]} */ files: [],
-  /** @type {Map<string, File>} */ open: new Map(),
+  /** @type {PaperTabs | null} */ tabs: null,
   /** @type {File | null} */ cur: null,
   /** @type {any} */ ed: null,
   gen: 0,
+  jump: 0,
+  closedJump: 0,
+  tabKey: "",
 };
 const cx = { running: false, again: false, /** @type {any[]} */ errors: [], timer: /** @type {any} */ (0) };
 /** CodeMirror, loaded the first time the tab is opened. @type {any} */
@@ -33,15 +39,36 @@ let style = null;
 
 const inSource = () => isPaneVisible("latex");
 
+/** Restore the tab list lazily. Old versions stored just the last file and line. @param {string} paper */
+function paperTabs(paper) {
+  let tabs = papers.get(paper);
+  if (!tabs) {
+    const saved = sideStore("src-" + paper);
+    const paths = Array.isArray(saved?.tabs) ? saved.tabs : [saved?.path];
+    const names = [...new Set(paths.filter((/** @type {any} */ p) => typeof p === "string" && p))];
+    const active = names.includes(saved?.path) ? saved.path : names[0] || null;
+    tabs = { tabs: names, open: new Map(), active,
+      line: active === saved?.path && Number.isInteger(saved.line) && saved.line > 0 ? saved.line : undefined };
+    papers.set(paper, tabs);
+  }
+  return tabs;
+}
+
+/** @param {string} paper @param {PaperTabs} tabs */
+function storeTabs(paper, tabs) {
+  sideStore("src-" + paper, { tabs: tabs.tabs, path: tabs.active, line: tabs.line });
+}
+
 /** Another paper is shown (or none). @param {string | null} paper */
 export function showSource(paper) {
   if (paper === src.paper) return;
-  flushAll();
   if (src.cur && src.ed) keep(src.cur);
+  flushAll();
   src.gen++;
+  src.jump++;
   src.paper = paper;
   src.files = [];
-  src.open = new Map();
+  src.tabs = paper ? paperTabs(paper) : null;
   src.cur = null;
   cx.errors = [];
   $("#cx-out").hidden = true;
@@ -107,8 +134,12 @@ function keep(f) {
 }
 /** @param {File} f */
 function remember(f) {
+  const tabs = papers.get(f.paper);
+  if (!tabs || !tabs.tabs.includes(f.path)) return;
   const s = stateOf(f);
-  if (src.paper) sideStore("src-" + src.paper, { path: f.path, line: s.doc.lineAt(s.selection.main.head).number });
+  tabs.active = f.path;
+  tabs.line = s.doc.lineAt(s.selection.main.head).number;
+  storeTabs(f.paper, tabs);
 }
 
 async function listFiles() {
@@ -118,39 +149,57 @@ async function listFiles() {
 }
 
 async function openDefault() {
-  if (!src.paper || src.cur) return;
-  const last = sideStore("src-" + src.paper), gen = src.gen;
+  const paper = src.paper, tabs = src.tabs, gen = src.gen;
+  if (!paper || !tabs || src.cur) return;
   try {
+    // Restore remembered tabs directly. The file list may be capped, so absence from it
+    // is not a reason to silently close a tab at the next page load.
+    if (tabs.tabs.length) {
+      const pick = tabs.active && tabs.tabs.includes(tabs.active) ? tabs.active : tabs.tabs[0];
+      await openSource(pick, tabs.active === pick && !tabs.open.has(pick) ? tabs.line : undefined, false);
+      return;
+    }
     const all = src.files.length ? src.files : (await listFiles()).files;
-    if (gen !== src.gen || src.cur) return;
+    if (gen !== src.gen || src.cur || tabs !== src.tabs || !inSource()) return;
     const has = (/** @type {string} */ p) => all.some((/** @type {any} */ f) => f.path === p);
     const tex = all.filter((/** @type {any} */ f) => /\.tex$/i.test(f.path)).map((/** @type {any} */ f) => f.path);
-    const pick = last && has(last.path) ? last.path : has("main.tex") ? "main.tex"
-      : tex.find((/** @type {string} */ p) => !p.includes("/")) || tex[0];
+    const pick = has("main.tex") ? "main.tex" : tex.find((/** @type {string} */ p) => !p.includes("/")) || tex[0];
     if (!pick) { status("This paper has no LaTeX file yet."); return; }
-    await openSource(pick, last && last.path === pick ? last.line : undefined, false);
-  } catch (e) { status(/** @type {Error} */ (e).message); }
+    await openSource(pick, undefined, false);
+  } catch (e) { if (gen === src.gen) status(/** @type {Error} */ (e).message); }
 }
 
-/** Open a file in the tab, at a line. @param {string} path @param {number} [line] @param {boolean} [focus] */
-export async function openSource(path, line, focus = true) {
-  const paper = src.paper;
-  if (!paper) return;
-  revealPane("latex");
-  const gen = ++src.gen;
+/** Open or select a file tab, optionally jumping to a line.
+ * @param {string} path @param {number} [line] @param {boolean} [focus] @param {boolean} [select] */
+export async function openSource(path, line, focus = true, select = true) {
+  const paper = src.paper, tabs = src.tabs;
+  if (!paper || !tabs) return;
+  if (!tabs.tabs.includes(path)) {
+    tabs.tabs.push(path);
+    storeTabs(paper, tabs);
+  }
+  if (select) { src.jump++; revealPane("latex"); }
+  const gen = select ? ++src.gen : src.gen;
+  status();
   try {
     await load();
-    let f = src.open.get(path);
+    let f = tabs.open.get(path);
     if (!f) {
       const r = await api("GET", "/api/file?paper=" + encodeURIComponent(paper) + "&path=" + encodeURIComponent(path));
-      if (gen !== src.gen) return;
-      const crlf = (r.text.match(/\r\n/g) || []).length, lf = (r.text.match(/\n/g) || []).length;
-      f = { path, sep: crlf && crlf === lf ? "\r\n" : "\n", base: r.text, rev: r.rev, readOnly: r.readOnly || "",
-        state: null, since: null, saving: null, timer: 0, dirtyAt: 0, conflict: null, error: "", scroll: 0 };
-      f.state = newState(f, r.text);
-      f.since = cm.ChangeSet.empty(f.state.doc.length);
-      src.open.set(path, f);
-    } else if (gen !== src.gen) return;
+      if (!tabs.tabs.includes(path)) return;
+      // Another request for the same tab may already have loaded it (and the user may be typing).
+      f = tabs.open.get(path);
+      if (!f) {
+        const crlf = (r.text.match(/\r\n/g) || []).length, lf = (r.text.match(/\n/g) || []).length;
+        f = { paper, path, sep: crlf && crlf === lf ? "\r\n" : "\n", base: r.text, rev: r.rev, readOnly: r.readOnly || "",
+          state: null, since: null, saving: null, timer: 0, dirtyAt: 0, conflict: null, error: "", scroll: 0, pendingLine: line };
+        f.state = newState(f, r.text);
+        f.since = cm.ChangeSet.empty(f.state.doc.length);
+        tabs.open.set(path, f);
+      }
+    }
+    // A rapid second jump selects its own file, but the first file still gets its tab and buffer.
+    if (!select || gen !== src.gen || tabs !== src.tabs || !tabs.tabs.includes(path)) return;
     if (src.cur !== f) {
       if (src.cur && src.ed) { keep(src.cur); save(src.cur); }
       if (!src.ed) src.ed = new cm.EditorView({ parent: $("#src-ed"), state: f.state });
@@ -159,15 +208,57 @@ export async function openSource(path, line, focus = true) {
       src.ed.scrollDOM.scrollTop = f.scroll;
       diagnose();
     }
-    if (line) goLine(line);
-    if (focus) src.ed.focus();
+    const target = line ?? f.pendingLine;
+    if (target) goLine(target);
+    f.pendingLine = undefined;
+    if (focus && inSource()) src.ed.focus();
     remember(f);
     status();
     follow();
   } catch (e) {
-    if (gen === src.gen) { status(); flash(/** @type {Error} */ (e).message, 8000); }
+    if (select && gen === src.gen) { status(/** @type {Error} */ (e).message); flash(/** @type {Error} */ (e).message, 8000); }
   }
 }
+
+/** Close one file only after its edits have been saved. @param {string} path */
+async function closeTab(path) {
+  const paper = src.paper, tabs = src.tabs;
+  if (!paper || !tabs || !tabs.tabs.includes(path)) return;
+  const f = tabs.open.get(path);
+  if (f && (f.saving || f.conflict || isDirty(f))) {
+    const ok = await save(f);
+    if (!ok || f.conflict || isDirty(f)) {
+      if (tabs === src.tabs && inSource()) await openSource(path);
+      flash("Save or resolve " + path + " before closing its tab.", 6000);
+      return;
+    }
+  }
+  const index = tabs.tabs.indexOf(path);
+  if (index < 0) return;
+  const current = tabs === src.tabs && f && src.cur === f;
+  if (current) { keep(f); src.cur = null; }
+  if (f) { clearTimeout(f.timer); tabs.open.delete(path); }
+  tabs.tabs.splice(index, 1);
+  if (tabs.active === path || !tabs.active) {
+    tabs.active = tabs.tabs[Math.min(index, tabs.tabs.length - 1)] || null;
+    tabs.line = undefined;
+  }
+  storeTabs(paper, tabs);
+  if (tabs !== src.tabs) return;
+  if (!tabs.tabs.length) {
+    src.gen++;
+    src.closedJump = src.jump;
+    src.cur = null;
+    if (src.ed) src.ed.setState(cm.EditorState.create({ doc: "" }));
+    status();
+    closePane("latex");
+  } else if (current || !src.cur) {
+    src.gen++;
+    status();
+    if (inSource()) await openSource(tabs.active || tabs.tabs[0]);
+  } else status();
+}
+
 /** @param {number} n */
 function goLine(n) {
   const doc = src.ed.state.doc, at = doc.line(Math.max(1, Math.min(doc.lines, n)));
@@ -200,7 +291,7 @@ async function save(f, prefer) {
   clearTimeout(f.timer);
   if (f.saving) { await f.saving; return isDirty(f) ? save(f, prefer) : true; }
   if (f.readOnly || (f.conflict && !prefer)) return !f.conflict;
-  const text = textOf(f), paper = src.paper;
+  const text = textOf(f), paper = f.paper;
   if (text === f.base && !f.conflict) { f.dirtyAt = 0; status(); return true; }
   f.since = cm.ChangeSet.empty(stateOf(f).doc.length);
   f.saving = (async () => {
@@ -247,7 +338,14 @@ function put(f, from, to) {
 
 /** Save all that is not; true once nothing is left. */
 export async function flushAll() {
-  return (await Promise.all([...src.open.values()].map((f) => (isDirty(f) || f.saving || f.conflict ? save(f) : true)))).every(Boolean);
+  return flushFiles(src.tabs ? [...src.tabs.open.values()] : []);
+}
+
+/** @returns {File[]} */
+const allFiles = () => [...papers.values()].flatMap((tabs) => [...tabs.open.values()]);
+/** @param {File[]} files */
+async function flushFiles(files) {
+  return (await Promise.all(files.map((f) => (isDirty(f) || f.saving || f.conflict ? save(f) : true)))).every(Boolean);
 }
 
 // The file shown, while it is: what Claude, a pull or another program wrote comes in
@@ -273,13 +371,62 @@ async function follow() {
   } finally { following = false; }
 }
 
+// ---- the file tabs
+function renderTabs() {
+  const tabs = src.tabs, strip = $("#src-tabs"), paths = tabs?.tabs || [];
+  const selected = src.cur?.path;
+  const leaf = (/** @type {string} */ path) => path.split("/").pop() || path;
+  const items = paths.map((path) => {
+    const f = tabs?.open.get(path);
+    return { path, label: paths.filter((p) => leaf(p) === leaf(path)).length > 1 ? path : leaf(path),
+      selected: path === selected, dirty: !!f && (isDirty(f) || !!f.conflict) };
+  });
+  const key = JSON.stringify(items);
+  if (key === src.tabKey) return;
+  src.tabKey = key;
+  const scroll = strip.scrollLeft;
+  const focused = document.activeElement;
+  const focusTitle = focused && strip.contains(focused) ? focused.getAttribute("title") : null;
+  strip.replaceChildren(...items.map((item) => h("div", { class: "src-tab" + (item.selected ? " on" : "") },
+    h("button", { type: "button", role: "tab", "aria-selected": String(item.selected), "aria-controls": "src-ed",
+      title: item.path, class: "src-tab-name", tabindex: item.selected || (!selected && item.path === paths[0]) ? "0" : "-1",
+      onclick: () => openSource(item.path), onkeydown: (/** @type {KeyboardEvent} */ e) => {
+        const index = paths.indexOf(item.path);
+        const next = e.key === "ArrowRight" ? paths[(index + 1) % paths.length]
+          : e.key === "ArrowLeft" ? paths[(index + paths.length - 1) % paths.length]
+          : e.key === "Home" ? paths[0] : e.key === "End" ? paths[paths.length - 1] : null;
+        if (e.key === "Delete") { e.preventDefault(); closeTab(item.path); }
+        else if (next) {
+          e.preventDefault();
+          openSource(next, undefined, false).then(() => focusSourceTab(next));
+        }
+      } },
+    item.dirty ? h("span", { class: "src-tab-dirty", title: "Unsaved changes" }, "●") : null,
+    h("span", { class: "src-tab-label" }, item.label)),
+    h("button", { type: "button", class: "ghost src-tab-close", title: "Close " + item.path,
+      "aria-label": "Close " + item.path, onclick: () => closeTab(item.path) }, "×"))));
+  strip.scrollLeft = scroll;
+  if (focusTitle) focusSourceTab(focusTitle);
+  const active = strip.querySelector(".src-tab.on");
+  if (active) {
+    const a = active.getBoundingClientRect(), r = strip.getBoundingClientRect();
+    if (a.right > r.right) strip.scrollLeft += a.right - r.right;
+    else if (a.left < r.left) strip.scrollLeft -= r.left - a.left;
+  }
+}
+
+/** @param {string} title */
+function focusSourceTab(title) {
+  [...$("#src-tabs").querySelectorAll("button")].find((b) => b.title === title)?.focus({ preventScroll: true });
+}
+
 // ---- what the tab says
 /** @param {string} [none] why no file is shown */
 function status(none) {
-  const f = src.cur, files = [...src.open.values()], at = $("#src-state");
-  const left = files.some((x) => x.conflict || isDirty(x));
+  const f = src.cur, at = $("#src-state");
+  const left = allFiles().some((x) => x.saving || x.conflict || isDirty(x));
   document.documentElement.dataset.unsaved = left ? "1" : "";
-  $("#src-name").textContent = f ? f.path : "Open a file";
+  renderTabs();
   $("#src-ed").hidden = !f;
   $("#src-none").hidden = !!f || !none;
   $("#src-none").textContent = none || "";
@@ -487,6 +634,7 @@ export function wireSource() {
       }
       src.ed?.requestMeasure();
     } else {
+      if (wasVisible) src.jump++;
       $("#src-ask").hidden = true;
       menuClose($("#src-menu"));
       menuClose($("#src-say"));
@@ -512,21 +660,24 @@ export function wireSource() {
     e.preventDefault();
     compile();
   });
-  document.addEventListener("visibilitychange", () => { if (document.hidden) flushAll(); else follow(); });
+  document.addEventListener("visibilitychange", () => { if (document.hidden) flushFiles(allFiles()); else follow(); });
   // leaving: what is typed goes out with the page, and the browser asks when it did not go yet
   window.addEventListener("beforeunload", (e) => {
     if (src.cur && src.ed) remember(src.cur);
-    if ([...src.open.values()].some((f) => isDirty(f) || f.conflict)) { flushAll(); e.preventDefault(); }
+    if (allFiles().some((f) => f.saving || isDirty(f) || f.conflict)) { flushFiles(allFiles()); e.preventDefault(); }
   });
   setInterval(follow, FOLLOW);
   viewerHooks.compile = compile;
   viewerHooks.source = async (at) => {
-    if (!src.paper) return;
+    const paper = src.paper, tabs = src.tabs, jump = ++src.jump;
+    if (!paper) return;
     try {
-      const hit = await sourceAt(src.paper, at);
+      const hit = await sourceAt(paper, at);
+      if (tabs !== src.tabs || jump <= src.closedJump) return;
       if (src.files.length === 0) await listFiles();
+      if (tabs !== src.tabs || jump <= src.closedJump) return;
       if (!src.files.some((f) => f.path === hit.file)) throw new Error(hit.file + " is not a file of this paper");
-      await openSource(hit.file, hit.line);
+      await openSource(hit.file, hit.line, true, jump === src.jump);
     } catch (e) { flash("No source line there: " + /** @type {Error} */ (e).message, 4000); }
   };
 }

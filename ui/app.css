@@ -886,8 +886,19 @@ body.dev-on #s-version { display: none; }
 /* The LaTeX editor */
 #srcv { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 #srcv .tx-top { min-width: 0; }
-#src-file { display: flex; gap: 5px; min-width: 0; color: var(--fg); font: .7812rem/1.5 var(--term-font); }
-#src-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* File tabs stay mounted in the panel's state even when the panel is hidden. */
+.src-tabbar { display: flex; align-items: stretch; min-width: 0; flex: none; background: var(--card); border-bottom: 1px solid var(--line); }
+#src-tabs { display: flex; flex: 1; align-items: stretch; min-width: 0; overflow-x: auto; scrollbar-width: thin; }
+.src-tab { display: flex; align-items: center; flex: none; max-width: 210px; border-right: 1px solid var(--line); border-bottom: 2px solid transparent; }
+.src-tab.on { background: var(--bg); border-bottom-color: var(--accent); }
+.src-tab-name { display: flex; align-items: center; gap: 4px; min-width: 0; overflow: hidden; border: 0; background: transparent;
+  white-space: nowrap; text-overflow: ellipsis; font: .75rem/1.5 var(--term-font); padding: 5px 8px; color: var(--muted); }
+.src-tab.on .src-tab-name { color: var(--fg); }
+.src-tab-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.src-tab-dirty { color: var(--accent); font-size: .6rem; }
+.src-tab-close { flex: none; border: 0; padding: 0 6px; font-size: 1rem; color: var(--muted); }
+#src-file { flex: none; display: grid; place-items: center; border: 0; border-left: 1px solid var(--line); border-radius: 0; padding: 3px 8px; }
+#src-file svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; }
 #src-state { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted);
   font-size: .75rem; }
 #src-state.bad { color: var(--bad); }
@@ -962,7 +973,6 @@ body.dev-on #s-version { display: none; }
 #work-area .c-tools .pills { flex-wrap: wrap; justify-content: flex-end; max-width: 100%; }
 .pane-name { color: var(--fg); font-weight: 600; flex: none; }
 .tx-top .pane-close { flex: none; font-size: 1.05rem; line-height: 1.15; padding: 1px 6px; }
-#src-file { flex-shrink: 1; }
 .pane-divider { touch-action: none; background: var(--line); position: relative; outline: none; }
 .pane-divider.vertical { cursor: col-resize; }
 .pane-divider.horizontal { cursor: row-resize; }

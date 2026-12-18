@@ -132,13 +132,15 @@ try {
       <div id="srcv" role="region" aria-label="LaTeX" hidden>
         <div class="tx-top">
           <span class="pane-name">LaTeX</span>
-          <button type="button" class="ghost" id="src-file" title="Open another file" aria-haspopup="menu"
-            ><span id="src-name">Open a file</span> ▾</button>
           <span id="src-state" role="status"></span>
           <button type="button" class="ghost" id="src-pdf" title="Show this line in the PDF (Ctrl+Enter)" hidden>Show in PDF</button>
           <button type="button" class="ghost pane-close" id="latex-close" title="Close LaTeX panel" aria-label="Close LaTeX panel">×</button></div>
+        <div class="src-tabbar">
+          <div id="src-tabs" role="tablist" aria-label="Open LaTeX files"></div>
+          <button type="button" class="ghost" id="src-file" title="Open a file" aria-label="Open a file" aria-haspopup="menu"><span data-icon="plus"></span></button>
+        </div>
         <div id="src-note" hidden></div>
-        <div id="src-ed" hidden></div>
+        <div id="src-ed" role="tabpanel" aria-label="Source editor" hidden></div>
         <div id="src-none" hidden></div>
         <button type="button" id="src-ask" class="agent-send" title="Ask the agent about the selection" aria-label="Ask the agent about the selection" hidden></button>
       </div>

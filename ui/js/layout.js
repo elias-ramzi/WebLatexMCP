@@ -193,7 +193,7 @@ function togglePane(pane) {
 }
 
 /** Close a document pane directly; if it was alone, return to the conversation. @param {Pane} pane */
-function closePane(pane) {
+export function closePane(pane) {
   if (!active || !isPaneVisible(pane)) return;
   if (layout.order.length === 1) choose(["chat"], "columns");
   else togglePane(pane);
