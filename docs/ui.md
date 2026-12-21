@@ -21,6 +21,36 @@ npx web-latex-mcp ui --port 7778 --to ~/papers-workspace
 
 Ctrl+C stops it. Launching it again while one runs opens the running one's page.
 
+### A desktop button
+
+```bash
+npx web-latex-mcp shortcut           # adds the WebLatexMCP button
+npx web-latex-mcp shortcut --remove  # takes it away
+```
+
+The button opens the UI in an app window (Chrome's or Edge's, with no tabs or address bar; the
+default browser when neither is installed). When no UI runs, it starts one in the background first,
+and the shared server with it, which takes a few seconds the first time; after that it opens at
+once. Where it goes:
+
+| System  | Button                                                                                   |
+| ------- | ---------------------------------------------------------------------------------------- |
+| macOS   | `~/Applications/WebLatexMCP.app`: in Launchpad and Spotlight; drag it to the Dock        |
+| Windows | **WebLatexMCP** on the Desktop and in the Start menu                                     |
+| WSL     | the same, on the Windows side, starting the UI in your WSL distribution                  |
+| Linux   | the applications menu, and the Desktop when there is one (allow launching it once there) |
+
+- It starts the copy of web-latex-mcp you ran `shortcut` with, by its full path. From `npx`, that
+  copy is in npm's cache, which npm may clear: for a lasting button, `npm install -g web-latex-mcp`
+  and run `web-latex-mcp shortcut` again. Run it again after moving node too.
+- `--to <workspace>` (or `WEB_LATEX_MCP_WORKSPACE` when you run it) gives the button that workspace;
+  otherwise it opens the default one.
+- The background UI writes to `<workspace>/.ui/ui.log`, and keeps running after you close the
+  window. If it cannot start, a dialog says why. Stop it with `kill <pid>`, the pid being the one
+  in `<workspace>/.ui/ui.json`, or by quitting the session that started it.
+- The same thing from a terminal: `web-latex-mcp ui --detach --app`. `--app` alone opens the app
+  window from a UI you run in the foreground.
+
 ### On another machine
 
 The UI can run on a server, where the papers are, and be opened from your laptop. It needs one port,
@@ -42,6 +72,9 @@ ssh -N -L 7790:127.0.0.1:7790 my-server
 - From a [cc-servers](#inside-cc-servers) session, `cc-servers forward 7790` does the forwarding. Its
   link has no token, so open the printed address instead.
 - Claude works on the server, with the files, tools and Claude Code login it has there.
+- The page keeps its scripts and pdf.js (about 4 MB) in the browser's cache, and they come
+  gzipped, so only the first opening over the tunnel downloads them; after that the browser asks
+  whether they changed, and an unchanged file costs a few bytes.
 
 ### On your iPhone
 

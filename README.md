@@ -29,7 +29,7 @@ every change, and nothing reaches Overleaf until you say so.
 
 ## Highlights
 
-- 🖥️ **Web UI + live PDF review** — run `npx web-latex-mcp ui` to organize papers into groups, add labels, and chat with Claude beside each live PDF. The viewer hot-reloads on every compile, works in a browser or a **VS Code** tab, and lets you leave notes on selected text for Claude to apply at the right source line ([details](docs/ui.md)).
+- 🖥️ **Web UI + live PDF review** — run `npx web-latex-mcp ui` (or click the desktop button `npx web-latex-mcp shortcut` adds) to organize papers into groups, add labels, and chat with Claude beside each live PDF. The viewer hot-reloads on every compile, works in a browser or a **VS Code** tab, and lets you leave notes on selected text for Claude to apply at the right source line ([details](docs/ui.md)).
 - 🗂️ **Any project, with or without a remote** — Overleaf, GitHub, or a local folder.
 - 🧪 **Local compiles** — two backends run on your machine: `latexmk`, which is what Overleaf runs, or `tectonic`.
 - 📚 **Citations checked, not trusted** — API (CrossRef, OpenAlex) calls to verify, or add citations.

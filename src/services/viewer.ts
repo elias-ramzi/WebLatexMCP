@@ -10,6 +10,7 @@ import type { ResolvedRoot } from '../lib/rootFile.js';
 import { renderMarkdown } from '../lib/markdownRender.js';
 import { isViewableDocument, normalizeDocPath, resolveDocLine } from '../lib/docComments.js';
 import { splitLines } from '../lib/lines.js';
+import { sendStaticFile } from '../lib/staticFiles.js';
 import { quoteId } from '../lib/projectId.js';
 import { isLoopbackHost } from '../lib/loopbackHost.js';
 import type { SyncTexView } from '../lib/synctexReader.js';
@@ -2462,27 +2463,12 @@ export class ViewerService {
       res.writeHead(403, { 'Content-Type': 'text/plain' }).end('Forbidden.\n');
       return;
     }
-    let st;
-    try {
-      st = await stat(resolved);
-    } catch {
+    // pdf.js is ~3.5 MB: kept by the browser and gzipped (src/lib/staticFiles.ts), not sent again.
+    if (
+      !(await sendStaticFile(res.req, res, resolved, { 'Content-Type': contentType(resolved) }))
+    ) {
       res.writeHead(404, { 'Content-Type': 'text/plain' }).end(NOT_FOUND);
-      return;
     }
-    if (!st.isFile()) {
-      res.writeHead(404, { 'Content-Type': 'text/plain' }).end(NOT_FOUND);
-      return;
-    }
-    res.writeHead(200, {
-      'Content-Type': contentType(resolved),
-      'Content-Length': st.size,
-      'Cache-Control': 'no-store',
-    });
-    if (res.req.method === 'HEAD') {
-      res.end();
-      return;
-    }
-    createReadStream(resolved).pipe(res);
   }
 
   private async sendPdf(res: http.ServerResponse, id: string): Promise<void> {

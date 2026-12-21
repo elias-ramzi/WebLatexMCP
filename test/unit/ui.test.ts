@@ -1583,19 +1583,30 @@ describe('the page', () => {
 
 describe('web-latex-mcp ui', () => {
   it('parses its arguments', () => {
-    expect(parseUiArgs([])).toEqual({ port: 0, open: true, dev: false });
+    const plain = { app: false, detach: false };
+    expect(parseUiArgs([])).toEqual({ port: 0, open: true, dev: false, ...plain });
     expect(parseUiArgs(['--no-open', '--port', '7778', '--to', 'ws'])).toEqual({
       port: 7778,
       open: false,
       to: 'ws',
       dev: false,
+      ...plain,
     });
     expect(parseUiArgs(['--dev', '--repo', '../wlm'])).toEqual({
       port: 0,
       open: true,
       dev: true,
       repo: '../wlm',
+      ...plain,
     });
+    expect(parseUiArgs(['--detach', '--app'])).toMatchObject({ detach: true, app: true });
+    expect(liveChildArgs(['--dev', '--live', '--detach', '--app'], '/r', '/w')).toEqual([
+      '--dev',
+      '--repo',
+      '/r',
+      '--live',
+      '/w',
+    ]);
     expect(parseUiArgs(['--repo', 'x'])).toMatch(/goes with --dev/);
     expect(parseUiArgs(['--dev', '--live'])).toMatchObject({ dev: true, live: '' });
     expect(parseUiArgs(['--dev', '--live', '--no-open'])).toMatchObject({ live: '', open: false });

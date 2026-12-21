@@ -431,6 +431,20 @@ describe('ViewerService', () => {
     expect(Number(r.headers.get('content-length'))).toBeGreaterThan(0);
   });
 
+  it('lets the browser keep pdf.js: tagged, revalidated with 304, gzipped', async () => {
+    const r = await fetch(`${base}/pdfjs/build/pdf.mjs`);
+    expect(r.headers.get('cache-control')).toBe('no-cache');
+    // fetch asks for gzip and unpacks it
+    expect(r.headers.get('content-encoding')).toBe('gzip');
+    expect((await r.text()).length).toBeGreaterThan(Number(r.headers.get('content-length')));
+    const tag = r.headers.get('etag');
+    expect(tag).toBeTruthy();
+    const again = await fetch(`${base}/pdfjs/build/pdf.mjs`, {
+      headers: { 'if-none-match': tag as string },
+    });
+    expect(again.status).toBe(304);
+  });
+
   it('serves the pdf.js viewer stylesheet', async () => {
     const r = await fetch(`${base}/pdfjs/web/pdf_viewer.css`);
     expect(r.status).toBe(200);

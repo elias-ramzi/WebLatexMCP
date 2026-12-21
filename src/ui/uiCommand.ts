@@ -1,16 +1,28 @@
 import path from 'node:path';
+import http from 'node:http';
 import { existsSync } from 'node:fs';
-import type { ChildProcess } from 'node:child_process';
+import { open as openFile, readFile, rm } from 'node:fs/promises';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { resolveWorkspace, quoteEnvValue } from '../config.js';
 import { openBrowser } from '../lib/openBrowser.js';
+import { openAppWindow } from '../lib/appWindow.js';
+import { desktopAlert } from '../lib/desktopAlert.js';
 import { ChatManager, uiSessionId } from './chatEngine.js';
 import { ChatStore } from './chatStore.js';
 import { DaemonClient } from './daemonClient.js';
 import { PaperMetaStore } from './paperMeta.js';
 import { SourceFiles } from './sourceFiles.js';
-import { packageRoot, readUiInfo, removeUiInfo, writeUiInfo } from './uiFiles.js';
+import {
+  ensureUiDir,
+  packageRoot,
+  readUiInfo,
+  removeUiInfo,
+  uiDir,
+  uiInfoPath,
+  writeUiInfo,
+} from './uiFiles.js';
 import { UiServer, type UiDevState } from './uiServer.js';
 import {
   CHILD_ENV,
@@ -54,11 +66,12 @@ import {
  */
 
 export const UI_USAGE =
-  '  npx web-latex-mcp ui [--port <n>] [--no-open] [--to <workspace>]\n' +
+  '  npx web-latex-mcp ui [--port <n>] [--no-open] [--app] [--detach] [--to <workspace>]\n' +
   '                     [--remote [<address>]] [--remote-port <n>]\n' +
   '                     [--dev [--repo <dir>] [--live [<dir>]]]\n' +
   '      the web UI: your papers and a chat (Claude, Mistral, or Codex) beside\n' +
-  '      the live PDF; Ctrl+C stops it. --remote:\n' +
+  '      the live PDF; Ctrl+C stops it. --app: in a Chrome/Edge app window.\n' +
+  '      --detach: in the background (what the desktop shortcut runs). --remote:\n' +
   '      the iPhone app can connect, from your private networks. --dev: it\n' +
   '      restarts on each new build, and "Improve WebLatexMCP" changes it.\n' +
   '      --live: it runs from a worktree that chat edits in place, shipped on demand\n';
@@ -70,11 +83,17 @@ export interface UiIo {
   err: (text: string) => void;
   /** The CLI's path as started (default `process.argv[1]`): what `--dev` starts again. */
   entry?: string;
+  /** `--detach`'s failure, shown with no terminal (default: a desktop dialog when stderr is no TTY). */
+  alert?: (text: string) => Promise<unknown>;
 }
 
 interface UiArgs {
   port: number;
   open: boolean;
+  /** `--app`: open the page in a Chrome/Edge app window rather than a browser tab. */
+  app: boolean;
+  /** `--detach`: run in the background, open the page, and return (`web-latex-mcp shortcut`). */
+  detach: boolean;
   to?: string;
   dev: boolean;
   repo?: string;
@@ -86,11 +105,13 @@ interface UiArgs {
 }
 
 export function parseUiArgs(args: string[]): UiArgs | string {
-  const out: UiArgs = { port: 0, open: true, dev: false };
+  const out: UiArgs = { port: 0, open: true, app: false, detach: false, dev: false };
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (arg === '--no-open') out.open = false;
     else if (arg === '--open') out.open = true;
+    else if (arg === '--app') out.app = true;
+    else if (arg === '--detach') out.detach = true;
     else if (arg === '--dev') out.dev = true;
     else if (arg === '--live') {
       const v = args[i + 1];
@@ -132,7 +153,7 @@ export function liveChildArgs(args: string[], repo: string, dir: string): string
     else if (arg === '--live') {
       const v = args[i + 1];
       if (v !== undefined && !v.startsWith('-')) i++;
-    } else if (arg !== '--open' && arg !== '--no-open') out.push(arg);
+    } else if (!['--open', '--no-open', '--app', '--detach'].includes(arg)) out.push(arg);
   }
   return [...out, '--repo', repo, '--live', dir];
 }
@@ -225,6 +246,118 @@ async function superviseLive(
   }
 }
 
+function openPage(url: string, app: boolean): Promise<boolean> {
+  return app ? openAppWindow(url) : openBrowser(url);
+}
+
+/** Whether a UI answers on `port`: any HTTP answer to its icon, within `timeoutMs`. */
+export function uiAnswers(port: number, timeoutMs = 2000): Promise<boolean> {
+  return new Promise((resolve) => {
+    const req = http.get(
+      { host: '127.0.0.1', port, path: '/static/icon.svg', timeout: timeoutMs, agent: false },
+      (res) => {
+        res.resume();
+        resolve(true);
+      },
+    );
+    req.on('timeout', () => req.destroy());
+    req.on('error', () => resolve(false));
+  });
+}
+
+/** How long `--detach` waits for the UI it started: a first start may start the shared server too. */
+const DETACH_WAIT_MS = 90_000;
+
+/**
+ * `ui --detach`: open the running UI, or start one in the background and open it once it answers.
+ * What the desktop shortcut runs, so it returns at once when a UI runs (only `ui.json` and one
+ * local request), and says what went wrong in a dialog when no terminal shows it. The background
+ * UI writes to `<workspace>/.ui/ui.log`.
+ *
+ * A `ui.json` whose process lives but whose port does not answer is a stale one (a pid reused after
+ * a reboot, or WSL restarted): it is removed, so the new UI does not take it for itself.
+ */
+async function runDetached(
+  parsed: UiArgs,
+  args: string[],
+  workspaceRoot: string,
+  io: UiIo,
+): Promise<number> {
+  const fail = async (text: string): Promise<number> => {
+    io.err(`web-latex-mcp ui: ${text}\n`);
+    if (io.alert) await io.alert(text);
+    else if (!process.stderr.isTTY) await desktopAlert('WebLatexMCP', text);
+    return 1;
+  };
+  const opened = async (port: number, token: string): Promise<number> => {
+    const url = pageUrl(port, token);
+    io.out(`WebLatexMCP UI: ${url}\n`);
+    if (parsed.open) await openPage(url, parsed.app);
+    return 0;
+  };
+  const running = await readUiInfo(workspaceRoot);
+  if (running) {
+    if (await uiAnswers(running.port)) return opened(running.port, running.token);
+    await rm(uiInfoPath(workspaceRoot), { force: true });
+  }
+  const entry = io.entry ?? process.argv[1];
+  if (!entry) return fail('cannot tell which file started it, so it cannot start the UI.');
+  let logPath: string;
+  let child: ChildProcess;
+  try {
+    logPath = path.join(await ensureUiDir(workspaceRoot), 'ui.log');
+    const log = await openFile(logPath, 'a', 0o600);
+    try {
+      await log.write(`\n--- ${new Date().toISOString()} web-latex-mcp ui --detach\n`);
+      child = spawn(
+        process.execPath,
+        [
+          entry,
+          'ui',
+          ...args.filter((a) => !['--detach', '--app', '--open', '--no-open'].includes(a)),
+          '--no-open',
+        ],
+        {
+          cwd: io.cwd,
+          env: io.env,
+          detached: true,
+          stdio: ['ignore', log.fd, log.fd],
+          windowsHide: true,
+        },
+      );
+    } finally {
+      await log.close();
+    }
+  } catch (err) {
+    return fail(`could not start the UI: ${(err as Error).message}`);
+  }
+  let exited: string | undefined;
+  child.once('exit', (code, signal) => (exited = signal ?? `status ${code ?? '?'}`));
+  child.once('error', (err) => (exited = err.message));
+  child.unref();
+  const deadline = Date.now() + DETACH_WAIT_MS;
+  while (Date.now() < deadline) {
+    const info = await readUiInfo(workspaceRoot);
+    if (info && (await uiAnswers(info.port))) return opened(info.port, info.token);
+    if (exited !== undefined) {
+      let tail = '';
+      try {
+        tail = (await readFile(logPath, 'utf8')).split('\n').slice(-12).join('\n').trim();
+      } catch {
+        // no log to quote
+      }
+      return fail(
+        `the UI stopped as it started (${exited}). The end of ${uiDir(workspaceRoot)}` +
+          `${path.sep}ui.log:\n${tail}`,
+      );
+    }
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  return fail(
+    `the UI did not answer within ${DETACH_WAIT_MS / 1000} s. See ${logPath} for what it is doing.`,
+  );
+}
+
 export function pageUrl(port: number, token: string): string {
   return `http://127.0.0.1:${port}/?token=${encodeURIComponent(token)}`;
 }
@@ -265,6 +398,8 @@ export async function runUi(args: string[], io: UiIo): Promise<number> {
     return 1;
   }
 
+  if (parsed.detach && io.env[CHILD_ENV] !== '1') return runDetached(parsed, args, workspaceRoot, io);
+
   // `--dev`: this process supervises; the UI itself runs in a child it restarts on each build.
   const child = io.env[CHILD_ENV] === '1';
   if (parsed.dev && !child) {
@@ -286,7 +421,7 @@ export async function runUi(args: string[], io: UiIo): Promise<number> {
       {
         entry,
         // the child keeps --dev (and --repo): it knows it is the child from CHILD_ENV
-        args: args.filter((a) => a !== '--open' && a !== '--no-open'),
+        args: args.filter((a) => !['--open', '--no-open', '--app', '--detach'].includes(a)),
         open: parsed.open,
       },
       io,
@@ -300,7 +435,7 @@ export async function runUi(args: string[], io: UiIo): Promise<number> {
     if (parsed.remote !== undefined) {
       io.err('web-latex-mcp ui: --remote is taken at the start: stop that one, then start it again.\n');
     }
-    if (parsed.open) await openBrowser(url);
+    if (parsed.open) await openPage(url, parsed.app);
     return 0;
   }
 
@@ -462,7 +597,7 @@ export async function runUi(args: string[], io: UiIo): Promise<number> {
     io.err(`web-latex-mcp ui: ${all ? 'every chat agent is' : 'these chat agents are'} off: ` +
       off.map((a) => `${a.label}: ${a.error}`).join('; ') + '\n');
   }
-  if (parsed.open) await openBrowser(url);
+  if (parsed.open) await openPage(url, parsed.app);
 
   const reason = await new Promise<'stop' | 'reload'>((resolve) => {
     const stop = (): void => resolve('stop');

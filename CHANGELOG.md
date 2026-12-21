@@ -11,6 +11,12 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
 
 ### Added
 
+- **A desktop button for the web UI.** `web-latex-mcp shortcut` adds a WebLatexMCP button: an app
+  in `~/Applications` on macOS, a Desktop and Start menu shortcut on Windows (and from WSL), an
+  applications-menu entry on Linux. It opens the UI in a Chrome/Edge app window, starting it in the
+  background when none runs; a dialog says why when it cannot. Behind it, `ui --detach` (start in
+  the background, open, return) and `ui --app` (app window). `--remove` takes the button away.
+
 - **LaTeX file tabs.** Open several source files at once, including from PDF navigation, and
   keep their tabs when hiding the panel. Closing the last file tab closes the panel.
 
@@ -41,6 +47,11 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
   reasoning-capable models.
 
 ### Fixed
+
+- **The web UI opens faster, above all over a tunnel.** Its scripts and the viewer's pdf.js
+  (about 4 MB) were sent again on every opening: pdf.js `no-store`, nothing compressed, no ETag.
+  They are now gzipped and revalidated (`ETag`, `304`), so a reopened page downloads almost
+  nothing. The pdf.js part shows once the shared server runs this version.
 
 - **Codex chat starts without a standalone MCP registration.** The web UI now disables its
   standalone `web-latex-mcp` registration only when one exists. Codex previously exited while

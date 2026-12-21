@@ -894,6 +894,15 @@ surfaced copy even for a registered root with no build (`compile`'s hint says `s
   open comments itself and words the message (`allCommentsMessage`, `ui/js/comments.js`). So a script
   in the viewer cannot speak to the agent. Without a `wlm-host` the buttons stay hidden (`EMBED_JS`,
   `SEND_COMMENTS_JS` in `src/services/viewer.ts`, shared by the PDF and document pages).
+- **Static files are kept by the browser** (`sendStaticFile`, `src/lib/staticFiles.ts`: `no-cache`
+  - weak ETag from size and mtime, `304`, gzip): the UI's `/static/` and the viewer's `/pdfjs/`.
+    Never `no-store` them again: over a tunnel, every opening re-sent ~4 MB. The page itself stays
+    `no-store` (its nonce).
+- **`web-latex-mcp shortcut` (`src/ui/shortcut.ts`) makes a desktop button running `ui --detach
+--app`** by absolute node and CLI paths (no shell, no npx). `runDetached` opens a running UI
+  after one request to its port (a live pid whose port is silent is a stale `ui.json`: removed), else
+  starts one detached (log `<workspace>/.ui/ui.log`) and says a failure in a dialog
+  (`desktopAlert`), since the button has no console. Icons are generated: `npm run build:icons`.
 - **It reaches projects only through the daemon's tools** (`DaemonClient`: `list_projects`,
   `register_project`, `viewer`), so their guards apply. Its MCP session ends with
   `terminateSession()`; a plain `close()` leaves it open on the daemon. A failed call drops only the

@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { forwardedRequestRefusal } from '../lib/loopbackHost.js';
+import { sendStaticFile } from '../lib/staticFiles.js';
 import { getServerVersion } from '../lib/version.js';
 import { ChatError, type AgentState, type ChatManager } from './chatEngine.js';
 import { DEFAULT_AGENT } from './agents.js';
@@ -217,7 +218,7 @@ export class UiServer {
       return;
     }
     if (url.pathname.startsWith('/static/')) {
-      await this.staticFile(url.pathname.slice('/static/'.length), res);
+      await this.staticFile(url.pathname.slice('/static/'.length), req, res);
       return;
     }
     if (url.pathname.startsWith('/api/')) {
@@ -287,21 +288,19 @@ export class UiServer {
     res.end(html);
   }
 
-  private async staticFile(rel: string, res: http.ServerResponse): Promise<void> {
+  private async staticFile(
+    rel: string,
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+  ): Promise<void> {
     // One plain relative path under the static dir: no `..`, no absolute, no backslash.
     if (!/^[\w-]+(\/[\w-]+)*\.(css|js|svg|png)$/.test(rel)) throw new HttpError(404, 'Not found.');
-    let data: Buffer;
-    try {
-      data = await readFile(path.join(this.opts.staticDir, ...rel.split('/')));
-    } catch {
-      throw new HttpError(404, 'Not found.');
-    }
-    res.writeHead(200, {
+    // Kept by the browser (ETag, 304) and gzipped: over a tunnel, each open re-sent all of it.
+    const sent = await sendStaticFile(req, res, path.join(this.opts.staticDir, ...rel.split('/')), {
       'content-type': CONTENT_TYPES[path.extname(rel)] ?? 'application/octet-stream',
-      'cache-control': 'no-cache',
       'x-content-type-options': 'nosniff',
     });
-    res.end(data);
+    if (!sent) throw new HttpError(404, 'Not found.');
   }
 
   /** The registered projects (list_projects), kept 2 s: the page polls. */
