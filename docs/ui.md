@@ -5,7 +5,7 @@
 - **at the left, your papers**: every project registered in the workspace, in groups you make
   (folders) and with labels you give them;
 - **in the middle, the chat**: one conversation per paper, with the agent you pick (Claude, with
-  Claude Code's whole toolset, Mistral, or Codex) plus the web-latex-mcp tools;
+  Claude Code's whole toolset, Mistral, Codex, or Gemini) plus the web-latex-mcp tools;
 - **at the right, the live PDF**: the server's own viewer, which reloads on each compile. You can
   comment on it and Claude reads the comments, as in the browser viewer. The **LaTeX** panel beside it
   edits the paper's files. Use **↓ Download PDF** in the viewer toolbar to save the current compiled file.
@@ -108,7 +108,13 @@ one (the page still lists the papers and shows their PDFs):
   connection. The model menu lists the models available through the signed-in Codex CLI, with
   **Default** using the model configured in Codex.
 
-All three connect to the shared server's `/mcp` with the paper as their default project. Each
+- **Gemini** runs on Google's Gemini API, with `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) set in the
+  environment the UI runs in (it is read there and sent only to Google's Gemini API in the
+  `x-goog-api-key` header), and no extra package. Its tools are the shared server's only. The
+  model menu discovers the chat-capable Gemini models available to your key (falling back to a
+  built-in list), and the **effort** pill sets `thinkingConfig.thinkingLevel` (low, medium, high).
+
+All four connect to the shared server's `/mcp` with the paper as their default project. Each
 backend translates its conversation into chat messages and permission cards. The interface lives
 in `src/ui/agents.ts` and the registry in `src/ui/agents/registry.ts`.
 
@@ -128,6 +134,10 @@ Differences that matter:
   Accept edits grants native write access in the paper's folder. Auto uses the same workspace
   sandbox with escalation disabled. Plan mode asks Codex to propose a plan before making changes.
   The shared server's own tool safeguards still apply.
+- **Gemini** has only the web-latex-mcp tools, no settings or hooks, and supports reasoning effort
+  (low, medium, high); after a restart of the UI its conversation is rebuilt from what the page
+  shows, so it carries on from there. Read-only tools (file edits too in Accept edits, and
+  everything in Auto mode) run without a card; the rest ask.
 
 ## What the agent can do in it
 

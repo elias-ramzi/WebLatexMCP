@@ -11,6 +11,11 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
 
 ### Added
 
+- **Gemini agent in the web UI.** Select **Gemini** in the chat's agent menu to run conversations
+  on Google's Gemini API using `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) with the shared server's
+  web-latex-mcp tools, live model discovery, streaming replies, thinking/effort levels (low,
+  medium, high), and permission cards.
+
 - **A desktop button for the web UI.** `web-latex-mcp shortcut` adds a WebLatexMCP button: an app
   in `~/Applications` on macOS, a Desktop and Start menu shortcut on Windows (and from WSL), an
   applications-menu entry on Linux. It opens the UI in a Chrome/Edge app window, starting it in the

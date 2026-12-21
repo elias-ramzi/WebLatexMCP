@@ -870,7 +870,7 @@ export function openModelPop() {
   const r = chat.last || {};
   const cur = r.model || "";
   const rows = agentModels(r).map(([id, label, desc]) => ({ label, desc,
-    on: id ? (curAgent(r) === "codex" ? cur === id : cur.toLowerCase().includes(id)) : !cur,
+    on: id ? (curAgent(r) === "claude" ? cur.toLowerCase().includes(id) : cur === id) : !cur,
     go: () => setSetting({ model: id }, "Model: " + label + (r.status === "working" ? " (after this turn)" : "")) }));
   if (hasEffort(r)) rows.push({ label: "Effort",
     val: EFFORT_LABEL[/** @type {keyof typeof EFFORT_LABEL} */ (r.effort)] || "Default", sep: true,

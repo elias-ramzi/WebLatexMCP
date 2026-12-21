@@ -69,7 +69,7 @@ export const UI_USAGE =
   '  npx web-latex-mcp ui [--port <n>] [--no-open] [--app] [--detach] [--to <workspace>]\n' +
   '                     [--remote [<address>]] [--remote-port <n>]\n' +
   '                     [--dev [--repo <dir>] [--live [<dir>]]]\n' +
-  '      the web UI: your papers and a chat (Claude, Mistral, or Codex) beside\n' +
+  '      the web UI: your papers and a chat (Claude, Mistral, Codex, or Gemini) beside\n' +
   '      the live PDF; Ctrl+C stops it. --app: in a Chrome/Edge app window.\n' +
   '      --detach: in the background (what the desktop shortcut runs). --remote:\n' +
   '      the iPhone app can connect, from your private networks. --dev: it\n' +
