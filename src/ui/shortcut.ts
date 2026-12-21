@@ -187,7 +187,7 @@ export function linuxDesktopDir(home: string, env: NodeJS.ProcessEnv, userDirs?:
 export function shortcutPlan(t: ShortcutTarget, desktopDir?: string): ShortcutPlan {
   const args = launchArgs(t);
   if (t.platform === 'darwin') {
-    const app = path.join(t.home, 'Applications', `${APP_NAME}.app`);
+    const app = path.posix.join(t.home, 'Applications', `${APP_NAME}.app`);
     const script =
       '#!/bin/sh\n' +
       '# Written by `web-latex-mcp shortcut`. Opened from the Finder, an app gets a bare PATH:\n' +
@@ -197,11 +197,11 @@ export function shortcutPlan(t: ShortcutTarget, desktopDir?: string): ShortcutPl
       `exec ${args.map(shQuote).join(' ')}\n`;
     return {
       files: [
-        { path: path.join(app, 'Contents', 'Info.plist'), content: infoPlist() },
-        { path: path.join(app, 'Contents', 'MacOS', APP_NAME), content: script, mode: 0o755 },
+        { path: path.posix.join(app, 'Contents', 'Info.plist'), content: infoPlist() },
+        { path: path.posix.join(app, 'Contents', 'MacOS', APP_NAME), content: script, mode: 0o755 },
         {
-          path: path.join(app, 'Contents', 'Resources', 'icon.icns'),
-          content: { copyFrom: path.join(t.icons, 'icon.icns') },
+          path: path.posix.join(app, 'Contents', 'Resources', 'icon.icns'),
+          content: { copyFrom: path.posix.join(t.icons, 'icon.icns') },
         },
       ],
       remove: [app],
@@ -227,7 +227,7 @@ export function shortcutPlan(t: ShortcutTarget, desktopDir?: string): ShortcutPl
       dir = "Join-Path $env:LOCALAPPDATA 'web-latex-mcp'";
       // The icon on WSL's side of the filesystem, as Windows names it (`\\wsl$\<distro>\…`).
       iconFrom = distro
-        ? `\\\\wsl$\\${distro}${path.join(t.icons, 'icon.ico').replace(/\//g, '\\')}`
+        ? `\\\\wsl$\\${distro}${path.posix.join(t.icons, 'icon.ico').replace(/\//g, '\\')}`
         : undefined;
     }
     const common = { dir, vbs: 'launch.vbs', icon: 'icon.ico' };
@@ -242,8 +242,8 @@ export function shortcutPlan(t: ShortcutTarget, desktopDir?: string): ShortcutPl
       made: ['WebLatexMCP on the Desktop and in the Start menu'],
     };
   }
-  const data = t.env.XDG_DATA_HOME || path.join(t.home, '.local', 'share');
-  const icon = path.join(data, 'web-latex-mcp', 'icon.png');
+  const data = t.env.XDG_DATA_HOME || path.posix.join(t.home, '.local', 'share');
+  const icon = path.posix.join(data, 'web-latex-mcp', 'icon.png');
   const entry =
     '[Desktop Entry]\n' +
     'Type=Application\n' +
@@ -253,15 +253,15 @@ export function shortcutPlan(t: ShortcutTarget, desktopDir?: string): ShortcutPl
     `Icon=${icon}\n` +
     'Terminal=false\n' +
     'Categories=Office;Publishing;\n';
-  const menu = path.join(data, 'applications', 'web-latex-mcp.desktop');
+  const menu = path.posix.join(data, 'applications', 'web-latex-mcp.desktop');
   const files: PlannedFile[] = [
-    { path: icon, content: { copyFrom: path.join(t.icons, 'icon-256.png') } },
+    { path: icon, content: { copyFrom: path.posix.join(t.icons, 'icon-256.png') } },
     { path: menu, content: entry, mode: 0o755 },
   ];
   const made = [`${menu} (the applications menu)`];
-  const remove = [menu, path.dirname(icon)];
+  const remove = [menu, path.posix.dirname(icon)];
   if (desktopDir) {
-    const onDesktop = path.join(desktopDir, 'web-latex-mcp.desktop');
+    const onDesktop = path.posix.join(desktopDir, 'web-latex-mcp.desktop');
     files.push({ path: onDesktop, content: entry, mode: 0o755 });
     made.push(`${onDesktop} (some desktops ask you to allow launching it once: right-click it)`);
     remove.push(onDesktop);

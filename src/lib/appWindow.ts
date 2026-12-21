@@ -44,8 +44,8 @@ export function appWindowLaunches(url: string, deps: AppWindowDeps = {}): AppLau
     return ['Google Chrome', 'Microsoft Edge', 'Chromium', 'Brave Browser']
       .filter((name) =>
         [
-          path.join('/Applications', `${name}.app`),
-          path.join(home, 'Applications', `${name}.app`),
+          path.posix.join('/Applications', `${name}.app`),
+          path.posix.join(home, 'Applications', `${name}.app`),
         ].some(exists),
       )
       .map((name) => ({ kind: 'exec', cmd: 'open', args: ['-na', name, '--args', ...app] }));
@@ -76,7 +76,7 @@ export function appWindowLaunches(url: string, deps: AppWindowDeps = {}): AppLau
       ],
     }));
   }
-  const dirs = (env.PATH ?? '').split(path.delimiter).filter(Boolean);
+  const dirs = (env.PATH ?? '').split(path.posix.delimiter).filter(Boolean);
   return [
     'google-chrome',
     'google-chrome-stable',
@@ -87,7 +87,7 @@ export function appWindowLaunches(url: string, deps: AppWindowDeps = {}): AppLau
     'brave-browser',
   ]
     .flatMap((name) => {
-      const at = dirs.map((d) => path.join(d, name)).find(exists);
+      const at = dirs.map((d) => path.posix.join(d, name)).find(exists);
       return at ? [at] : [];
     })
     .map((cmd) => ({ kind: 'spawn', cmd, args: app }));
