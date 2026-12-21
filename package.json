@@ -1,7 +1,7 @@
 {
   "name": "web-latex-mcp",
   "version": "0.9.0",
-  "description": "MCP server to read, edit, compile, and commit LaTeX in a git-hosted project (Overleaf, GitHub, any git remote).",
+  "description": "Web UI and MCP server to edit, compile, review, and sync LaTeX papers (Overleaf, GitHub, or local folders) with Claude, Antigravity, Mistral Vibe, Gemini, and Codex.",
   "type": "module",
   "author": "Elias Ramzi",
   "homepage": "https://github.com/elias-ramzi/WebLatexMCP#readme",
@@ -19,7 +19,12 @@
     "dist",
     "docs/writing-guide.md",
     "docs/CONCURRENCY.md",
+    ".claude-plugin/plugin.json",
     ".claude/skills",
+    ".claude/commands",
+    "!.claude/commands/pr-review.md",
+    ".claude/agents",
+    "!.claude/agents/pr-reviewer.md",
     "ui"
   ],
   "engines": {
@@ -43,11 +48,16 @@
     "prepublishOnly": "npm run build"
   },
   "keywords": [
-    "mcp",
+    "latex",
     "overleaf",
+    "web-ui",
+    "mcp",
+    "claude",
+    "antigravity",
+    "mistral",
+    "gemini",
     "github",
     "git",
-    "latex",
     "model-context-protocol"
   ],
   "license": "MIT",

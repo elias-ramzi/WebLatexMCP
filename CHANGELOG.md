@@ -11,6 +11,31 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
 
 ### Added
 
+- **Web UI skills for every agent.** Bundled skills are loaded immediately in `/api/commands`
+  (before any agent turn), displayed as clickable **Skills** quick-action chips on empty paper
+  chats and badged in the `/` picker, and expanded uniformly for Claude, Gemini, Mistral, and
+  Codex while keeping the chat log concise.
+
+- **One-command desktop app setup (`web-latex-mcp setup`).** Install the MCP server and all
+  bundled skills for **Antigravity** (`setup antigravity`, native plugin in
+  `~/.gemini/config/plugins/web-latex-mcp/`), **Mistral Vibe** (`setup mistral-vibe`, skills +
+  idempotent `config.toml`), or export upload-ready per-skill `.zip` bundles for **Claude Desktop**
+  (`setup claude-desktop`, also attached to GitHub Releases as `web-latex-mcp-skills.zip`).
+
+- **In-UI Credentials, System check, and PWA support.** Save Overleaf/GitHub tokens directly to
+  the OS keychain from **Settings → Credentials** (`POST /api/credentials`), inspect TeX/git
+  toolchain and agent readiness from **Settings → System check** (`GET /api/doctor`), start from a
+  guided 0-paper welcome view, and install the Web UI as a standalone app via
+  `/static/manifest.webmanifest`.
+
+- **`open_ui` MCP tool.** Bridge Claude Desktop, Antigravity, and Mistral Vibe into the full Web
+  UI on the same workspace — reuses a running UI or starts one in the background and deep-links to
+  `#paper/<id>`.
+
+- **Full plugin assets in npm.** Ship `.claude-plugin/plugin.json`, `.claude/commands/` (excluding
+  dev tooling), and `.claude/agents/` in the published package so `npx web-latex-mcp ui` has
+  `/review-paper` and subagents without cloning the repo.
+
 - **Gemini agent in the web UI.** Select **Gemini** in the chat's agent menu to run conversations
   on Google's Gemini API using `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) with the shared server's
   web-latex-mcp tools, live model discovery, streaming replies, thinking/effort levels (low,

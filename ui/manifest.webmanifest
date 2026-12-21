@@ -1,0 +1,17 @@
+{
+  "name": "WebLatexMCP",
+  "short_name": "WebLatexMCP",
+  "description": "Edit, compile, review, and sync LaTeX papers with your agent beside a live PDF.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#1f1e1d",
+  "theme_color": "#d97757",
+  "icons": [
+    {
+      "src": "/static/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

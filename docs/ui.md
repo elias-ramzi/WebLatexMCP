@@ -251,8 +251,10 @@ rebases onto the latest remote version first. The UI saves open source edits bef
 and refreshes the PDF when it completes. If uncommitted changes or conflicts block a push, the
 selected agent is asked to review the intended edits, commit them safely, and complete the push.
 
-Settings (the ⚙ at the bottom): the theme (the same nine as cc-servers), the font and the text size.
-They are kept in the browser. **Alt+S** hides the side bar.
+Settings (the ⚙ at the bottom): the theme (the same nine as cc-servers), the font, the text size,
+**Credentials** (save Overleaf/GitHub tokens straight to the OS keychain), **System check** (TeX,
+git, and agent readiness), and **iPhone** pairing. Appearance settings are kept in the browser.
+**Alt+S** hides the side bar.
 
 **Layout** (Alt+A) lets you choose which of Chat, PDF, and LaTeX are visible, their order, and how
 they are arranged: side by side, stacked, or with two panels sharing one side. Drag a divider to

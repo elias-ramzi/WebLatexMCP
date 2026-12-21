@@ -26,6 +26,8 @@ import {
   type UserInput,
 } from './agents.js';
 import { AGENT_BACKENDS } from './agents/registry.js';
+import { loadSkills, type Skill } from '../lib/skills.js';
+import { buildSkillMessage } from '../prompts/skills.js';
 
 /**
  * The UI's conversations: one agent session per paper, run by an {@link AgentBackend} (see
@@ -97,6 +99,34 @@ export interface ChatSnapshot {
 }
 
 export const PERMISSION_MODES = ['default', 'acceptEdits', 'plan', 'auto'];
+
+/** One entry in the UI's slash-command / skills picker. */
+export interface ChatCommand {
+  name: string;
+  description?: string;
+  argumentHint?: string;
+  kind?: 'skill' | 'command';
+}
+
+/**
+ * Expand a leading `/<skill-name> [extra]` message into the bundled skill's full procedure so any
+ * UI agent (Claude, Gemini, Mistral, Codex) can run bundled skills without needing a local plugin
+ * checkout. Returns `text` unchanged when it does not name a bundled skill.
+ */
+export function expandSkillInvocation(
+  text: string,
+  skills: readonly Skill[],
+  paper?: string,
+): string {
+  const m = text.trim().match(/^\/([\w-]+)(?:\s+([\s\S]*))?$/);
+  if (!m) return text;
+  const slug = m[1];
+  const skill = skills.find((s) => s.name === slug);
+  if (!skill) return text;
+  const base = buildSkillMessage(skill, skill.project === 'none' ? undefined : paper, 'known');
+  const extra = m[2]?.trim();
+  return extra ? `${base}\n\nAdditional user request:\n${extra}` : base;
+}
 
 /** A queue the agent's session reads its input from, one message at a time, as they are sent. */
 export class InputQueue implements AsyncIterable<UserInput> {
@@ -200,6 +230,8 @@ export interface ChatManagerOptions {
   dev?: { repo: string; prompt: string };
   /** Test seam: the agents to offer, instead of the registry's. */
   backends?: AgentBackend[];
+  /** Test seam: the bundled skills to expose in the UI picker and expand on send. */
+  skills?: Skill[] | (() => Promise<Skill[]>);
   log?: (line: string) => void;
 }
 
@@ -272,10 +304,17 @@ class PaperChat {
     this.error = undefined;
     const uuid = randomUUID();
     if (!this.q) await this.start(backend, endpoint);
+    const agentText = compact
+      ? text
+      : expandSkillInvocation(
+          text,
+          await this.mgr.bundledSkills(),
+          this.paper === DEV_CHAT ? undefined : this.paper,
+        );
     if (this.working && this.status !== 'starting') this.queued.push({ uuid, text });
     this.input?.push({
       type: 'user',
-      message: { role: 'user', content: text },
+      message: { role: 'user', content: agentText },
       parent_tool_use_id: null,
       session_id: '',
       uuid,
@@ -629,6 +668,7 @@ export class ChatManager {
   private readonly backends: Map<string, AgentBackend>;
   private readonly opts: ChatManagerOptions;
   private knownCommands: string[] = [];
+  private skillsPromise: Promise<Skill[]> | undefined;
 
   constructor(opts: ChatManagerOptions) {
     this.opts = opts;
@@ -803,17 +843,54 @@ export class ChatManager {
     this.knownCommands = names.filter((n) => typeof n === 'string');
   }
 
-  /** The slash commands: from a running session when one is, else the names its init listed. */
-  async commands(): Promise<Array<{ name: string; description?: string; argumentHint?: string }>> {
+  /** Bundled skills loaded once and cached for the UI's picker and slash expansion. */
+  bundledSkills(): Promise<Skill[]> {
+    if (!this.skillsPromise) {
+      const src = this.opts.skills;
+      this.skillsPromise = Array.isArray(src)
+        ? Promise.resolve(src)
+        : (src ? src() : loadSkills()).catch(() => []);
+    }
+    return this.skillsPromise;
+  }
+
+  /**
+   * The slash commands for the UI picker: always starts with the bundled skills (so every agent
+   * and fresh chat has them immediately), followed by any live agent commands not already listed.
+   */
+  async commands(): Promise<ChatCommand[]> {
+    const skills = await this.bundledSkills();
+    const out: ChatCommand[] = skills.map((s) => ({
+      name: s.name,
+      description: s.description,
+      kind: 'skill',
+    }));
+    const skillNames = new Set(skills.map((s) => s.name));
+    const seen = new Set(skillNames);
+
+    let live: Array<{ name: string; description?: string; argumentHint?: string }> = [];
     for (const c of this.chats.values()) {
       try {
         const list = await c.commands();
-        if (list.length) return list;
+        if (list.length) {
+          live = list;
+          break;
+        }
       } catch {
         // that session ended meanwhile
       }
     }
-    return this.knownCommands.map((name) => ({ name }));
+    if (!live.length) live = this.knownCommands.map((name) => ({ name }));
+
+    for (const c of live) {
+      const bare = c.name.startsWith('web-latex-mcp:')
+        ? c.name.slice('web-latex-mcp:'.length)
+        : c.name;
+      if (skillNames.has(c.name) || skillNames.has(bare) || seen.has(c.name)) continue;
+      seen.add(c.name);
+      out.push({ ...c, kind: 'command' });
+    }
+    return out;
   }
 
   stopAll(): void {

@@ -1,13 +1,13 @@
 // @ts-check
 // The page: the papers at the left, the conversation in the middle, the live PDF at the right.
 // Routes: #paper/<id> opens a paper; no hash, the last one opened.
-import { $, api, fillIcons, flash, sideStore, S } from "./dom.js";
+import { $, h, api, fillIcons, flash, sideStore, S } from "./dom.js";
 import { side, renderSide, toggleSide, openAdd, newGroup, paperMenu, papersOp, paperTitle } from "./side.js";
 import { chat, openChat, wireChat, resetChat } from "./chat.js";
 import { showViewer, wireViewer } from "./viewer.js";
 import { showSource, wireSource, flushAll } from "./source.js";
 import { wireLayout, setWorkspace } from "./layout.js";
-import { wireSettings } from "./settings.js";
+import { wireSettings, openCreds, openDoctor } from "./settings.js";
 import { wirePhone } from "./phone.js";
 import { DEV, openDev, restoreDev, updateDev, wireDev } from "./dev.js";
 
@@ -120,11 +120,14 @@ function route() {
   setWorkspace(!!id);
   if (!id) {
     $("#c-log").replaceChildren();
-    const home = document.createElement("div");
-    home.className = "home";
-    home.innerHTML = "<h2>WebLatexMCP</h2><p>Add a paper (a git URL or a local folder) with <b>+ Add paper</b>, " +
-      "then talk to Claude about it beside its live PDF.</p>";  // static markup
-    $("#c-log").append(home);
+    $("#c-log").append(h("div", { class: "home" },
+      h("h2", {}, "WebLatexMCP"),
+      h("p", {}, "Edit, compile, review, and sync your LaTeX papers with your agent (Claude, Gemini, Mistral, or Codex) " +
+        "beside a live PDF."),
+      h("div", { class: "home-actions" },
+        h("button", { type: "button", class: "primary", onclick: openAdd }, "+ Add paper"),
+        h("button", { type: "button", onclick: openCreds }, "Git credentials"),
+        h("button", { type: "button", onclick: openDoctor }, "System check"))));
   }
 }
 

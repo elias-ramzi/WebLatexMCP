@@ -119,8 +119,14 @@ jobs:
           check(/Desktop extension/.test(refusal), 'render_pages refuses, naming the Desktop extension');
           SMOKE
           node /tmp/mcpb-pdf-smoke.mjs /tmp/mcpb-smoke
+      - name: Export Claude Desktop skill bundles
+        run: |
+          node dist/index.js setup claude-desktop --dir /tmp/wlm-skills
+          (cd /tmp/wlm-skills && zip -q -r "$GITHUB_WORKSPACE/web-latex-mcp-skills.zip" .)
       - name: Attach to the release
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
-          files: web-latex-mcp.mcpb
+          files: |
+            web-latex-mcp.mcpb
+            web-latex-mcp-skills.zip
           fail_on_unmatched_files: true

@@ -8,6 +8,7 @@ import { DAEMON_USAGE, runDaemonCommand } from './daemon/daemonCommand.js';
 import { readCallLog, renderCallStats, summarizeCalls } from './lib/callStats.js';
 import { UI_USAGE, runUi } from './ui/uiCommand.js';
 import { SHORTCUT_USAGE, runShortcut } from './ui/shortcut.js';
+import { parseSetupTarget, runClientSetup } from './services/clientSetup.js';
 
 /**
  * The one-shot commands `web-latex-mcp` runs instead of the MCP server. With no argument the
@@ -25,6 +26,9 @@ export const USAGE =
   DAEMON_USAGE +
   UI_USAGE +
   SHORTCUT_USAGE +
+  '  npx web-latex-mcp setup <antigravity|mistral-vibe|claude-desktop> [--dir <path>] [--local]\n' +
+  '      install the bundled skills (and MCP config for Antigravity / Mistral Vibe)\n' +
+  '      or export ready-to-upload .zip skill bundles for Claude Desktop\n' +
   '  npx web-latex-mcp migrate-workspace <from> [--to <workspace>]\n' +
   "      move an older version's workspace-local folder (<repo>/.web_latex_mcp) into the\n" +
   '      workspace in use (WEB_LATEX_MCP_WORKSPACE, default ~/.web-latex-mcp/projects)\n' +
@@ -92,6 +96,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number | undefi
   if (command === 'call-stats') return runCallStats(rest, io);
   if (command === 'ui') return runUi(rest, io);
   if (command === 'shortcut') return runShortcut(rest, io);
+  if (command === 'setup') return runSetupCommand(rest, io);
   const parsed = parseArgs(rest);
   try {
     if (command === 'migrate-workspace' && parsed && parsed.positional.length === 1) {
@@ -169,6 +174,42 @@ async function runCallStats(args: string[], io: CliIo): Promise<number> {
   try {
     const stats = summarizeCalls(await readCallLog(workspace, since));
     io.out(json ? `${JSON.stringify(stats, null, 2)}\n` : renderCallStats(stats));
+    return 0;
+  } catch (err) {
+    io.err(`web-latex-mcp: ${(err as Error).message}\n`);
+    return 1;
+  }
+}
+
+/** `setup <antigravity|mistral-vibe|claude-desktop> [--dir <path>] [--local]`. */
+async function runSetupCommand(args: string[], io: CliIo): Promise<number> {
+  const target = parseSetupTarget(args[0]);
+  if (!target) {
+    io.err(
+      'Usage: npx web-latex-mcp setup <antigravity|mistral-vibe|claude-desktop> [--dir <path>] [--local]\n',
+    );
+    return 2;
+  }
+  let dir: string | undefined;
+  let local = false;
+  for (let i = 1; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '--local') {
+      local = true;
+    } else if ((arg === '--dir' || arg === '--out') && args[i + 1] !== undefined) {
+      dir = args[++i];
+    } else {
+      io.err(`Unknown setup argument: ${quoteId(String(arg))}\n\n${USAGE}`);
+      return 2;
+    }
+  }
+  try {
+    const result = await runClientSetup(target, { dir, local, env: io.env });
+    io.out(
+      `Configured ${result.target} in ${quoteId(toPosix(result.root))}:\n` +
+        `  skills (${result.skills.length}): ${list(result.skills)}\n`,
+    );
+    for (const note of result.notes) io.out(`  ${note}\n`);
     return 0;
   } catch (err) {
     io.err(`web-latex-mcp: ${(err as Error).message}\n`);

@@ -499,20 +499,46 @@ function agentLabel(id) { return (id && agentsInfo()[id] && agentsInfo()[id].lab
 /** The id of the agent this paper chats through now. @param {any} r */
 function curAgent(r) { return (r && r.agent) || "claude"; }
 
-/** The chat's empty state: what to ask, and whether the agent can run at all. @param {any} r */
+/** Human-friendly label for a bundled skill slug (e.g. `verify-citations` → `Verify citations`). @param {string} name */
+function skillLabel(name) {
+  const words = name.split("-").map((w) => (w === "latex" ? "LaTeX" : w === "arxiv" ? "arXiv" : w));
+  if (words[0]) words[0] = words[0][0].toUpperCase() + words[0].slice(1);
+  return words.join(" ");
+}
+
+/** The chat's empty state: what to ask, quick-action skills, and whether the agent can run at all. @param {any} r */
 function showIntro(r) {
   const st = S.state, p = st && st.papers.find((/** @type {any} */ x) => x.id === chat.paper);
   if (!p) return;
   const a = agentsInfo()[curAgent(r)];
   const off = a && !a.ok
     ? h("div", { class: "err", id: "c-sdk" }, h("span", {}, "The " + agentLabel(curAgent(r)) + " chat is off: " + a.error)) : null;
+  const skillsEl = h("div", { class: "home-skills", hidden: true });
   $("#c-log").append(h("div", { class: "home" }, h("h2", {}, p.title || p.id),
     h("p", {}, agentLabel(curAgent(r)) + " works on this paper with the web-latex-mcp tools; the PDF " +
       "beside the chat reloads on each compile. Try:"),
     h("ul", {}, h("li", {}, "“Compile and tell me what the warnings mean”"),
-      h("li", {}, "“Tighten the abstract to 150 words”"), h("li", {}, h("code", {}, "/review-writing"),
-        " or ", h("code", {}, "/hunt-typo"), " (type / for the commands)")),
+      h("li", {}, "“Tighten the abstract to 150 words”"),
+      h("li", {}, "Pick a skill below, or type ", h("code", {}, "/"), " for all skills and commands")),
+    skillsEl,
     off));
+  void loadCommands().then((all) => {
+    if (!skillsEl.isConnected) return;
+    const skills = (all || []).filter((c) => c.kind === "skill" && c.name !== "session-feedback");
+    if (!skills.length) return;
+    skillsEl.hidden = false;
+    skillsEl.replaceChildren(
+      h("div", { class: "home-skills-lbl" }, "Skills"),
+      h("div", { class: "home-skills-grid" }, ...skills.map((s) =>
+        h("button", {
+          type: "button",
+          class: "skill-chip",
+          title: "/" + s.name + (s.description ? " — " + s.description : ""),
+          onclick: () => pickCommand(s),
+        }, h("span", { class: "skill-chip-name" }, skillLabel(s.name)),
+          h("span", { class: "skill-chip-cmd" }, "/" + s.name)))),
+    );
+  });
 }
 
 const STATUS = { off: ["idle", "idle"], idle: ["ok", "idle"], starting: ["busy", "starting"],
@@ -690,7 +716,7 @@ function loadDraft() {
   growInput();
 }
 
-// ---- the command picker: type / for the skills and commands (from the running Claude, else its last list)
+// ---- the command picker: type / for bundled skills (all agents) and live agent commands
 async function loadCommands() {
   if (chat.commands) return chat.commands;
   try { chat.commands = (await api("GET", "/api/commands")).commands || []; } catch (e) { chat.commands = []; }
@@ -703,8 +729,10 @@ export async function pickerUpdate() {
   if (!m) { pickerClose(); return; }
   const all = await loadCommands();
   const q = m[1].toLowerCase();
-  const rows = (all || []).filter((c) => c.name.toLowerCase().includes(q))
-    .sort((a, b) => Number(!a.name.toLowerCase().startsWith(q)) - Number(!b.name.toLowerCase().startsWith(q)))
+  const rows = (all || []).filter((c) => c.name.toLowerCase().includes(q) ||
+      (c.description && c.description.toLowerCase().includes(q)))
+    .sort((a, b) => Number(!a.name.toLowerCase().startsWith(q)) - Number(!b.name.toLowerCase().startsWith(q)) ||
+      Number(a.kind !== "skill") - Number(b.kind !== "skill"))
     .slice(0, 40);
   chat.picker.on = true;
   chat.picker.rows = rows;
@@ -717,15 +745,20 @@ function renderPicker() {
   ul.replaceChildren(...(rows.length ? rows.map((c, i) => h("li", { class: i === chat.picker.sel ? "sel" : "",
     onmousedown: (/** @type {Event} */ e) => { e.preventDefault(); pickCommand(c); } },
   h("span", { class: "cmd" }, "/" + c.name + (c.argumentHint ? " " + c.argumentHint : "")),
+  c.kind === "skill" ? h("span", { class: "kind" }, "skill") : null,
   h("span", { class: "desc", title: c.description || "" }, c.description || "")))
-    : [h("li", { class: "none" }, chat.commands && chat.commands.length ? "no matching command" :
-      "The commands are listed once Claude has started: send a first message")]));
+    : [h("li", { class: "none" }, chat.commands && chat.commands.length ? "no matching skill or command" :
+      "No skills or commands available")]));
 }
 /** @param {any} c */
 function pickCommand(c) {
-  $("#c-input").value = "/" + c.name + " ";
+  const box = $("#c-input");
+  box.value = "/" + c.name + " ";
   pickerClose();
-  $("#c-input").focus();
+  growInput();
+  updateSendBtn();
+  saveDraft();
+  box.focus();
 }
 export function pickerClose() { chat.picker.on = false; chat.picker.sel = 0; $("#c-picker").hidden = true; }
 /** @param {{ key: string, preventDefault(): void }} e @returns {boolean} whether the picker took the key */
@@ -1064,6 +1097,15 @@ export function wireChat() {
   }, true);
   $("#c-add").onclick = () => {
     const t = $("#c-input");
+    if (chat.picker.on && t.value === "/") {
+      t.value = "";
+      pickerClose();
+      growInput();
+      updateSendBtn();
+      saveDraft();
+      t.focus();
+      return;
+    }
     if (!t.value.startsWith("/")) t.value = "/" + t.value;
     t.focus();
     pickerUpdate();

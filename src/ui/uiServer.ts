@@ -104,6 +104,7 @@ const CONTENT_TYPES: Record<string, string> = {
   '.js': 'text/javascript; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
 };
 
 /** Answered with its status and message, never as a 500. */
@@ -294,7 +295,9 @@ export class UiServer {
     res: http.ServerResponse,
   ): Promise<void> {
     // One plain relative path under the static dir: no `..`, no absolute, no backslash.
-    if (!/^[\w-]+(\/[\w-]+)*\.(css|js|svg|png)$/.test(rel)) throw new HttpError(404, 'Not found.');
+    if (!/^[\w-]+(\/[\w-]+)*\.(css|js|svg|png|webmanifest)$/.test(rel)) {
+      throw new HttpError(404, 'Not found.');
+    }
     // Kept by the browser (ETag, 304) and gzipped: over a tunnel, each open re-sent all of it.
     const sent = await sendStaticFile(req, res, path.join(this.opts.staticDir, ...rel.split('/')), {
       'content-type': CONTENT_TYPES[path.extname(rel)] ?? 'application/octet-stream',
@@ -472,6 +475,10 @@ export class UiServer {
           return await this.sources().compile(await this.requireSources(body.paper));
         case 'GET /api/commands':
           return { commands: await this.opts.chats.commands() };
+        case 'GET /api/doctor':
+          return await this.doctorReport();
+        case 'POST /api/credentials':
+          return await this.saveCredential(body);
         default:
           throw new HttpError(404, `No such call: ${route}`);
       }
@@ -504,6 +511,38 @@ export class UiServer {
     if (picked.length === 0) throw new HttpError(400, 'Those comments are no longer open.');
     await this.opts.chats.send(paper, words.commentsMessage(picked, null));
     return { ok: true, ids: picked.map((c) => c.id) };
+  }
+
+  private async doctorReport(): Promise<Record<string, unknown>> {
+    const [r, agents] = await Promise.all([
+      this.opts.backend.call('doctor', {}),
+      this.opts.chats.agentsState(),
+    ]);
+    if (r.isError) throw new HttpError(502, r.text || 'Could not run toolchain check.');
+    return { ...(r.structured ?? {}), text: r.text, agents };
+  }
+
+  private async saveCredential(body: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const host = typeof body.host === 'string' ? body.host.trim() : '';
+    const token = typeof body.token === 'string' ? body.token.trim() : '';
+    const username = typeof body.username === 'string' ? body.username.trim() : '';
+    if (!host) throw new HttpError(400, 'Enter a host (for example git.overleaf.com or github.com).');
+    if (!token) throw new HttpError(400, 'Paste a token to store in your OS keychain.');
+    const r = await this.opts.backend.call('set_credential', {
+      host,
+      token,
+      ...(username ? { username } : {}),
+      confirm: true,
+    });
+    if (r.isError) throw new HttpError(400, r.text || 'Could not store the credential.');
+    const s = r.structured ?? {};
+    return {
+      ok: true,
+      host: typeof s.host === 'string' ? s.host : host,
+      username: typeof s.username === 'string' ? s.username : username || 'git',
+      persisted: Boolean(s.persisted),
+      message: r.text,
+    };
   }
 
   private async state(): Promise<{ papers: PaperRow[] } & Record<string, unknown>> {
