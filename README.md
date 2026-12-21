@@ -46,7 +46,7 @@ citation audits, writing-guide review, proofreading, bibliography cleanup, and a
 <table>
   <tr>
     <td width="50%" valign="middle">
-      <img src="slides/img/viewer-comment.jpg" alt="Annotating selected text in the live PDF viewer" width="100%" />
+      <img src="docs/slides/img/viewer-comment.jpg" alt="Annotating selected text in the live PDF viewer" width="100%" />
     </td>
     <td width="50%" valign="middle">
       <p>
@@ -85,6 +85,6 @@ bundled skill is statically audited in CI with [NVIDIA SkillSpector](https://git
 
 ## Contributing & License
 
-Pull requests, bug reports, and ideas are welcome ([CONTRIBUTING.md](CONTRIBUTING.md), or run
+Pull requests, bug reports, and ideas are welcome ([CONTRIBUTING.md](.github/CONTRIBUTING.md), or run
 [`/session-feedback`](.claude/skills/session-feedback/SKILL.md)). Largely vibe-coded and evolving
 fast — expect rough edges. Licensed under **MIT**.

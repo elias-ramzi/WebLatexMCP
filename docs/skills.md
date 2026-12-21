@@ -303,5 +303,5 @@ them. Saving the report to a file and opening a GitHub issue are separate, expli
 never written inside a project clone, where a later `commit` would push it to your co-authors. A clean
 session is expected to produce a two-line "nothing to report".
 
-See [Feedback from a session](../CONTRIBUTING.md#feedback-from-a-session) for how it fits into
+See [Feedback from a session](../.github/CONTRIBUTING.md#feedback-from-a-session) for how it fits into
 contributing.
