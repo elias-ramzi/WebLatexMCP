@@ -65,15 +65,11 @@ citation audits, writing-guide review, proofreading, bibliography cleanup, and a
 
 ## Get started
 
-```bash
-npx -y web-latex-mcp ui          # launch the workspace
-npx -y web-latex-mcp shortcut    # add a desktop app button
-```
-
-Using **Claude Desktop**, **Antigravity**, **Mistral Vibe**, or **Codex**? Ask your agent to set it
-up (or see the [installation guides](docs/install/README.md)):
+Ask your agent (**Claude**, **Antigravity**, **Mistral Vibe**, or **Codex**) to set it up for you:
 
 > 👽 Set up WebLatexMCP from https://github.com/elias-ramzi/WebLatexMCP
+
+Prefer manual setup? See the [installation guides](docs/install/README.md).
 
 ## Security & privacy
 
