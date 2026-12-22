@@ -2,7 +2,9 @@
 
 A remote control for the [web UI](ui.md): your papers, the Claude of each one, and its PDF, from your
 phone. Claude, git, LaTeX and the files stay on your computer. The app is in [`ios/`](../ios) and you
-install it yourself with Xcode: it is not on the App Store.
+install it yourself with Xcode: it is not on the App Store. The original version-1 pairing below
+provides those screens; a separate version-2 pairing opens the smaller direct-MCP preview described
+under [Direct-MCP preview](#direct-mcp-preview).
 
 With it you can:
 
@@ -63,7 +65,8 @@ from falling asleep by itself; closing the lid still does it.
 
 ## Security
 
-A paired phone can have Claude run commands on your computer, so the way in is narrow:
+A version-1 paired phone can have Claude run commands on your computer, so the way in is narrow
+(the version-2 preview instead exposes only its three read tools):
 
 - **Off by default.** Without `--remote` the UI listens on `127.0.0.1` only, as before.
 - **Private addresses only.** A public address is refused, and so is "every address". Do not forward
@@ -84,6 +87,54 @@ The computer keeps `<workspace>/.ui/remote/identity.pem` (the certificate and it
 `devices.json` (the phones' names and hashes), both readable by you alone. Deleting the folder while
 the UI is stopped removes every phone and makes a new certificate, so each one must be paired again.
 
+## Direct-MCP preview
+
+Version 2 is an opt-in, read-only vertical slice for iterating on a daemon-owned iOS connection. It
+does not replace the version-1 papers, chat, permission, or PDF screens yet.
+
+On the computer, start the shared daemon with a second listener on its Tailscale IPv4 address:
+
+```bash
+npx web-latex-mcp serve --tailscale
+# Or name the address and port explicitly:
+npx web-latex-mcp serve --tailscale 100.64.0.1 --tailscale-port 7798
+```
+
+The command discovers the address with `tailscale status --json` when it is omitted, implies
+`--keep-alive`, and prints a version-2 QR link when no phone is paired. Scan it in the app, or run
+`npx web-latex-mcp daemon pair` later. `npx web-latex-mcp daemon devices` lists the paired device ids;
+`npx web-latex-mcp daemon unpair <device-id>` revokes one, including its open daemon sessions. These
+commands administer the daemon over loopback, not from the phone.
+
+The preview calls only `server_info`, `list_projects`, and the lazy `chat_snapshot` tool, and
+advertises no instructions, resources, or prompts outside that boundary. It does not send chat
+messages, answer permission cards, stream transcripts, or provide the PDF/comments UI. Provider
+credentials and the rest of the assistant migration are still future work.
+
+This listener is deliberately **Tailscale-only**: it refuses LAN and public bind addresses and uses
+plain HTTP only inside Tailscale's encrypted WireGuard tunnel (loopback is a test/simulator seam).
+Do not forward port 7798 or expose it through a public proxy. Its pairing file is
+`<workspace>/.daemon/remote/devices.json`, separate from the UI's `.ui/remote/devices.json`; a UI
+pairing never grants daemon authority. The phone still keeps its own token in the Keychain, and the
+computer stores only its hash.
+
+Revocation is visible in memory immediately, and active streams and daemon sessions are closed
+before waiting for disk. It is write-ahead journaled in
+`<workspace>/.daemon/remote/revocations.json`. If updating `devices.json` fails, the running daemon
+and any later daemon that loads the journal refuse the old token, and the same
+`daemon unpair <device-id>` can be retried. Pairing new phones is refused while a revocation is
+pending. If the journal write fails, the daemon still attempts the `devices.json` removal; either
+successful write is enough to keep the token revoked after a restart. **If neither file records the
+removal** (for example, both writes fail), the intent is not durable: repair the storage error and
+retry the unpair **before restarting the daemon**. If a restart is unavoidable first, stop the daemon and remove
+`.daemon/remote/devices.json` to revoke every direct-MCP phone rather than risk reloading the old
+pairing. This is a preview limitation, not a guarantee against arbitrary disk failure.
+
+The automated live path is a simulator using the daemon's test-only loopback seam and MCP
+2025-11-25. A physical phone still needs an on-device Tailscale/ATS and local-network check. The
+daemon's custom protocol-2026 `/hold` liveness is not forwarded by this listener; modern remote
+discovery obeys the same tool and quota boundary, but hold/reconnect liveness remains future work.
+
 ## When it does not connect
 
 - **"… does not answer"**: is `ui --remote` running, is the computer awake, and are both on the same
@@ -99,8 +150,9 @@ the UI is stopped removes every phone and makes a new certificate, so each one m
 
 ## Working on the app
 
-It is plain SwiftUI with no dependency, and speaks to `UiServer.handleRemote`
-(`src/ui/uiServer.ts`). CI does not build it, so run its tests after a change to it, or to what a
+It is SwiftUI. The version-1 REST path is dependency-free and speaks to `UiServer.handleRemote`
+(`src/ui/uiServer.ts`); the version-2 preview uses the Swift MCP SDK pinned to 0.12.1 (iOS 17 and
+MCP 2025-11-25 support). CI does not build it, so run its tests after a change to it, or to what a
 phone may call. Any simulator you have does; `xcrun simctl list devices available` names them:
 
 ```bash
@@ -108,4 +160,6 @@ xcodebuild test -project ios/WebLatexMCP.xcodeproj -scheme WebLatexMCP -destinat
 ```
 
 A simulator has no camera: press **Copy the link instead** under the QR code, then **Paste the
-link** in the app. `--remote 127.0.0.1` is enough for it, and opens nothing to the network.
+link** in the app. For version 1, `--remote 127.0.0.1` is enough and opens nothing to the network.
+The version-2 CLI intentionally refuses loopback; its automated live test uses the daemon's
+separate test-only seam.

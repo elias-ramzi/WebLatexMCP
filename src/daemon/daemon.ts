@@ -32,6 +32,15 @@ import type { CredentialResolver, CommitIdentity } from '../services/auth.js';
 import type { ProjectRegistryStore } from '../services/projectManager.js';
 import type { ServerConfig } from '../types.js';
 import { guardRequest } from './requestGuard.js';
+import { qrTerminal } from '../lib/qr.js';
+import { DIRECT_MCP_PREVIEW_TOOLS } from '../lib/toolAllowlist.js';
+import { attachRemoteChat } from './remoteChat.js';
+import {
+  TailscaleRemote,
+  type TailscalePairing,
+  type TailscaleRemoteOptions,
+  type TailscaleRemoteStatus,
+} from './tailscaleRemote.js';
 import {
   daemonLockPath,
   ensureDaemonDir,
@@ -45,6 +54,7 @@ import {
   HEADER_SESSION,
   SessionHeaderError,
   connectionIdOf,
+  deviceIdOf,
   parseSessionHeaders,
   uniqueSessionId,
 } from './sessionHeaders.js';
@@ -92,6 +102,17 @@ export const STOP_DRAIN_MS = 10_000;
  */
 const LOCK_WAIT_MS = 30_000;
 
+export type DaemonTailscaleOptions = Omit<
+  TailscaleRemoteOptions,
+  'workspaceRoot' | 'target' | 'log'
+>;
+
+export interface DaemonRemoteControl {
+  status: () => TailscaleRemoteStatus;
+  pairing: () => TailscalePairing;
+  removeDevice: (id: unknown) => Promise<void>;
+}
+
 export interface DaemonOptions {
   config: ServerConfig;
   env: NodeJS.ProcessEnv;
@@ -100,6 +121,8 @@ export interface DaemonOptions {
   registry?: ProjectRegistryStore;
   /** `0` (default) picks a free port; `WEB_LATEX_MCP_PORT` fixes it. */
   port?: number;
+  /** Opt-in direct MCP over Tailscale; absent keeps the daemon loopback-only. */
+  tailscale?: DaemonTailscaleOptions;
   /** Never exit for idleness (`serve --keep-alive`, for launchd/systemd units). */
   keepAlive?: boolean;
   sessionIdleMs?: number;
@@ -120,6 +143,8 @@ export interface RunningDaemon {
   /** The bearer token; a test or the proxy reads it from `daemon.json` in practice. */
   token: string;
   url: string;
+  /** Present only when the opt-in Tailscale listener was started. */
+  remote?: DaemonRemoteControl;
   info: DaemonInfo;
   /** Open MCP sessions, by session id (the scope's, not the transport's). */
   sessionIds: () => string[];
@@ -140,6 +165,8 @@ export interface RunningDaemon {
  */
 interface Session {
   sessionId: string;
+  /** The paired device that owns this session; absent for an ordinary loopback/stdio session. */
+  deviceId?: string;
   scope: SessionScope;
   /** 2025 era: the session's server and its transport. */
   server?: McpServer;
@@ -295,13 +322,32 @@ async function serve(
    * edits survive, as a 2025 session's do across a daemon restart.
    */
   const connectionSessionIds = new Map<string, string>();
+  /** Trusted device principals attached by the remote listener, never by the MCP payload. */
+  const devicePrincipals = new WeakMap<http.IncomingMessage, string>();
+  const principalOf = (req: http.IncomingMessage): string | undefined => devicePrincipals.get(req);
+  /** Loopback clients keep their existing authority; a remote device may open only its own sessions. */
+  const owns = (req: http.IncomingMessage, s: Session): boolean => {
+    const device = principalOf(req);
+    return device === undefined || s.deviceId === device;
+  };
+  /** Modern connection ids are namespaced so equal UUIDs from two principals never share state. */
+  const connectionKey = (req: http.IncomingMessage, connection: string): string =>
+    `${principalOf(req) ?? 'local'}:${connection}`;
   const openSessions = (): Session[] => [
     ...new Set([...sessions.values(), ...connections.values()]),
   ];
   /** Session ids (case-folded) handed out to an `initialize` still being set up. */
   const reserved = new Set<string>();
+  /** Opening sessions per authenticated device, so concurrent initializes cannot evade a quota. */
+  const reservedDevices = new Map<string, number>();
   /** Initializes still being set up, which `stop` waits for before closing every session. */
   const opening = new Set<Promise<void>>();
+  /**
+   * Closes already under way, including sessions removed from the routing maps by `closeSession`.
+   * `stop` must await these too: map membership alone would let it release the workspace lock while
+   * an earlier DELETE or revocation was still draining that session's writes.
+   */
+  const closingSessions = new Set<Promise<void>>();
   let stopping: Promise<void> | undefined;
   let idleExitTimer: NodeJS.Timeout | undefined;
   /** A newer build's proxy asked this daemon to make way once nobody uses it (§9.2). */
@@ -374,8 +420,9 @@ async function serve(
   };
 
   const closeSession = (s: Session, reason: string): Promise<void> => {
+    if (s.closing) return s.closing;
     const drainCapMs = drainMs;
-    s.closing ??= (async () => {
+    const closing = (async () => {
       clearTimeout(s.idleTimer);
       // Refuse new requests first (the map is what routes them), then let running calls finish
       // so their writes land while the scope is still open — a write after close would re-create
@@ -397,9 +444,17 @@ async function serve(
       log(`session ${quoteId(s.sessionId)} closed (${reason})`);
       scheduleIdleExit();
     })();
-    return s.closing;
+    s.closing = closing;
+    closingSessions.add(closing);
+    void closing.then(
+      () => closingSessions.delete(closing),
+      () => closingSessions.delete(closing),
+    );
+    return closing;
   };
 
+  let remote: TailscaleRemote | undefined;
+  let remoteControl: DaemonRemoteControl | undefined;
   const httpServer = http.createServer((req, res) => {
     void handle(req, res).catch((err: unknown) => {
       log(`request failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -409,6 +464,86 @@ async function serve(
   });
 
   let port = 0;
+
+  const attachChat = (req: http.IncomingMessage, scope: SessionScope, sessionId: string): void => {
+    if (principalOf(req) === undefined) return;
+    attachRemoteChat({
+      scope,
+      workspaceRoot: config.workspaceRoot,
+      sessionId,
+      endpoint: () => ({ url: `http://127.0.0.1:${port}/mcp`, token }),
+      log: (line) => log(line),
+    });
+  };
+
+  /** The preview's read-only tool surface, selected by the authenticated principal, not a header. */
+  const shapeFor = (req: http.IncomingMessage): { toolAllowlist?: readonly string[] } =>
+    principalOf(req) === undefined ? {} : { toolAllowlist: DIRECT_MCP_PREVIEW_TOOLS };
+
+  /** Revocation also closes the daemon scopes; destroying a proxy stream alone is not enough. */
+  const closeRemoteDeviceSessions = (id: string): void => {
+    // Modern connection keys start with the authenticated device id. Do not let a revoked
+    // connection reopen under its old session id if a request raced with revocation.
+    for (const key of connectionSessionIds.keys()) {
+      if (key.startsWith(`${id}:`)) connectionSessionIds.delete(key);
+    }
+    for (const s of openSessions()) {
+      if (s.deviceId === id) void closeSession(s, 'device revoked');
+    }
+  };
+  const removeRemoteDevice = async (id: unknown): Promise<void> => {
+    const control = remote;
+    if (!control) throw new Error('Direct MCP is not enabled on this daemon.');
+    // The listener revokes and destroys its streams before returning this promise. Remove routing
+    // ownership in the same turn too, then repeat after disk settles for anything that raced us.
+    const removal = control.removeDevice(id);
+    if (typeof id === 'string') closeRemoteDeviceSessions(id);
+    try {
+      await removal;
+    } finally {
+      if (typeof id === 'string') closeRemoteDeviceSessions(id);
+    }
+  };
+
+  /** A revocation can race an initialize that is still awaiting guides or a transport. */
+  const deviceIsPaired = (req: http.IncomingMessage): boolean => {
+    const device = principalOf(req);
+    return device === undefined || remote?.devices.has(device) === true;
+  };
+
+  const reserveSession = (req: http.IncomingMessage, reservation: string): void => {
+    reserved.add(reservation);
+    const device = principalOf(req);
+    if (device !== undefined) reservedDevices.set(device, (reservedDevices.get(device) ?? 0) + 1);
+  };
+  const releaseReservation = (req: http.IncomingMessage, reservation: string): void => {
+    reserved.delete(reservation);
+    const device = principalOf(req);
+    if (device === undefined) return;
+    const left = (reservedDevices.get(device) ?? 1) - 1;
+    if (left > 0) reservedDevices.set(device, left);
+    else reservedDevices.delete(device);
+  };
+
+  /** Keep one loopback slot and at most two opening/open sessions for each paired phone. */
+  const sessionLimitRefusal = (req: http.IncomingMessage, res: http.ServerResponse): boolean => {
+    const device = principalOf(req);
+    const capacity = device === undefined ? maxSessions : Math.max(0, maxSessions - 1);
+    const deviceSessions =
+      device === undefined
+        ? 0
+        : openSessions().filter((s) => s.deviceId === device).length +
+          (reservedDevices.get(device) ?? 0);
+    if (openSessions().length + reserved.size < capacity && deviceSessions < 2) return false;
+    sendRpcError(
+      res,
+      503,
+      device === undefined
+        ? `Too many open sessions (at most ${maxSessions}).`
+        : 'Direct-MCP session limit reached (two per phone; one loopback slot is reserved).',
+    );
+    return true;
+  };
 
   const handle = async (req: http.IncomingMessage, res: http.ServerResponse): Promise<void> => {
     const refusal = guardRequest(
@@ -422,6 +557,55 @@ async function serve(
     if (refusal) return sendJson(res, refusal.status, { error: refusal.message });
 
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    try {
+      const device = deviceIdOf(req.headersDistinct);
+      if (device !== undefined) {
+        // The remote proxy forwards only MCP. Keep that boundary true even if another caller
+        // manages to present the internal header to the loopback listener, and re-check the
+        // current pairing state rather than trusting a startup snapshot.
+        if (url.pathname !== '/mcp') return sendJson(res, 404, { error: 'Not found' });
+        if (!remote?.devices.has(device)) {
+          return sendJson(res, 401, { error: 'This phone is not paired with this daemon.' });
+        }
+        devicePrincipals.set(req, device);
+      }
+    } catch (err) {
+      if (err instanceof SessionHeaderError) return sendRpcError(res, 400, err.message);
+      throw err;
+    }
+    // Administration stays on the guarded loopback listener. The Tailscale proxy forwards only
+    // /mcp, so these routes cannot be reached with a phone's device token.
+    if (url.pathname === '/remote/status' && req.method === 'GET') {
+      return sendJson(res, 200, remote ? { on: true, ...remote.status() } : { on: false });
+    }
+    if (url.pathname === '/remote/pairing' && req.method === 'POST') {
+      const control = remote;
+      if (!control)
+        return sendJson(res, 400, { error: 'Direct MCP is not enabled on this daemon.' });
+      return sendJson(res, 200, control.pairing());
+    }
+    if (url.pathname === '/remote/devices' && req.method === 'GET') {
+      return sendJson(res, 200, { devices: remote?.status().devices ?? [] });
+    }
+    if (url.pathname === '/remote/devices/remove' && req.method === 'POST') {
+      const control = remoteControl;
+      if (!control)
+        return sendJson(res, 400, { error: 'Direct MCP is not enabled on this daemon.' });
+      const read = await readBody(req, 4096);
+      if (read === 'too-large') return sendJson(res, 413, { error: 'The request is too large.' });
+      let body: unknown;
+      try {
+        body = JSON.parse(read) as unknown;
+      } catch {
+        return sendJson(res, 400, { error: 'The body is not JSON.' });
+      }
+      try {
+        await control.removeDevice((body as { id?: unknown } | null)?.id);
+        return sendJson(res, 200, { ok: true });
+      } catch (err) {
+        return sendJson(res, 400, { error: (err as Error).message });
+      }
+    }
     if (url.pathname === '/health' && req.method === 'GET') {
       // A stopping daemon is not one to connect to: say so, so a proxy starts another.
       if (stopping) return sendJson(res, 503, { error: 'Stopping', processNonce });
@@ -464,7 +648,7 @@ async function serve(
     const transportId = req.headers['mcp-session-id'];
     if (typeof transportId === 'string') {
       const s = sessions.get(transportId);
-      if (!s) return sendRpcError(res, 404, 'Session not found.', -32001);
+      if (!s || !owns(req, s)) return sendRpcError(res, 404, 'Session not found.', -32001);
       armIdle(s);
       if (req.method === 'GET') {
         s.openStreams++;
@@ -514,8 +698,10 @@ async function serve(
       return sendRpcError(res, 400, `A hold names its connection (${HEADER_CONNECTION}).`);
     }
     if (stopping) return sendRpcError(res, 503, 'The server is shutting down.');
-    holds.set(connection, (holds.get(connection) ?? 0) + 1);
-    const s = connections.get(connection);
+    const key = connectionKey(req, connection);
+    const s = connections.get(key);
+    if (s && !owns(req, s)) return sendRpcError(res, 404, 'Session not found.', -32001);
+    holds.set(key, (holds.get(key) ?? 0) + 1);
     if (s) {
       s.openStreams++;
       s.hadStream = true;
@@ -527,10 +713,10 @@ async function serve(
     keepAlive.unref?.();
     res.on('close', () => {
       clearInterval(keepAlive);
-      const left = (holds.get(connection) ?? 1) - 1;
-      if (left > 0) holds.set(connection, left);
-      else holds.delete(connection);
-      const open = connections.get(connection);
+      const left = (holds.get(key) ?? 1) - 1;
+      if (left > 0) holds.set(key, left);
+      else holds.delete(key);
+      const open = connections.get(key);
       if (open) {
         open.openStreams = Math.max(0, open.openStreams - 1);
         armIdle(open);
@@ -548,8 +734,10 @@ async function serve(
     if (connection === undefined) {
       return sendRpcError(res, 400, 'Bad request: no valid session id, and not an initialize.');
     }
-    connectionSessionIds.delete(connection);
-    const s = connections.get(connection) ?? (await connecting.get(connection));
+    const key = connectionKey(req, connection);
+    const s = connections.get(key) ?? (await connecting.get(key));
+    if (s && !owns(req, s)) return sendRpcError(res, 404, 'Session not found.', -32001);
+    connectionSessionIds.delete(key);
     res.writeHead(200).end();
     // Not awaited: the answer must not wait for a compile to drain.
     if (s) void closeSession(s, 'ended by the client');
@@ -578,11 +766,22 @@ async function serve(
       if (err instanceof SessionHeaderError) return sendRpcError(res, 400, err.message);
       throw err;
     }
+    // Discovery opens a real scope while it answers, so a paired phone must consume the same
+    // quota as any other remote opening. Ordinary loopback discovery keeps its historical bypass.
+    const remoteProbe = principalOf(req) !== undefined;
+    const reservation = `probe:${randomUUID()}`;
+    if (remoteProbe) {
+      if (sessionLimitRefusal(req, res)) return;
+      reserveSession(req, reservation);
+    }
     let done!: () => void;
     const settled = new Promise<void>((r) => (done = r));
     opening.add(settled);
     try {
       const guides = await loadSessionGuides(env, config.extraWritingGuidePath);
+      if (!deviceIsPaired(req)) {
+        return sendRpcError(res, 401, 'This phone is not paired with this daemon.');
+      }
       const scope = createSessionContext(shared, {
         sessionId: uniqueSessionId(`probe-${randomBytes(4).toString('hex')}`, idTaken),
       });
@@ -594,6 +793,8 @@ async function serve(
             guides.concurrencyGuide,
             guides.skills,
             guides.writingGuideHasExtra,
+            undefined,
+            shapeFor(req),
           ),
         {
           legacy: 'reject',
@@ -608,6 +809,10 @@ async function serve(
         await scope.close();
       }
     } finally {
+      if (remoteProbe) {
+        releaseReservation(req, reservation);
+        scheduleIdleExit();
+      }
       opening.delete(settled);
       done();
     }
@@ -638,18 +843,25 @@ async function serve(
           `session id (${HEADER_SESSION}); use the 2025 initialize handshake.`,
       );
     }
-    let s = connections.get(connection);
-    if (!s && !connecting.has(connection) && isDiscoverRequest(body)) {
+    const key = connectionKey(req, connection);
+    let s = connections.get(key);
+    if (s && (!owns(req, s) || s.closing || !deviceIsPaired(req))) {
+      return sendRpcError(res, 404, 'Session not found.', -32001);
+    }
+    if (!s && !connecting.has(key) && isDiscoverRequest(body)) {
       return serveDiscover(req, res, body);
     }
     if (!s) {
-      let opened = connecting.get(connection);
+      let opened = connecting.get(key);
       if (!opened) {
-        opened = openModern(req, res, connection).finally(() => connecting.delete(connection));
-        connecting.set(connection, opened);
+        opened = openModern(req, res, key).finally(() => connecting.delete(key));
+        connecting.set(key, opened);
       }
       s = await opened;
       if (!s) return; // refused, and answered
+      if (!owns(req, s) || s.closing || !deviceIsPaired(req)) {
+        return sendRpcError(res, 404, 'Session not found.', -32001);
+      }
     }
     s.inflight++;
     clearTimeout(s.idleTimer);
@@ -674,10 +886,7 @@ async function serve(
     res: http.ServerResponse,
     connection: string,
   ): Promise<Session | undefined> => {
-    if (openSessions().length + reserved.size >= maxSessions) {
-      sendRpcError(res, 503, `Too many open sessions (at most ${maxSessions}).`);
-      return undefined;
-    }
+    if (sessionLimitRefusal(req, res)) return undefined;
     let settings: ReturnType<typeof parseSessionHeaders>;
     try {
       settings = parseSessionHeaders(req.headersDistinct, env);
@@ -695,7 +904,7 @@ async function serve(
       for (const open of openSessions()) open.scope.ctx.config.restartPending = true;
     }
     const { sessionId, reservation } = assignId(settings, connectionSessionIds.get(connection));
-    reserved.add(reservation);
+    reserveSession(req, reservation);
     clearTimeout(idleExitTimer);
     let done!: () => void;
     const settled = new Promise<void>((r) => (done = r));
@@ -710,6 +919,7 @@ async function serve(
         ...(settings.credentialOverlay ? { credentialOverlay: settings.credentialOverlay } : {}),
         ...(settings.companion === true ? { companion: true } : {}),
       });
+      attachChat(req, scope, sessionId);
       Object.assign(scope.ctx.config, {
         extraWritingGuideLoaded: guides.extraWritingGuideLoaded,
         ...(requested !== undefined && requested !== sessionId
@@ -733,7 +943,7 @@ async function serve(
                 guides.skills,
                 guides.writingGuideHasExtra,
                 undefined,
-                { stripOutputSchema: strip },
+                { ...shapeFor(req), stripOutputSchema: strip },
               ),
             {
               legacy: 'reject',
@@ -750,6 +960,7 @@ async function serve(
       const held = holds.get(connection) ?? 0;
       const s: Session = {
         sessionId,
+        deviceId: principalOf(req),
         scope,
         modern: {
           connection,
@@ -770,6 +981,11 @@ async function serve(
         sendRpcError(res, 503, 'The server is shutting down.');
         return undefined;
       }
+      if (!deviceIsPaired(req)) {
+        await scope.close();
+        sendRpcError(res, 401, 'This phone is not paired with this daemon.');
+        return undefined;
+      }
       connections.set(connection, s);
       connectionSessionIds.set(connection, sessionId);
       armIdle(s);
@@ -781,7 +997,7 @@ async function serve(
       );
       return s;
     } finally {
-      reserved.delete(reservation);
+      releaseReservation(req, reservation);
       opening.delete(settled);
       done();
       scheduleIdleExit();
@@ -793,9 +1009,7 @@ async function serve(
     res: http.ServerResponse,
     body: unknown,
   ): Promise<void> => {
-    if (openSessions().length + reserved.size >= maxSessions) {
-      return sendRpcError(res, 503, `Too many open sessions (at most ${maxSessions}).`);
-    }
+    if (sessionLimitRefusal(req, res)) return;
     let settings: ReturnType<typeof parseSessionHeaders>;
     try {
       // Distinct: Node joins a repeated custom header into one "a, b" string.
@@ -811,7 +1025,7 @@ async function serve(
       for (const open of openSessions()) open.scope.ctx.config.restartPending = true;
     }
     const { sessionId, reservation } = assignId(settings);
-    reserved.add(reservation);
+    reserveSession(req, reservation);
     clearTimeout(idleExitTimer);
     let done!: () => void;
     const settled = new Promise<void>((r) => (done = r));
@@ -826,6 +1040,7 @@ async function serve(
         ...(settings.credentialOverlay ? { credentialOverlay: settings.credentialOverlay } : {}),
         ...(settings.companion === true ? { companion: true } : {}),
       });
+      attachChat(req, scope, sessionId);
       // The scope's config is its own copy: what this session was built with.
       Object.assign(scope.ctx.config, {
         extraWritingGuideLoaded: guides.extraWritingGuideLoaded,
@@ -845,7 +1060,10 @@ async function serve(
         guides.skills,
         guides.writingGuideHasExtra,
         undefined,
-        { stripOutputSchema: stripsOutputSchema(settings.outputSchema, clientNameIn(body)) },
+        {
+          ...shapeFor(req),
+          stripOutputSchema: stripsOutputSchema(settings.outputSchema, clientNameIn(body)),
+        },
       );
       const transport = new StreamableHTTPServerTransport({
         sessionIdGenerator: () => randomUUID(),
@@ -864,6 +1082,7 @@ async function serve(
       });
       const s: Session = {
         sessionId,
+        deviceId: principalOf(req),
         scope,
         server,
         transport,
@@ -875,9 +1094,18 @@ async function serve(
       };
       // Set before `connect`, which chains its own handler after this one.
       transport.onclose = () => void closeSession(s, 'transport closed');
+      if (!deviceIsPaired(req)) {
+        await server.close().catch(() => {});
+        await scope.close();
+        return sendRpcError(res, 401, 'This phone is not paired with this daemon.');
+      }
       await server.connect(transport);
       await transport.handleRequest(req, res, body);
-      if (transport.sessionId === undefined || !sessions.has(transport.sessionId)) {
+      if (!deviceIsPaired(req)) {
+        // Revocation may have happened while the initialize was in flight, before the session
+        // reached the routing map and was visible to removeRemoteDevice.
+        await closeSession(s, 'device revoked');
+      } else if (transport.sessionId === undefined || !sessions.has(transport.sessionId)) {
         // The initialize failed (the transport answered with the error): nothing to keep open.
         await closeSession(s, 'initialize failed');
       } else if (stopping) {
@@ -885,7 +1113,7 @@ async function serve(
         await closeSession(s, 'server stopping');
       }
     } finally {
-      reserved.delete(reservation);
+      releaseReservation(req, reservation);
       opening.delete(settled);
       done();
       scheduleIdleExit();
@@ -897,9 +1125,16 @@ async function serve(
       clearTimeout(idleExitTimer);
       log(`stopping (${reason})`);
       setTimeout(passStopDeadline, STOP_DRAIN_MS).unref?.();
+      // Stop new remote work and break its active streams before draining the sessions they own.
+      await remote?.close().catch(() => {});
+      remote = undefined;
+      remoteControl = undefined;
       // An initialize under way finishes (and, seeing `stopping`, closes itself) before the rest.
       await Promise.all([...opening]);
       await Promise.all(openSessions().map((s) => closeSession(s, 'server stopping')));
+      // A DELETE/revocation may already have removed a session from the maps while its writes
+      // drain. It is no longer in openSessions(), but the lock must not be released before it ends.
+      await Promise.all([...closingSessions]);
       await new Promise<void>((r) => {
         httpServer.close(() => r());
         httpServer.closeAllConnections();
@@ -924,6 +1159,41 @@ async function serve(
   port = typeof address === 'object' && address ? address.port : 0;
   httpServer.requestTimeout = 0; // a tool call (a compile) may run for minutes on an open request
 
+  if (opts.tailscale) {
+    const control = new TailscaleRemote({
+      ...opts.tailscale,
+      workspaceRoot: config.workspaceRoot,
+      target: { port, token },
+      log: (line) => log(`tailscale: ${line}`),
+    });
+    remote = control;
+    try {
+      const status = await control.start();
+      remoteControl = {
+        status: () => control.status(),
+        pairing: () => control.pairing(),
+        removeDevice: removeRemoteDevice,
+      };
+      log(`direct MCP is on ${status.url} (Tailscale only; do not forward this port)`);
+      if (status.devices.length === 0) {
+        const pairing = control.pairing();
+        log(
+          'Pair the iPhone with this one-time link (10 minutes):\n' +
+            `${qrTerminal(pairing.link)}${pairing.link}`,
+        );
+      }
+    } catch (err) {
+      await control.close().catch(() => {});
+      remote = undefined;
+      remoteControl = undefined;
+      await new Promise<void>((resolve) => {
+        httpServer.close(() => resolve());
+        httpServer.closeAllConnections();
+      });
+      throw err;
+    }
+  }
+
   const info: DaemonInfo = {
     pid: process.pid,
     processNonce,
@@ -937,7 +1207,13 @@ async function serve(
   try {
     await writeDaemonInfo(config.workspaceRoot, info);
   } catch (err) {
-    await new Promise<void>((r) => httpServer.close(() => r()));
+    await remote?.close().catch(() => {});
+    remote = undefined;
+    remoteControl = undefined;
+    await new Promise<void>((r) => {
+      httpServer.close(() => r());
+      httpServer.closeAllConnections();
+    });
     throw err;
   }
   log(
@@ -950,6 +1226,7 @@ async function serve(
     port,
     token,
     url: `http://127.0.0.1:${port}/mcp`,
+    ...(remoteControl ? { remote: remoteControl } : {}),
     info,
     sessionIds: () => openSessions().map((s) => s.sessionId),
     stop,

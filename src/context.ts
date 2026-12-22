@@ -37,6 +37,7 @@ import { isScopeOpen, openScope } from './lib/openScopes.js';
 import { parseSessionId } from './config.js';
 import { quoteId } from './lib/projectId.js';
 import type { ServerConfig } from './types.js';
+import type { ChatManager } from './ui/chatEngine.js';
 
 /**
  * Why a document could not be read, for a message that already names it (quoted): from the
@@ -115,6 +116,11 @@ export interface AppContext {
    * hand (tests), where `compile` then never answers with a task.
    */
   tasks?: TaskStore;
+  /**
+   * The assistant owned by an authenticated remote-device scope. Absent in stdio, ordinary
+   * loopback, discovery, and nested agent sessions, so they neither see nor construct chat tools.
+   */
+  remoteChat?: ChatManager;
 }
 
 /**
@@ -509,6 +515,7 @@ export function createSessionContext(
   const close = async (): Promise<void> => {
     scopes?.delete(projectManager);
     tasks.close();
+    if (ctx.remoteChat) await ctx.remoteChat.close().catch(() => {});
     markClosed();
     // The record is the session's, not the scope's: whoever of it and its companions closes last
     // retracts it, or the edits of the one still open would belong to nobody peers can see.

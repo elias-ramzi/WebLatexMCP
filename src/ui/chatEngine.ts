@@ -190,8 +190,8 @@ export function suggestionRules(suggestions: unknown[] | undefined): string[] {
   return out;
 }
 
-export function uiSessionId(paper: string): string {
-  return `ui-${chatKey(paper).slice(0, 16)}`;
+export function uiSessionId(paper: string, scope?: string): string {
+  return `ui-${chatKey(scope === undefined ? paper : JSON.stringify([scope, paper])).slice(0, 16)}`;
 }
 
 /** The instructions a UI agent gets on top of its own. */
@@ -219,6 +219,12 @@ export function uiSystemPrompt(paper: string): string {
 export interface ChatManagerOptions {
   workspaceRoot: string;
   store: ChatStore;
+  /** Isolated daemon scope used for nested agent session ids; absent preserves UI ids. */
+  sessionNamespace?: string;
+  /** Explicit environment for a future agent start; remote slices pass a restricted object. */
+  env?: NodeJS.ProcessEnv;
+  /** Remote scopes refuse the UI's `.ui/agent` fallback rather than running in the wrong folder. */
+  allowFallbackCwd?: boolean;
   /** The daemon to connect to now (it may have been restarted, with a new token). */
   endpoint: () => Promise<DaemonEndpoint>;
   /** The paper's folder (its clone, or a local project's directory), where the agent works. */
@@ -332,6 +338,9 @@ class PaperChat {
     let cwd = dev ? dev.repo : await this.mgr.paperDir(this.paper);
     if (dev && !meta.mode) meta = await this.mgr.store.setMeta(this.paper, { mode: 'auto' });
     if (!cwd) {
+      if (this.mgr.opts.allowFallbackCwd === false) {
+        throw new ChatError(`No local folder is available for ${JSON.stringify(this.paper)}.`);
+      }
       cwd = path.join(uiDir(this.mgr.workspaceRoot), 'agent');
       await mkdir(cwd, { recursive: true, mode: 0o700 });
     }
@@ -361,7 +370,7 @@ class PaperChat {
       cwd,
       endpoint,
       meta,
-      sessionId: uiSessionId(this.paper),
+      sessionId: uiSessionId(this.paper, this.mgr.opts.sessionNamespace),
       systemPrompt: dev ? dev.prompt : uiSystemPrompt(this.paper),
       ...(dev ? { dev: true } : {}),
       input: this.input,
@@ -369,7 +378,7 @@ class PaperChat {
       history,
       requestPermission: (toolName, input, opts) => this.permission(toolName, input, opts),
       log: (line) => this.mgr.log(`[${this.paper}] ${line.trimEnd()}`),
-      env: process.env,
+      env: this.mgr.opts.env ?? process.env,
     });
     this.q = session;
     void this.pump(session, backend.id);
@@ -666,9 +675,10 @@ export class ChatManager {
   readonly models = new Map<string, string>();
   private readonly chats = new Map<string, PaperChat>();
   private readonly backends: Map<string, AgentBackend>;
-  private readonly opts: ChatManagerOptions;
+  readonly opts: ChatManagerOptions;
   private knownCommands: string[] = [];
   private skillsPromise: Promise<Skill[]> | undefined;
+  private closed = false;
 
   constructor(opts: ChatManagerOptions) {
     this.opts = opts;
@@ -891,6 +901,13 @@ export class ChatManager {
       out.push({ ...c, kind: 'command' });
     }
     return out;
+  }
+
+  /** Close an owned scope. Snapshot-only managers have no pumps to await yet. */
+  async close(): Promise<void> {
+    if (this.closed) return;
+    this.closed = true;
+    this.stopAll();
   }
 
   stopAll(): void {

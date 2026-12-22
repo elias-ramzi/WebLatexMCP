@@ -7,6 +7,8 @@ import SwiftUI
 final class AppModel {
     private(set) var computer: Computer?
     private(set) var connection: Connection?
+    /// The separate direct-MCP preview, present only for a version-2 pairing.
+    private(set) var direct: DirectMCPModel?
     private(set) var state: AppState?
     /// Why the last refresh failed; `nil` once one works.
     private(set) var problem: ConnectionError?
@@ -23,9 +25,17 @@ final class AppModel {
     init() { use(ComputerStore.load()) }
 
     private func use(_ c: Computer?) {
+        let previous = direct
+        direct = nil
+        if let previous { Task { await previous.close() } }
         connection?.close()
         computer = c
-        connection = c.map { Connection($0) }
+        if let c, c.directURL != nil {
+            connection = nil
+            direct = DirectMCPModel(computer: c)
+        } else {
+            connection = c.map { Connection($0) }
+        }
         state = nil
         problem = nil
     }
@@ -43,6 +53,16 @@ final class AppModel {
     }
 
     func pair(_ link: PairingLink, as phone: String) async throws {
+        if let raw = link.directURL {
+            guard let endpoint = URL(string: raw) else { throw DirectMCPError.invalidEndpoint }
+            let answer = try await DirectMCPClient.pair(endpoint: endpoint, code: link.code, name: phone)
+            let paired = Computer(
+                name: answer.computer ?? link.name, hosts: link.hosts, port: link.port,
+                fingerprint: "", token: answer.token, deviceId: answer.device.id, directURL: raw)
+            try ComputerStore.save(paired)
+            use(paired)
+            return
+        }
         let to = Connection(.init(
             name: link.name, hosts: link.hosts, port: link.port, fingerprint: link.fingerprint, token: nil))
         defer { to.close() }

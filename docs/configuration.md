@@ -197,6 +197,10 @@ and file baselines, exactly as separate processes did. Client configs do not cha
   10 MB, each line stamped with its UTC time) and exits after 30 minutes with no open session. `npx web-latex-mcp daemon status`,
   `daemon stop` and `daemon restart` manage it from a shell; `--force` stops it even with sessions
   open.
+- **Direct iOS preview.** `npx web-latex-mcp serve --tailscale` additionally listens on the
+  computer's Tailscale IPv4 address (port 7798 by default), with separate daemon pairing and a
+  read-only three-tool preview. It implies `--keep-alive`; see [the iPhone guide](iphone.md#direct-mcp-preview)
+  for pairing, revocation, and the deliberate Tailscale-only boundary.
 - **Settings.** Your session's `WEB_LATEX_MCP_SESSION`, `WEB_LATEX_MCP_DEFAULT_PROJECT`,
   `WEB_LATEX_MCP_NO_OUTPUT_SCHEMA`, `WEB_LATEX_MCP_APPROVALS` and git tokens (`GITHUB_TOKEN`, `GITLAB_TOKEN`,
   `OVERLEAF_GIT_TOKEN`, `WEB_LATEX_MCP_TOKEN` and each project's `tokenEnv`) are sent with that

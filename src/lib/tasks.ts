@@ -75,8 +75,11 @@ function withoutStructuredContent(result: Record<string, unknown>): Record<strin
 export function installTasks(
   server: McpServer,
   ctx: AppContext,
-  shape: { stripOutputSchema?: boolean } = {},
+  shape: { stripOutputSchema?: boolean; toolAllowlist?: readonly string[] } = {},
 ): void {
+  // A preview that does not register compile must not acquire a second, lower-level route to it.
+  // In particular, do not advertise Tasks or install its handlers for that server at all.
+  if (shape.toolAllowlist !== undefined && !shape.toolAllowlist.includes('compile')) return;
   const tasks = ctx.tasks;
   if (!tasks) return;
   const protocol = server.server as unknown as { _requestHandlers?: Map<string, RawHandler> };
@@ -122,6 +125,14 @@ export function installTasks(
 
   protocol._requestHandlers!.set('tools/call', async (request, rctx) => {
     const params = request.params as { name?: unknown; arguments?: unknown } | undefined;
+    // Defense in depth: the ordinary registry already rejects an omitted tool. Keep that path
+    // ahead of the task special case too, so a future task-capable tool cannot bypass the list.
+    if (
+      shape.toolAllowlist !== undefined &&
+      (typeof params?.name !== 'string' || !shape.toolAllowlist.includes(params.name))
+    ) {
+      return original(request, rctx);
+    }
     if (params?.name !== 'compile' || !clientDeclaresTasks(rctx)) return original(request, rctx);
     const parsed = compileArgs.safeParse(params.arguments ?? {});
     // Arguments the tool would refuse are refused the usual way, by the usual path.

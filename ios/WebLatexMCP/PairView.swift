@@ -33,6 +33,17 @@ struct PairView: View {
                         step(3, "Scan the code it shows. Settings → iPhone on the page shows a new one.")
                     }
 
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("For the direct-MCP preview over Tailscale, run this instead:")
+                            .font(.callout)
+                        Text("npx web-latex-mcp serve --tailscale")
+                            .font(.callout.monospaced()).textSelection(.enabled)
+                            .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                            .background(.quaternary.opacity(0.6), in: .rect(cornerRadius: 10))
+                        Text("Its version-2 code opens the read-only server, project and chat preview.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+
                     VStack(spacing: 12) {
                         if canScan {
                             Button { scanning = true } label: {

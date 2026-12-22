@@ -44,6 +44,7 @@ import { registerAddWritingConvention } from './tools/addWritingConvention.js';
 import { registerListSkills } from './tools/listSkills.js';
 import { registerDoctor } from './tools/doctor.js';
 import { registerUpdateServer } from './tools/updateServer.js';
+import { registerChatSnapshot } from './tools/chatSnapshot.js';
 import { registerWritingGuide } from './resources/writingGuide.js';
 import { registerConcurrencyGuide } from './resources/concurrencyGuide.js';
 import { registerSkillPrompts } from './prompts/skills.js';
@@ -56,6 +57,7 @@ import type { Skill } from './lib/skills.js';
 import { installSchemaShaping } from './lib/outputSchemaCompat.js';
 import { installApprovalGates } from './lib/approvals.js';
 import { installTasks } from './lib/tasks.js';
+import { installToolAllowlist } from './lib/toolAllowlist.js';
 
 /**
  * Create the MCP server and register all tools against the given context.
@@ -78,7 +80,8 @@ import { installTasks } from './lib/tasks.js';
  * `shape` is how the tools are advertised to the client this server is built for
  * (`src/lib/outputSchemaCompat.ts`): every schema loses its `$schema` dialect stamp, and with
  * `stripOutputSchema` (Claude Desktop, or `WEB_LATEX_MCP_NO_OUTPUT_SCHEMA`) no tool advertises an
- * `outputSchema` or returns `structuredContent`.
+ * `outputSchema` or returns `structuredContent`. `toolAllowlist` also removes instructions,
+ * resources, and prompts: the direct-MCP preview has no non-tool surface outside its three tools.
  */
 export function createServer(
   ctx: AppContext,
@@ -87,9 +90,15 @@ export function createServer(
   skills: Skill[] = [],
   writingGuideHasExtra = false,
   probe?: SessionProbe,
-  shape: { stripOutputSchema?: boolean } = {},
+  shape: { stripOutputSchema?: boolean; toolAllowlist?: readonly string[] } = {},
 ): McpServer {
-  const instructions = buildInstructions(writingGuide, concurrencyGuide, writingGuideHasExtra);
+  // A tool allowlist denotes the restricted direct-MCP preview, not merely a shorter tools/list.
+  // Keep its initialization and non-tool surfaces within that boundary too; ordinary loopback and
+  // stdio servers retain the guides, resources, and skill prompts.
+  const restricted = shape.toolAllowlist !== undefined;
+  const instructions = restricted
+    ? undefined
+    : buildInstructions(writingGuide, concurrencyGuide, writingGuideHasExtra);
   const server = new McpServer(
     {
       name: 'web-latex-mcp',
@@ -114,6 +123,9 @@ export function createServer(
       defaultProject: () => ctx.config.defaultProject,
     });
   }
+  // A direct-MCP preview is intentionally not a backdoor to every daemon tool. This wrapper is
+  // outermost, so an omitted tool is neither advertised nor given any of the wrappers above.
+  if (shape.toolAllowlist !== undefined) installToolAllowlist(server, shape.toolAllowlist);
 
   registerListProjects(server, ctx);
   registerProjectSync(server, ctx);
@@ -167,14 +179,20 @@ export function createServer(
   registerDoctor(server, ctx);
   registerUpdateServer(server, ctx);
 
-  if (writingGuide) registerWritingGuide(server, writingGuide);
-  if (concurrencyGuide) registerConcurrencyGuide(server, concurrencyGuide);
-  // The lookup is what keeps a mis-bound argument from becoming an instruction: a client that
-  // binds free text positionally can put any word in `project`, so an id that names nothing
-  // must render as a question rather than as `Apply it to the project \`please\``.
-  registerSkillPrompts(server, skills, {
-    isRegisteredProject: (id) => ctx.projectManager.knownIds().includes(id),
-  });
+  if (!restricted) {
+    if (writingGuide) registerWritingGuide(server, writingGuide);
+    if (concurrencyGuide) registerConcurrencyGuide(server, concurrencyGuide);
+    // The lookup is what keeps a mis-bound argument from becoming an instruction: a client that
+    // binds free text positionally can put any word in `project`, so an id that names nothing
+    // must render as a question rather than as `Apply it to the project \`please\``.
+    registerSkillPrompts(server, skills, {
+      isRegisteredProject: (id) => ctx.projectManager.knownIds().includes(id),
+    });
+  }
+
+  // Only an authenticated remote-device scope gets an assistant and this tool. Ordinary stdio,
+  // loopback, discovery and nested agent sessions do not even advertise it.
+  if (ctx.remoteChat) registerChatSnapshot(server, ctx);
 
   // Last: it wraps the `tools/call` handler the registrations above installed (src/lib/tasks.ts).
   installTasks(server, ctx, shape);

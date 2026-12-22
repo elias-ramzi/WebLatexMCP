@@ -37,6 +37,12 @@ export const HEADER_YIELDS = 'x-web-latex-mcp-yields';
  * its `Mcp-Session-Id` and ignores it.
  */
 export const HEADER_CONNECTION = 'x-web-latex-mcp-connection';
+/**
+ * The paired device a remote listener authenticated, attached by that listener after stripping any
+ * client-supplied value. The daemon checks this principal against every remote session it serves;
+ * it is not a credential and normal stdio proxies never emit it.
+ */
+export const HEADER_DEVICE = 'x-web-latex-mcp-device';
 
 /** What a connection id must look like: what the proxy sends (a UUID), and nothing it would not. */
 const CONNECTION_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
@@ -52,6 +58,18 @@ export function connectionIdOf(
   if (id === undefined) return undefined;
   if (!CONNECTION_ID.test(id)) {
     throw new SessionHeaderError(`${HEADER_CONNECTION} is not a connection id.`);
+  }
+  return id;
+}
+
+/** The device principal a trusted remote listener attached, with duplicates refused. */
+export function deviceIdOf(
+  headers: Record<string, string | string[] | undefined>,
+): string | undefined {
+  const id = one(headers, HEADER_DEVICE);
+  if (id === undefined) return undefined;
+  if (!/^[0-9a-f]{12}$/.test(id)) {
+    throw new SessionHeaderError(`${HEADER_DEVICE} is not a paired-device id.`);
   }
   return id;
 }

@@ -1,0 +1,438 @@
+import http from 'node:http';
+import os from 'node:os';
+import { createHash } from 'node:crypto';
+import type { AddressInfo } from 'node:net';
+import { execCapture } from '../lib/exec.js';
+import { qrSvg } from '../lib/qr.js';
+import { RemoteDeviceStore, type Device } from '../lib/remoteDevices.js';
+import { UiInputError } from '../lib/inputName.js';
+import { ensureDaemonRemoteDir } from './daemonFiles.js';
+import {
+  HEADER_APPROVALS,
+  HEADER_CLIENT_ENV,
+  HEADER_COMPANION_OF,
+  HEADER_CONNECTION,
+  HEADER_CREDENTIALS,
+  HEADER_DEFAULT_PROJECT,
+  HEADER_DEVICE,
+  HEADER_NO_OUTPUT_SCHEMA,
+  HEADER_REPLACE_WHEN_IDLE,
+  HEADER_SESSION,
+  HEADER_YIELDS,
+} from './sessionHeaders.js';
+
+/**
+ * Opt-in direct MCP access over Tailscale's encrypted WireGuard transport.
+ *
+ * This first slice intentionally uses plain HTTP only on a Tailscale IPv4 address: WireGuard
+ * supplies encryption, and a stable Tailscale address avoids the self-signed-certificate pinning
+ * that the public Swift MCP transport cannot currently accept. It must never be port-forwarded or
+ * bound to a LAN/public interface. The loopback daemon remains the only holder of its bearer
+ * token; this listener authenticates a separate device token and proxies only `/mcp`.
+ */
+
+export const TAILSCALE_REMOTE_PORT = 7798;
+
+export interface TailscaleRemoteOptions {
+  workspaceRoot: string;
+  /** The loopback daemon this listener proxies to. */
+  target: { port: number; token: string };
+  /** Absent: ask the local `tailscale` CLI for this machine's Tailscale IPv4. */
+  address?: string;
+  /** Absent: 7798. Zero is a test seam for an ephemeral port. */
+  port?: number;
+  computer?: string;
+  /** Test seams. `allowLoopback` is never set by the CLI. */
+  detect?: () => Promise<string>;
+  allowLoopback?: boolean;
+  now?: () => number;
+  log?: (line: string) => void;
+}
+
+export interface TailscaleRemoteStatus {
+  address: string;
+  port: number;
+  url: string;
+  devices: Device[];
+}
+
+export interface TailscalePairing {
+  link: string;
+  svg: string;
+  expiresAt: number;
+}
+
+/** A dotted IPv4 address in Tailscale's 100.64.0.0/10 range (RFC 6598). */
+export function isTailscaleIPv4(address: string): boolean {
+  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(address);
+  const parts = match?.slice(1).map(Number);
+  if (!parts || parts.length !== 4 || !parts.every((part) => part <= 255)) return false;
+  const [a, b] = parts as [number, number, number, number];
+  return a === 100 && b >= 64 && b < 128;
+}
+
+function isLoopbackIPv4(address: string): boolean {
+  return /^127(?:\.\d{1,3}){3}$/.test(address);
+}
+
+/** This machine's first Tailscale IPv4, as reported by the local Tailscale CLI. */
+export async function detectTailscaleIPv4(): Promise<string> {
+  let result: Awaited<ReturnType<typeof execCapture>>;
+  try {
+    result = await execCapture('tailscale', ['status', '--json'], { timeoutMs: 10_000 });
+  } catch (err) {
+    throw new Error(`Tailscale could not be queried: ${(err as Error).message}`, { cause: err });
+  }
+  if (result.code !== 0) {
+    throw new Error(
+      `Tailscale could not be queried: ${result.stderr.trim() || `exit status ${result.code}`}`,
+    );
+  }
+  try {
+    const status = JSON.parse(result.stdout) as {
+      Self?: { TailscaleIPs?: unknown };
+    };
+    const addresses = Array.isArray(status.Self?.TailscaleIPs) ? status.Self.TailscaleIPs : [];
+    const address = addresses.find(
+      (value): value is string => typeof value === 'string' && isTailscaleIPv4(value),
+    );
+    if (address) return address;
+  } catch {
+    // The refusal below names the useful remedy without echoing arbitrary CLI output.
+  }
+  throw new Error('Tailscale reports no usable 100.64.0.0/10 IPv4 address for this computer.');
+}
+
+/** A version-2 pairing link: `weblatex://pair?v=2&name=…&url=…&code=…`. */
+export function tailscalePairingLink(p: { computer: string; url: string; code: string }): string {
+  const query = new URLSearchParams({ v: '2', name: p.computer, url: p.url, code: p.code });
+  return `weblatex://pair?${query.toString().replaceAll('+', '%20')}`;
+}
+
+/** A stable protocol-2026 connection id for one paired device, without storing another secret. */
+export function remoteConnectionId(deviceId: string): string {
+  const bytes = createHash('sha256').update(`web-latex-mcp-ios:${deviceId}`, 'utf8').digest();
+  bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x50;
+  bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
+  const hex = bytes.toString('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+}
+
+const STRIPPED_REQUEST_HEADERS = new Set([
+  // Credentials and browser/forwarding context never cross the listener boundary.
+  'authorization',
+  'cookie',
+  'cookie2',
+  'host',
+  'origin',
+  'referer',
+  'proxy-authorization',
+  'x-api-key',
+  'x-wlm-token',
+  'forwarded',
+  'x-forwarded-for',
+  'x-forwarded-host',
+  'x-forwarded-port',
+  'x-forwarded-proto',
+  'x-real-ip',
+  'via',
+  // Hop-by-hop headers describe this hop, not the loopback hop. Connection-nominated headers
+  // are removed dynamically below as well.
+  'connection',
+  'expect',
+  'keep-alive',
+  'max-forwards',
+  'proxy-connection',
+  'te',
+  'trailer',
+  'transfer-encoding',
+  'upgrade',
+  // All daemon/session authority is assigned by the listener, never accepted from the phone.
+  HEADER_SESSION,
+  HEADER_COMPANION_OF,
+  HEADER_CONNECTION,
+  HEADER_DEVICE,
+  HEADER_CREDENTIALS,
+  HEADER_DEFAULT_PROJECT,
+  HEADER_CLIENT_ENV,
+  HEADER_NO_OUTPUT_SCHEMA,
+  HEADER_REPLACE_WHEN_IDLE,
+  HEADER_APPROVALS,
+  HEADER_YIELDS,
+]);
+
+const HOP_BY_HOP_RESPONSE_HEADERS = new Set([
+  'connection',
+  'keep-alive',
+  'proxy-authenticate',
+  'proxy-authorization',
+  'te',
+  'trailer',
+  'transfer-encoding',
+  'upgrade',
+]);
+
+/** Header names named by a Connection header, which are hop-by-hop too (RFC 9110 §7.6.1). */
+function connectionHeaders(value: string | string[] | undefined): Set<string> {
+  const values = Array.isArray(value) ? value : [value ?? ''];
+  return new Set(
+    values
+      .flatMap((line) => line.split(','))
+      .map((name) => name.trim().toLowerCase())
+      .filter(Boolean),
+  );
+}
+
+interface ActiveProxy {
+  upstream: http.ClientRequest;
+  res: http.ServerResponse;
+}
+
+export class TailscaleRemote {
+  readonly devices: RemoteDeviceStore;
+  private readonly computer: string;
+  private readonly log: (line: string) => void;
+  private readonly agent = new http.Agent({ keepAlive: true, maxSockets: 64 });
+  private readonly active = new Map<string, Set<ActiveProxy>>();
+  private server: http.Server | undefined;
+  private address = '';
+  private port = 0;
+  private url = '';
+
+  constructor(private readonly opts: TailscaleRemoteOptions) {
+    this.computer = opts.computer ?? (os.hostname().replace(/\..*$/, '') || 'This computer');
+    this.log = opts.log ?? ((line) => console.error(`[web-latex-mcp] tailscale: ${line}`));
+    this.devices = new RemoteDeviceStore({
+      directory: () => ensureDaemonRemoteDir(opts.workspaceRoot),
+      ...(opts.now ? { now: opts.now } : {}),
+      log: (line) => this.log(line),
+      strict: true,
+    });
+  }
+
+  async start(): Promise<TailscaleRemoteStatus> {
+    if (this.server) throw new Error('The Tailscale listener is already running.');
+    const address = this.opts.address ?? (await (this.opts.detect ?? detectTailscaleIPv4)());
+    if (
+      !isTailscaleIPv4(address) &&
+      !(this.opts.allowLoopback === true && isLoopbackIPv4(address))
+    ) {
+      throw new Error(
+        `${JSON.stringify(address)} is not a Tailscale IPv4 address (100.64.0.0/10). ` +
+          'Direct daemon access is Tailscale-only in this version; do not use a LAN or public address.',
+      );
+    }
+    await this.devices.load();
+    const server = http.createServer({ maxHeaderSize: 16 * 1024 }, (req, res) => {
+      void this.admit(req, res).catch((err: unknown) => {
+        this.log(`request failed: ${(err as Error).stack ?? String(err)}`);
+        if (!res.headersSent) sendJson(res, 500, { error: 'Internal error' });
+        else res.destroy();
+      });
+    });
+    server.maxConnections = 64;
+    server.requestTimeout = 0; // compiles and agent turns may take minutes
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(this.opts.port ?? TAILSCALE_REMOTE_PORT, address, () => {
+        server.off('error', reject);
+        resolve();
+      });
+    });
+    this.server = server;
+    this.address = address;
+    this.port = (server.address() as AddressInfo).port;
+    this.url = `http://${address}:${this.port}/mcp`;
+    server.on('error', (err) => this.log(err.message));
+    return this.status();
+  }
+
+  status(): TailscaleRemoteStatus {
+    if (!this.server) throw new Error('The Tailscale listener is not running.');
+    return {
+      address: this.address,
+      port: this.port,
+      url: this.url,
+      devices: this.devices.list(),
+    };
+  }
+
+  pairing(): TailscalePairing {
+    if (!this.server) throw new Error('The Tailscale listener is not running.');
+    const { code, expiresAt } = this.devices.openCode();
+    const link = tailscalePairingLink({ computer: this.computer, url: this.url, code });
+    return { link, svg: qrSvg(link), expiresAt };
+  }
+
+  /** Revoke both future authentication and any proxied streams this device already holds. */
+  async removeDevice(id: unknown): Promise<void> {
+    // devices.remove revokes in memory before returning its disk-write promise. Destroy streams in
+    // this same turn, not after a potentially blocked filesystem queue, and repeat in finally for
+    // any stream that raced with the first cleanup.
+    const removal = this.devices.remove(id);
+    if (typeof id === 'string') this.closeActive(id);
+    try {
+      await removal;
+    } finally {
+      if (typeof id === 'string') this.closeActive(id);
+    }
+  }
+
+  private closeActive(id: string): void {
+    const active = this.active.get(id);
+    if (!active) return;
+    for (const proxy of active) {
+      proxy.upstream.destroy();
+      proxy.res.destroy();
+    }
+    this.active.delete(id);
+  }
+
+  private hostAllowed(host: string | undefined): boolean {
+    const expected = new Set([`${this.address}:${this.port}`]);
+    if (this.port === 80) expected.add(this.address);
+    return host !== undefined && expected.has(host);
+  }
+
+  private async admit(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    if (req.headers.origin !== undefined) {
+      return refuse(res, 403, 'Requests from a browser (with an Origin header) are refused.');
+    }
+    if (!this.hostAllowed(req.headers.host)) {
+      return refuse(res, 421, 'Unexpected Host header; this listener is Tailscale-only.');
+    }
+    const url = new URL(req.url ?? '/', 'http://tailscale.invalid');
+    if (req.method === 'POST' && url.pathname === '/pair') {
+      return this.pair(req, res);
+    }
+    const bearer = /^Bearer ([\w-]{20,100})$/.exec(req.headers.authorization ?? '')?.[1];
+    const device = this.devices.authenticate(bearer);
+    if (!device) {
+      return refuse(res, 401, 'This phone is not paired with this daemon (or was removed).');
+    }
+    if (req.method === 'GET' && url.pathname === '/health') {
+      return sendJson(res, 200, { ok: true, device: { id: device.id, name: device.name } });
+    }
+    if (url.pathname !== '/mcp') return refuse(res, 404, 'Not found.');
+    return this.proxy(req, res, device);
+  }
+
+  private async pair(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    for await (const chunk of req) {
+      size += (chunk as Buffer).length;
+      if (size > 4096) return refuse(res, 413, 'The request is too large.');
+      chunks.push(chunk as Buffer);
+    }
+    let body: { code?: unknown; name?: unknown };
+    try {
+      body = Object(JSON.parse(Buffer.concat(chunks).toString('utf8'))) as typeof body;
+    } catch {
+      return refuse(res, 400, 'The body is not JSON.');
+    }
+    try {
+      const paired = await this.devices.pair(body.code, body.name);
+      this.log(`paired a phone: ${paired.device.name}`);
+      return sendJson(res, 200, { ...paired, computer: this.computer });
+    } catch (err) {
+      if (err instanceof UiInputError) return refuse(res, 403, err.message);
+      this.log(`pairing could not be saved: ${(err as Error).message}`);
+      return refuse(res, 500, 'The computer could not save the new phone pairing. Try again.');
+    }
+  }
+
+  private proxy(req: http.IncomingMessage, res: http.ServerResponse, device: Device): void {
+    const headers: http.OutgoingHttpHeaders = {};
+    const nominated = connectionHeaders(req.headersDistinct.connection);
+    for (const [name, value] of Object.entries(req.headersDistinct)) {
+      const lower = name.toLowerCase();
+      if (!STRIPPED_REQUEST_HEADERS.has(lower) && !nominated.has(lower)) headers[name] = value;
+    }
+    headers.host = `127.0.0.1:${this.opts.target.port}`;
+    headers.authorization = `Bearer ${this.opts.target.token}`;
+    headers[HEADER_SESSION] = `ios-${device.id}`;
+    headers[HEADER_CONNECTION] = remoteConnectionId(device.id);
+    headers[HEADER_DEVICE] = device.id;
+
+    const upstream = http.request(
+      {
+        hostname: '127.0.0.1',
+        port: this.opts.target.port,
+        method: req.method,
+        path: req.url,
+        headers,
+        agent: this.agent,
+      },
+      (answer) => {
+        const nominated = connectionHeaders(answer.headers.connection);
+        const answerHeaders = Object.fromEntries(
+          Object.entries(answer.headers).filter(
+            ([name]) => !HOP_BY_HOP_RESPONSE_HEADERS.has(name) && !nominated.has(name),
+          ),
+        );
+        res.writeHead(answer.statusCode ?? 502, answerHeaders);
+        answer.pipe(res);
+      },
+    );
+    const entry: ActiveProxy = { upstream, res };
+    let entries = this.active.get(device.id);
+    if (!entries) {
+      entries = new Set();
+      this.active.set(device.id, entries);
+    }
+    entries.add(entry);
+    const cleanup = (): void => {
+      const current = this.active.get(device.id);
+      current?.delete(entry);
+      if (current?.size === 0) this.active.delete(device.id);
+    };
+    res.on('close', () => {
+      if (!res.writableFinished) upstream.destroy();
+      cleanup();
+    });
+    req.on('aborted', () => upstream.destroy());
+    upstream.on('error', (err) => {
+      cleanup();
+      if (res.destroyed) return;
+      if (!res.headersSent)
+        sendJson(res, 502, { error: `The loopback daemon did not answer: ${err.message}` });
+      else res.destroy();
+    });
+    req.pipe(upstream);
+  }
+
+  async close(): Promise<void> {
+    for (const entries of this.active.values()) {
+      for (const proxy of entries) proxy.upstream.destroy();
+    }
+    this.active.clear();
+    this.agent.destroy();
+    const server = this.server;
+    this.server = undefined;
+    if (server) {
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+        server.closeAllConnections();
+      });
+    }
+    await this.devices.settled();
+  }
+}
+
+function refuse(res: http.ServerResponse, status: number, error: string): void {
+  res.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+    connection: 'close',
+  });
+  res.end(JSON.stringify({ error }));
+}
+
+function sendJson(res: http.ServerResponse, status: number, body: unknown): void {
+  res.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+  });
+  res.end(JSON.stringify(body));
+}

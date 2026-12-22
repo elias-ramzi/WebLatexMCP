@@ -2,6 +2,9 @@ import path from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import { ensureUiDir, uiDir, writeFileAtomic } from './uiFiles.js';
+import { cleanName, UiInputError } from '../lib/inputName.js';
+
+export { cleanName, UiInputError } from '../lib/inputName.js';
 
 /**
  * What the UI's sidebar adds to the registry: a title for a paper, the group it sits in, its
@@ -37,32 +40,10 @@ export interface PapersState {
   order: string[];
 }
 
-/** A request the UI cannot apply as given: answered 400 with the message. */
-export class UiInputError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'UiInputError';
-  }
-}
-
 export const MAX_NAME_CHARS = 80;
 export const MAX_LABEL_CHARS = 40;
 export const MAX_LABELS = 20;
 export const MAX_GROUPS = 200;
-
-// Control characters, line/paragraph separators and bidi overrides: a name is one plain line.
-// eslint-disable-next-line no-control-regex
-const UNSAFE_TEXT = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
-
-/** `value` as a one-line name of at most `max` characters, or a `UiInputError` saying why not. */
-export function cleanName(value: unknown, what: string, max: number): string {
-  if (typeof value !== 'string') throw new UiInputError(`${what} must be text.`);
-  const s = value.trim();
-  if (!s) throw new UiInputError(`${what} is empty.`);
-  if (UNSAFE_TEXT.test(s)) throw new UiInputError(`${what} holds a control character.`);
-  if ([...s].length > max) throw new UiInputError(`${what} is longer than ${max} characters.`);
-  return s;
-}
 
 function emptyState(): PapersState {
   return { groups: [], papers: Object.create(null) as Record<string, PaperMeta>, order: [] };

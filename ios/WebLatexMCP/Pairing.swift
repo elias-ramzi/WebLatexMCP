@@ -1,21 +1,37 @@
 import Foundation
 import Security
 
-/// A computer this phone is paired with: where it is, what its certificate is, and our token there.
+/// A computer this phone is paired with. Version 1 stores the HTTPS certificate and addresses;
+/// version 2 stores a direct-MCP endpoint instead. The token is always for one specific service:
+/// a UI pairing never becomes a daemon pairing.
 struct Computer: Codable, Equatable {
     var name: String
     /// Addresses to try, the local network's first (`remoteAddresses` in `src/ui/remoteAccess.ts`).
     var hosts: [String]
     var port: Int
-    /// SHA-256 of the certificate, base64url: the only one accepted (`Connection.swift`).
+    /// SHA-256 of the certificate, base64url: the only one accepted by the version-1 connection.
     var fingerprint: String
     var token: String
     var deviceId: String
+    /// `http(s)://…/mcp` for the direct-MCP preview; nil keeps the legacy REST path.
+    var directURL: String?
+
+    init(
+        name: String, hosts: [String], port: Int, fingerprint: String, token: String,
+        deviceId: String, directURL: String? = nil
+    ) {
+        self.name = name
+        self.hosts = hosts
+        self.port = port
+        self.fingerprint = fingerprint
+        self.token = token
+        self.deviceId = deviceId
+        self.directURL = directURL
+    }
 }
 
-/// What the computer's QR code says: `weblatex://pair?v=1&name=…&port=…&host=…&host=…&key=…&code=…`
-/// (`pairingLink` in `src/ui/remoteAccess.ts`).
-///
+/// What the computer's QR code says. Version 1 is the original pinned-HTTPS UI link;
+/// version 2 is `weblatex://pair?v=2&name=…&url=…&code=…` for direct daemon MCP.
 /// Any web page can open such a link, so it is judged here and the person is asked before anything
 /// is sent to the computer it names.
 struct PairingLink: Equatable, Identifiable {
@@ -24,6 +40,7 @@ struct PairingLink: Equatable, Identifiable {
     var port: Int
     var fingerprint: String
     var code: String
+    var directURL: String?
 
     var id: String { code }
 
@@ -44,22 +61,80 @@ struct PairingLink: Equatable, Identifiable {
         else { throw Problem.notALink }
         let items = parts.queryItems ?? []
         func value(_ key: String) -> String? { items.first { $0.name == key }?.value }
-        guard value("v") == "1" else { throw value("v") == nil ? Problem.damaged : Problem.tooNew }
-        let hosts = items.filter { $0.name == "host" }.compactMap(\.value)
         guard let name = value("name"), !name.isEmpty, name.count <= 100,
-              let port = value("port").flatMap(Int.init), (1...65535).contains(port),
-              (1...16).contains(hosts.count), hosts.allSatisfy(Self.isHost),
-              let key = value("key"), Data(base64URL: key)?.count == 32,
               let code = value("code"), !code.isEmpty, code.count <= 100
         else { throw Problem.damaged }
-        self.name = name.filter { !$0.isNewline }
+        let cleanName = name.filter { !$0.isNewline }
+
+        if value("v") == "2" {
+            guard let raw = value("url"), let direct = Self.directEndpoint(raw) else {
+                throw Problem.damaged
+            }
+            self.name = cleanName
+            self.hosts = [direct.host]
+            self.port = direct.port
+            self.fingerprint = ""
+            self.code = code
+            self.directURL = direct.url
+            return
+        }
+
+        guard value("v") == "1" else { throw value("v") == nil ? Problem.damaged : Problem.tooNew }
+        let hosts = items.filter { $0.name == "host" }.compactMap(\.value)
+        guard let port = value("port").flatMap(Int.init), (1...65535).contains(port),
+              (1...16).contains(hosts.count), hosts.allSatisfy(Self.isHost),
+              let key = value("key"), Data(base64URL: key)?.count == 32
+        else { throw Problem.damaged }
+        self.name = cleanName
         self.hosts = hosts
         self.port = port
         self.fingerprint = key
         self.code = code
+        self.directURL = nil
     }
 
-    /// An IPv4 address or a Bonjour name: nothing that could carry a path, a port or a login.
+    private static func directEndpoint(_ text: String) -> (url: String, host: String, port: Int)? {
+        guard let parts = URLComponents(string: text),
+              let scheme = parts.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              let host = parts.host, isHost(host),
+              parts.user == nil, parts.password == nil,
+              parts.query == nil, parts.fragment == nil,
+              parts.percentEncodedPath == "/mcp"
+        else { return nil }
+        let port = parts.port ?? (scheme == "https" ? 443 : 80)
+        guard (1...65535).contains(port), directHostAllowed(host, scheme: scheme),
+              let url = parts.url?.absoluteString
+        else { return nil }
+        return (url, host, port)
+    }
+
+    /// Plain HTTP is accepted only inside Tailscale's encrypted network (or loopback for the
+    /// simulator). HTTPS also accepts Tailscale MagicDNS names for a later Tailscale Serve setup.
+    private static func directHostAllowed(_ host: String, scheme: String) -> Bool {
+        if isTailscaleIPv4(host) { return true }
+        #if targetEnvironment(simulator)
+        if isLoopback(host) { return true }
+        #endif
+        return scheme == "https" && host.lowercased().hasSuffix(".ts.net")
+    }
+
+    private static func ipv4(_ host: String) -> [Int]? {
+        let pieces = host.split(separator: ".", omittingEmptySubsequences: false)
+        guard pieces.count == 4 else { return nil }
+        let numbers = pieces.compactMap { Int($0) }
+        return numbers.count == 4 && numbers.allSatisfy({ (0...255).contains($0) }) ? numbers : nil
+    }
+
+    private static func isTailscaleIPv4(_ host: String) -> Bool {
+        guard let n = ipv4(host) else { return false }
+        return n[0] == 100 && (64..<128).contains(n[1])
+    }
+
+    private static func isLoopback(_ host: String) -> Bool {
+        host == "localhost" || (ipv4(host)?[0] == 127)
+    }
+
+    /// An IPv4 address or a Bonjour/Tailscale name: nothing that could carry a path, port or login.
     private static func isHost(_ text: String) -> Bool {
         !text.isEmpty && text.count <= 253
             && text.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "." || $0 == "-") }

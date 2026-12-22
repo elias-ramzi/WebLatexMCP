@@ -166,6 +166,10 @@ struct SettingsView: View {
                         LabeledContent("Name", value: c.name)
                         LabeledContent("Addresses", value: c.hosts.joined(separator: "\n"))
                         LabeledContent("Port", value: String(c.port))
+                        if let direct = c.directURL {
+                            LabeledContent("Direct MCP", value: direct)
+                            LabeledContent("Device ID", value: c.deviceId)
+                        }
                         if let version = model.state?.version { LabeledContent("web-latex-mcp", value: version) }
                         if let problem = model.problem { ProblemRow(problem: problem) }
                     }
@@ -175,7 +179,11 @@ struct SettingsView: View {
                                 Button("Unpair", role: .destructive) { dismiss(); model.unpair() }
                             } message: { Text("Nothing changes on the computer. You can pair again at any time.") }
                     } footer: {
-                        Text("A lost phone is removed on the computer: Settings → iPhone on its page.")
+                        if c.directURL != nil {
+                            Text("A lost direct-MCP phone is removed on the computer with npx web-latex-mcp daemon unpair <device-id>. Unpairing here only forgets the computer on this phone.")
+                        } else {
+                            Text("A lost phone is removed on the computer: Settings → iPhone on its page.")
+                        }
                     }
                 }
             }

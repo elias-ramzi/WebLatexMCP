@@ -264,6 +264,24 @@ describe('parseServeArgs', () => {
     });
   });
 
+  it('parses the opt-in Tailscale listener without enabling it by accident', () => {
+    expect(parseServeArgs(['--tailscale'], {})).toEqual({ keepAlive: false, tailscale: '' });
+    expect(parseServeArgs(['--tailscale', '--keep-alive'], {})).toEqual({
+      keepAlive: true,
+      tailscale: '',
+    });
+    expect(parseServeArgs(['--tailscale', '100.64.0.1', '--tailscale-port', '7800'], {})).toEqual({
+      keepAlive: false,
+      tailscale: '100.64.0.1',
+      tailscalePort: 7800,
+    });
+    expect(parseServeArgs(['--tailscale-port', '7798'], {})).toEqual(expect.any(String));
+    expect(parseServeArgs(['--tailscale', '--tailscale-port', '0'], {})).toEqual(
+      expect.any(String),
+    );
+    expect(parseServeArgs(['--tailscale', '--tailscale-port'], {})).toEqual(expect.any(String));
+  });
+
   it('refuses a bad port or argument', () => {
     for (const port of ['0', '70000', '12ab', '-1']) {
       expect(parseServeArgs([], { WEB_LATEX_MCP_PORT: port }), port).toEqual(expect.any(String));

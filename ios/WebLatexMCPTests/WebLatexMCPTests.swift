@@ -13,6 +13,15 @@ final class PairingLinkTests: XCTestCase {
         return "weblatex://pair?" + parts.compactMap { k, v in v.map { "\(k)=\($0)" } }.joined(separator: "&")
     }
 
+    private func directLink(_ endpoint: String) -> String {
+        var parts = URLComponents(string: "weblatex://pair")!
+        parts.queryItems = [
+            URLQueryItem(name: "v", value: "2"), URLQueryItem(name: "name", value: "My Mac"),
+            URLQueryItem(name: "url", value: endpoint), URLQueryItem(name: "code", value: "c0de"),
+        ]
+        return parts.url!.absoluteString
+    }
+
     func testReadsTheComputersLink() throws {
         let read = try PairingLink(" \(link())&host=my-mac.local\n")
         XCTAssertEqual(read.name, "My Mac + co")
@@ -28,13 +37,65 @@ final class PairingLinkTests: XCTestCase {
         }
         XCTAssertEqual(problem("https://example.org/pair?v=1"), .notALink)
         XCTAssertEqual(problem("weblatex://other?v=1"), .notALink)
-        XCTAssertEqual(problem(link(["v": "2"])), .tooNew)
+        XCTAssertEqual(problem(link(["v": "3"])), .tooNew)
         for (field, value) in [
             ("host", nil), ("host", "a.example/x"), ("host", "user@a"), ("host", "a:80"), ("host", ""),
             ("key", nil), ("key", "short"), ("port", "0"), ("port", "70000"), ("code", nil), ("name", nil),
         ] as [(String, String?)] {
             XCTAssertEqual(problem(link([field: value])), .damaged, "\(field)=\(value ?? "nil")")
         }
+    }
+
+    func testReadsADirectMCPLink() throws {
+        let read = try PairingLink(directLink("http://100.64.0.1:7798/mcp"))
+        XCTAssertEqual(read.name, "My Mac")
+        XCTAssertEqual(read.hosts, ["100.64.0.1"])
+        XCTAssertEqual(read.port, 7798)
+        XCTAssertEqual(read.directURL, "http://100.64.0.1:7798/mcp")
+        XCTAssertEqual(read.code, "c0de")
+        XCTAssertEqual(read.fingerprint, "")
+        XCTAssertNil(try PairingLink(link()).directURL)
+    }
+
+    func testDirectEndpointNetworkRules() throws {
+        #if targetEnvironment(simulator)
+        XCTAssertEqual(
+            try PairingLink(directLink("http://127.0.0.1:7798/mcp")).directURL,
+            "http://127.0.0.1:7798/mcp")
+        #else
+        XCTAssertThrowsError(try PairingLink(directLink("http://127.0.0.1:7798/mcp")))
+        #endif
+        XCTAssertEqual(
+            try PairingLink(directLink("https://mac.example.ts.net/mcp")).directURL,
+            "https://mac.example.ts.net/mcp")
+        XCTAssertThrowsError(try PairingLink(directLink("http://mac.example.ts.net/mcp")))
+        XCTAssertThrowsError(try PairingLink(directLink("https://example.ts.net.evil.org/mcp")))
+    }
+
+    func testRefusesUnsafeDirectEndpoints() {
+        for endpoint in [
+            "http://192.168.1.20:7798/mcp", "http://100.64.0.1:7798/other",
+            "http://100.64.0.1:7798/mcp/",
+            "http://user@100.64.0.1:7798/mcp", "http://100.64.0.1:7798/mcp?x=1",
+            "http://100.64.0.1:7798/mcp#fragment", "https://example.org/mcp",
+        ] {
+            XCTAssertThrowsError(try PairingLink(directLink(endpoint)), endpoint) { error in
+                XCTAssertEqual(error as? PairingLink.Problem, .damaged, endpoint)
+            }
+        }
+        XCTAssertThrowsError(try PairingLink("weblatex://pair?v=2&name=Mac&code=c0de"))
+    }
+
+    func testComputerCodingKeepsDirectAndLegacyPairings() throws {
+        let direct = Computer(
+            name: "Mac", hosts: ["100.64.0.1"], port: 7798, fingerprint: "",
+            token: "secret", deviceId: "abc123", directURL: "http://100.64.0.1:7798/mcp")
+        XCTAssertEqual(try JSONDecoder().decode(Computer.self, from: JSONEncoder().encode(direct)), direct)
+        let legacy = """
+        {"name":"Mac","hosts":["192.168.1.20"],"port":7797,"fingerprint":"key",
+        "token":"secret","deviceId":"abc123"}
+        """
+        XCTAssertNil(try JSONDecoder().decode(Computer.self, from: Data(legacy.utf8)).directURL)
     }
 
     func testBase64URLGoesBothWays() {

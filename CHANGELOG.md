@@ -11,6 +11,16 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
 
 ### Added
 
+- **Direct-MCP iOS preview over Tailscale.** `web-latex-mcp serve --tailscale` adds an opt-in
+  daemon listener on a Tailscale IPv4 address (port 7798 by default), with separate phone pairing
+  and `daemon pair` / `devices` / `unpair` administration. Version-2 iOS pairings use the pinned
+  Swift MCP SDK for a read-only `server_info`, `list_projects`, and lazy `chat_snapshot` preview;
+  version-1 HTTPS/REST pairings and their papers, chat, permission, and PDF screens are preserved.
+  Revocation is journaled and retryable, remote discovery shares the session quota, shutdown drains
+  sessions already closing, and the restricted server omits non-tool MCP surfaces too. Chat sending,
+  provider provisioning, streaming transcripts, protocol-2026 hold/reconnect liveness, physical-device
+  Tailscale validation, and the full assistant migration remain future work.
+
 - **Web UI skills for every agent.** Bundled skills are loaded immediately in `/api/commands`
   (before any agent turn), displayed as clickable **Skills** quick-action chips on empty paper
   chats and badged in the `/` picker, and expanded uniformly for Claude, Gemini, Mistral, and

@@ -59,6 +59,48 @@ export async function ensureDaemonDir(workspaceRoot: string): Promise<string> {
   return dir;
 }
 
+export function daemonSubdir(workspaceRoot: string, sub: string): string {
+  return path.join(daemonDir(workspaceRoot), sub);
+}
+
+/** Create one real private directory below `.daemon`, refusing links and tightening its mode. */
+export async function ensureDaemonSubdir(workspaceRoot: string, sub: string): Promise<string> {
+  await ensureDaemonDir(workspaceRoot);
+  const dir = daemonSubdir(workspaceRoot, sub);
+  try {
+    await mkdir(dir, { mode: 0o700 });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+  }
+  const st = await lstat(dir);
+  if (!st.isDirectory()) {
+    throw new Error(
+      `Refusing to use ${dir}: it is not a directory (a link or a file is there). Move it away, ` +
+        'then retry.',
+    );
+  }
+  if (process.platform !== 'win32' && (st.mode & 0o077) !== 0) await chmod(dir, 0o700);
+  return dir;
+}
+
+export function daemonRemoteDir(workspaceRoot: string): string {
+  return daemonSubdir(workspaceRoot, 'remote');
+}
+
+/** The daemon's own phone-pairing directory, separate from the web UI's `.ui/remote`. */
+export async function ensureDaemonRemoteDir(workspaceRoot: string): Promise<string> {
+  return ensureDaemonSubdir(workspaceRoot, 'remote');
+}
+
+export function daemonChatDir(workspaceRoot: string): string {
+  return daemonSubdir(workspaceRoot, 'chats');
+}
+
+/** Remote chat transcripts live beside the daemon's own state, not in the UI's chat store. */
+export async function ensureDaemonChatDir(workspaceRoot: string): Promise<string> {
+  return ensureDaemonSubdir(workspaceRoot, 'chats');
+}
+
 let seq = 0;
 
 /** Write `daemon.json` atomically, `0600` from its first byte. */

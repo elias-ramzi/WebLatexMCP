@@ -21,7 +21,18 @@ struct RootView: View {
     var body: some View {
         @Bindable var model = model
         Group {
-            if model.computer == nil { PairView() } else { PapersView() }
+            if model.computer == nil {
+                PairView()
+            } else if model.computer?.directURL != nil {
+                if let direct = model.direct {
+                    DirectMCPView(model: direct)
+                } else {
+                    ContentUnavailableView("Invalid direct-MCP pairing", systemImage: "wifi.exclamationmark",
+                        description: Text("Unpair this phone and scan a new version-2 code."))
+                }
+            } else {
+                PapersView()
+            }
         }
         .sheet(item: $model.offered) { ConfirmPairing(link: $0) }
         .alert("Pairing", isPresented: $model.linkProblem.isPresent(), presenting: model.linkProblem) { _ in

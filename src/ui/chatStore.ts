@@ -44,17 +44,36 @@ interface Loaded {
   chain: Promise<void>;
 }
 
+export interface ChatStoreOptions {
+  /** Separate remote scopes from one another and from the legacy UI transcript. */
+  namespace?: string;
+  /** An alternate private directory (the daemon uses `.daemon/chats`). */
+  directory?: string;
+  /** Create/check that alternate directory; the UI default remains `.ui/chats`. */
+  ensureDir?: () => Promise<string>;
+}
+
 export class ChatStore {
   private readonly chats = new Map<string, Promise<Loaded>>();
 
-  constructor(private readonly workspaceRoot: string) {}
+  constructor(
+    private readonly workspaceRoot: string,
+    private readonly opts: ChatStoreOptions = {},
+  ) {}
 
   private dir(): string {
-    return path.join(uiDir(this.workspaceRoot), 'chats');
+    return this.opts.directory ?? path.join(uiDir(this.workspaceRoot), 'chats');
+  }
+
+  private ensureDir(): Promise<string> {
+    return this.opts.ensureDir?.() ?? ensureUiDir(this.workspaceRoot, 'chats');
   }
 
   private paths(paper: string): { log: string; meta: string } {
-    const key = chatKey(paper);
+    const key =
+      this.opts.namespace === undefined
+        ? chatKey(paper)
+        : chatKey(JSON.stringify([this.opts.namespace, paper]));
     return { log: path.join(this.dir(), `${key}.jsonl`), meta: path.join(this.dir(), `${key}.json`) };
   }
 
@@ -126,7 +145,7 @@ export class ChatStore {
     const { log } = this.paths(paper);
     c.chain = c.chain.then(async () => {
       try {
-        await ensureUiDir(this.workspaceRoot, 'chats');
+        await this.ensureDir();
         await appendFile(log, text, { encoding: 'utf8', mode: 0o600 });
       } catch (err) {
         console.error(`[web-latex-mcp ui] could not save the conversation: ${(err as Error).message}`);
@@ -154,7 +173,7 @@ export class ChatStore {
       else (c.meta as unknown as Record<string, string>)[k] = v;
     }
     c.meta.paper = paper;
-    await ensureUiDir(this.workspaceRoot, 'chats');
+    await this.ensureDir();
     await writeFileAtomic(this.paths(paper).meta, `${JSON.stringify(c.meta, null, 2)}\n`);
     return { ...c.meta };
   }

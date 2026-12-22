@@ -13,9 +13,10 @@
 			</array>
 		</dict>
 	</array>
-	<!-- The computer's certificate is signed by nobody, and judged by the app itself, which accepts
-	     only the one its QR code named (Connection.swift). These say where iOS lets it do so: the
-	     local network, and Tailscale's range. Plain HTTP is never used. -->
+	<!-- Version 1 judges the computer's self-signed certificate itself, accepting only the one its
+	     QR code named (Connection.swift). Version 2 uses plain HTTP only inside Tailscale's
+	     encrypted WireGuard network (or loopback in the simulator); these settings say where iOS
+	     lets those connections through. -->
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsLocalNetworking</key>

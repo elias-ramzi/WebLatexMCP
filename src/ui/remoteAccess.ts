@@ -2,8 +2,11 @@ import https from 'node:https';
 import os from 'node:os';
 import type http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import qrcode from 'qrcode-generator';
 import { execCapture } from '../lib/exec.js';
+import { UiInputError } from '../lib/inputName.js';
+import { qrSvg } from '../lib/qr.js';
+
+export { qrModules, qrSvg, qrTerminal } from '../lib/qr.js';
 import { DeviceStore, type Device } from './remoteDevices.js';
 import { loadRemoteIdentity, type RemoteIdentity } from './remoteIdentity.js';
 
@@ -134,49 +137,6 @@ export function pairingLink(p: {
   q.set('code', p.code);
   // `%20`, never `+`: Foundation's URLComponents reads a plus sign as one.
   return `weblatex://pair?${q.toString().replaceAll('+', '%20')}`;
-}
-
-/** The QR code of a text, as rows of dark (true) and light modules, its quiet zone included. */
-export function qrModules(text: string, quiet = 4): boolean[][] {
-  const qr = qrcode(0, 'M');
-  qr.addData(text, 'Byte');
-  qr.make();
-  const n = qr.getModuleCount();
-  const inside = (i: number): boolean => i >= 0 && i < n;
-  return Array.from({ length: n + 2 * quiet }, (_, r) =>
-    Array.from({ length: n + 2 * quiet }, (_, c) => {
-      const [row, col] = [r - quiet, c - quiet];
-      return inside(row) && inside(col) && qr.isDark(row, col);
-    }),
-  );
-}
-
-export function qrSvg(text: string): string {
-  const rows = qrModules(text);
-  const path = rows
-    .flatMap((row, y) => row.map((dark, x) => (dark ? `M${x} ${y}h1v1h-1z` : '')))
-    .join('');
-  const n = rows.length;
-  return (
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${n} ${n}" shape-rendering="crispEdges">` +
-    `<rect width="${n}" height="${n}" fill="#fff"/><path d="${path}" fill="#000"/></svg>`
-  );
-}
-
-/** The QR code for a terminal, two rows of modules a line, black on white whatever its theme. */
-export function qrTerminal(text: string): string {
-  const rows = qrModules(text, 2);
-  const lines: string[] = [];
-  for (let y = 0; y < rows.length; y += 2) {
-    const line = (rows[y] as boolean[])
-      .map((top, x) => {
-        const bottom = rows[y + 1]?.[x] ?? false;
-        return top ? (bottom ? '█' : '▀') : bottom ? '▄' : ' ';
-      })
-      .join('');
-    lines.push(`\x1b[38;5;16;48;5;231m${line}\x1b[0m`);
-  }
-  return `${lines.join('\n')}\n`;
 }
 
 /** A request refused before it reaches the handler, with its status. */
@@ -330,7 +290,9 @@ export class RemoteAccess {
     try {
       paired = await this.devices.pair(body.code, body.name);
     } catch (err) {
-      return refuse(res, 403, (err as Error).message);
+      if (err instanceof UiInputError) return refuse(res, 403, err.message);
+      console.error(`[web-latex-mcp ui] remote: pairing could not be saved: ${(err as Error).message}`);
+      return refuse(res, 500, 'The computer could not save the new phone pairing. Try again.');
     }
     console.error(`[web-latex-mcp ui] paired a phone: ${paired.device.name}`);
     res.writeHead(200, {
