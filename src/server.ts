@@ -22,6 +22,7 @@ import { registerRenderPages } from './tools/renderPages.js';
 import { registerPdfGeometry } from './tools/pdfGeometry.js';
 import { registerExtractText } from './tools/extractText.js';
 import { registerViewer } from './tools/viewer.js';
+import { registerOpenUi } from './tools/openUi.js';
 import { registerListComments } from './tools/listComments.js';
 import { registerResolveComments } from './tools/resolveComments.js';
 import { registerStatus } from './tools/status.js';
@@ -137,6 +138,7 @@ export function createServer(
   registerPdfGeometry(server, ctx);
   registerExtractText(server, ctx);
   registerViewer(server, ctx);
+  registerOpenUi(server, ctx);
   registerListComments(server, ctx);
   registerResolveComments(server, ctx);
   registerStatus(server, ctx);

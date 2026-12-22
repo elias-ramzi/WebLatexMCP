@@ -1003,3 +1003,30 @@ body.resizing-rows { cursor: row-resize; }
 .layout-reset { margin-top: 12px; width: 100%; font-size: .75rem; }
 .layout-quick { display: flex; gap: 6px; margin-top: 8px; }
 .layout-quick button { flex: 1; font-size: .8125rem; }
+#c-picker .kind { flex: none; font-size: .6875rem; font-weight: 500; color: var(--accent);
+  background: var(--soft); border: 1px solid var(--line); border-radius: 999px; padding: 0 6px; }
+.home-skills { margin-top: 16px; }
+.home-skills-lbl { font-size: .75rem; font-weight: 600; color: var(--muted); margin-bottom: 8px; }
+.home-skills-grid { display: flex; flex-wrap: wrap; gap: 6px; }
+.skill-chip { display: inline-flex; align-items: baseline; gap: 6px; padding: 5px 10px;
+  border-radius: 999px; border: 1px solid var(--line); background: var(--card); color: var(--fg);
+  font-size: .8125rem; cursor: pointer; text-align: left; }
+.skill-chip:hover { border-color: var(--accent); background: var(--soft); }
+.skill-chip-name { font-weight: 500; }
+.skill-chip-cmd { font: .72rem var(--term-font); color: var(--muted); }
+.home-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+.cred-presets { display: flex; gap: 6px; margin: 8px 0 10px; }
+.doc-body { max-height: min(60dvh, 420px); overflow: auto; margin: 8px 0; }
+.doc-sec { font-size: .75rem; font-weight: 600; color: var(--muted); margin: 12px 0 6px; }
+.doc-sec:first-child { margin-top: 0; }
+.doc-list { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 6px; }
+.doc-row { display: grid; grid-template-columns: 44px minmax(90px, auto) 1fr; gap: 8px; align-items: baseline;
+  font-size: .8125rem; }
+.doc-st { text-align: center; font: 600 .6875rem var(--term-font); padding: 1px 5px; border-radius: 999px;
+  background: var(--soft); color: var(--muted); text-transform: uppercase; }
+.doc-st.ok { color: var(--ok); }
+.doc-st.warn { color: var(--warn); }
+.doc-st.fail { color: var(--bad); }
+.doc-nm { font-weight: 500; color: var(--fg); }
+.doc-dt { color: var(--muted); word-break: break-word; }
+.doc-hints { margin: 4px 0 0; padding-left: 1.2em; font-size: .8125rem; color: var(--muted); }

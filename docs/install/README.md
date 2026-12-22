@@ -4,10 +4,16 @@ The [README](../../README.md#install) has quick setup for Claude Code and Claude
 
 In a hurry, start at one of these:
 
-- 🧩 [**One-click Claude Desktop Extension**](desktop-extension.md) — download `web-latex-mcp.mcpb`,
-  drag it into Claude Desktop, fill an optional form. No cloning, building, or JSON editing.
-- ⚡ [**Super fast start (VS Code)**](vscode-quickstart.md) — chat your way through setup; Claude
-  builds, registers, and adds your Overleaf project for you. This is the most-tested path.
+- 🖥️ [**Web UI**](../ui.md) — run `npx web-latex-mcp ui` for the 3-pane workspace (Chat + Live PDF +
+  LaTeX editor) with built-in skills for Claude, Gemini, Mistral, and Codex.
+- 🧩 [**Claude Desktop Extension (`.mcpb`)**](desktop-extension.md) — download `web-latex-mcp.mcpb`,
+  drag it into Claude Desktop, and run `npx -y web-latex-mcp setup claude-desktop` to export the
+  bundled skills as upload-ready `.zip` files.
+- 🚀 [**Antigravity**](antigravity.md) — run `npx -y web-latex-mcp setup antigravity` to install the
+  plugin (MCP server + all bundled skills) in one command.
+- 🟠 [**Mistral Vibe**](mistral.md) — run `npx -y web-latex-mcp setup mistral-vibe` to register the
+  server and install all bundled skills.
+- ⚡ [**VS Code quickstart**](vscode-quickstart.md) — chat your way through setup with Claude Code.
 
 ## Your token and your project — from the chat
 

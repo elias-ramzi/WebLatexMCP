@@ -15,7 +15,22 @@ and for **authentication** (per-host token resolution: env var → `gh auth toke
 helper), follow steps 1–3 of your platform guide — they are client-agnostic:
 [macOS](macos.md) · [Linux](linux.md) · [Windows](windows.md). This guide picks up at registration.
 
-## Where the config lives
+## One-command setup (MCP server + skills)
+
+```bash
+npx -y web-latex-mcp setup mistral-vibe
+```
+
+This installs every bundled skill into `~/.vibe/skills/<name>/SKILL.md` (or `$VIBE_HOME/skills/`)
+and adds the `web-latex-mcp` `[[mcp_servers]]` entry to `~/.vibe/config.toml` without overwriting
+your existing config. Pass `--local` if you are running from a local clone.
+
+Once Vibe is running, connect your token and paper from the chat — no tokens or JSON in
+`config.toml`:
+
+> Open the credential portal for my Overleaf token, then add `https://git.overleaf.com/…` as "thesis".
+
+## Manual registration (`~/.vibe/config.toml`)
 
 Vibe reads a TOML config, project first:
 
@@ -118,7 +133,9 @@ It logs `server ready on stdio` to **stderr** and waits for JSON-RPC (Ctrl-C to 
   and as fetchable **resources** (`guide://latex/writing-guide`, `guide://latex/concurrency`), so they
   stay reachable on clients that read one but not the other. See
   [Configuration → Guides](../configuration.md#guides-surfaced-to-the-client).
-- **Skills** are a Claude Code feature and do not apply here — the tools themselves work identically.
+- **Skills** work three ways: running `npx -y web-latex-mcp setup mistral-vibe` installs the bundled
+  `SKILL.md` files into `~/.vibe/skills/`, and the server also exposes them as MCP prompts and via
+  the `list_skills` tool.
 
 ## A note on Le Chat
 

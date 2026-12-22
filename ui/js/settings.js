@@ -1,7 +1,7 @@
 // @ts-check
 // Settings (theme, font, text size) and the bars' widths, ported from cc-servers: the same
 // themes, the same menus that open beside the settings, the same drag handles.
-import { $, h, sideStore, menuInit, menuOpen, menuClose, ANCHORED } from "./dom.js";
+import { $, h, api, flash, sideStore, menuInit, menuOpen, menuClose, ANCHORED } from "./dom.js";
 import { sendTheme } from "./viewer.js";
 
 const THEMES = [["", "System", "#888", "#ccc", "#e07a55"], ["light", "Light", "#f5f6f8", "#ffffff", "#ba5737"],
@@ -143,4 +143,99 @@ export function wireSettings() {
     el.addEventListener("lostpointercapture", up);
   });
   el.addEventListener("dblclick", () => { sideStore("side-w", null); setWidth(null); });
+
+  wireCredentials();
+  wireDoctor();
+}
+
+export function openCreds() {
+  menuClose($("#set-pop"));
+  $("#cr-err").textContent = "";
+  $("#cr-ok").hidden = true;
+  $("#cr-ok").textContent = "";
+  $("#cr-token").value = "";
+  $("#creds-dlg").showModal();
+  $("#cr-token").focus();
+}
+
+function wireCredentials() {
+  $("#set-creds").onclick = openCreds;
+  $("#cr-close").onclick = () => $("#creds-dlg").close();
+  document.querySelectorAll("#creds-dlg .cred-presets button").forEach((b) => {
+    /** @type {HTMLButtonElement} */ (b).onclick = () => {
+      $("#cr-host").value = /** @type {HTMLElement} */ (b).dataset.host || "";
+      $("#cr-token").focus();
+    };
+  });
+  $("#cr-form").onsubmit = async (/** @type {Event} */ e) => {
+    e.preventDefault();
+    const host = $("#cr-host").value.trim(), token = $("#cr-token").value.trim(), username = $("#cr-user").value.trim();
+    $("#cr-err").textContent = "";
+    $("#cr-ok").hidden = true;
+    if (!host) { $("#cr-err").textContent = "Enter a host (for example git.overleaf.com)."; return; }
+    if (!token) { $("#cr-err").textContent = "Paste a token first."; return; }
+    $("#cr-save").disabled = true;
+    try {
+      const r = await api("POST", "/api/credentials", { host, token, ...(username ? { username } : {}) });
+      $("#cr-token").value = "";
+      $("#cr-ok").textContent = r.message || "Credential saved.";
+      $("#cr-ok").hidden = false;
+      flash(r.persisted ? "Credential saved to keychain" : "Credential sent (check helper status)", 4000);
+    } catch (err) {
+      $("#cr-err").textContent = /** @type {Error} */ (err).message;
+    } finally {
+      $("#cr-save").disabled = false;
+    }
+  };
+}
+
+async function loadDoctor() {
+  const body = $("#doc-body");
+  $("#doc-err").textContent = "";
+  body.replaceChildren(h("p", { class: "small" }, "Checking toolchain and agents…"));
+  try {
+    const r = await api("GET", "/api/doctor");
+    const kids = [];
+    const agents = Object.entries(r.agents || {});
+    if (agents.length) {
+      kids.push(h("div", { class: "doc-sec" }, "Agents"));
+      kids.push(h("ul", { class: "doc-list" }, ...agents.map(([, info]) => {
+        const a = /** @type {any} */ (info);
+        return h("li", { class: "doc-row" },
+          h("span", { class: "doc-st " + (a.ok ? "ok" : "warn") }, a.ok ? "ok" : "off"),
+          h("span", { class: "doc-nm" }, a.label || ""),
+          h("span", { class: "doc-dt" }, a.ok ? "Ready" : a.error || "Unavailable"));
+      })));
+    }
+    const checks = Array.isArray(r.checks) ? r.checks : [];
+    if (checks.length) {
+      kids.push(h("div", { class: "doc-sec" }, "LaTeX & Git toolchain"));
+      kids.push(h("ul", { class: "doc-list" }, ...checks.map((/** @type {any} */ c) =>
+        h("li", { class: "doc-row" },
+          h("span", { class: "doc-st " + c.status }, c.status),
+          h("span", { class: "doc-nm" }, c.name),
+          h("span", { class: "doc-dt" }, c.detail)))));
+    }
+    const hints = Array.isArray(r.hints) ? r.hints : [];
+    if (hints.length) {
+      kids.push(h("div", { class: "doc-sec" }, "Hints"));
+      kids.push(h("ul", { class: "doc-hints" }, ...hints.map((/** @type {string} */ x) => h("li", {}, x))));
+    }
+    body.replaceChildren(...(kids.length ? kids : [h("p", { class: "small" }, r.text || "No details reported.")]));
+  } catch (err) {
+    body.replaceChildren();
+    $("#doc-err").textContent = /** @type {Error} */ (err).message;
+  }
+}
+
+export function openDoctor() {
+  menuClose($("#set-pop"));
+  $("#doctor-dlg").showModal();
+  void loadDoctor();
+}
+
+function wireDoctor() {
+  $("#set-doctor").onclick = openDoctor;
+  $("#doc-close").onclick = () => $("#doctor-dlg").close();
+  $("#doc-refresh").onclick = () => { void loadDoctor(); };
 }

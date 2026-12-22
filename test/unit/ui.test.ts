@@ -25,9 +25,11 @@ import { ChatStore } from '../../src/ui/chatStore.js';
 import {
   ChatError,
   ChatManager,
+  expandSkillInvocation,
   suggestionRules,
   uiSystemPrompt,
 } from '../../src/ui/chatEngine.js';
+import type { Skill } from '../../src/lib/skills.js';
 import type {
   AgentBackend,
   AgentMessage,
@@ -1423,6 +1425,78 @@ describe('UiServer', () => {
     await liveUi.srv.close();
   });
 
+  it('exposes doctor checks, keychain credentials, and PWA manifest', async () => {
+    const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
+    const { srv, port } = await server({
+      staticDir: path.resolve('ui'),
+      backend: {
+        call: async (name, args = {}) => {
+          calls.push({ name, args });
+          if (name === 'doctor') {
+            return {
+              isError: false,
+              text: 'toolchain: nothing missing',
+              structured: {
+                ok: true,
+                checks: [{ name: 'git', status: 'ok', detail: '2.45.0' }],
+                engines: ['pdflatex'],
+                hints: [],
+              },
+            };
+          }
+          if (name === 'set_credential') {
+            return {
+              isError: false,
+              text: 'Stored the credential for git@git.overleaf.com in keychain.',
+              structured: { host: 'git.overleaf.com', username: 'git', persisted: true },
+            };
+          }
+          return { isError: false, text: '', structured: { projects: [] } };
+        },
+      },
+    });
+    try {
+      const manifest = await req(port, { path: '/static/manifest.webmanifest' });
+      expect(manifest.status).toBe(200);
+      expect(manifest.headers['content-type']).toContain('application/manifest+json');
+      expect(manifest.body.name).toBe('WebLatexMCP');
+
+      const doc = await req(port, { path: '/api/doctor', headers: auth });
+      expect(doc.status).toBe(200);
+      expect(doc.body.ok).toBe(true);
+      expect(doc.body.checks).toEqual([{ name: 'git', status: 'ok', detail: '2.45.0' }]);
+      expect(doc.body.agents).toBeDefined();
+
+      const bad = await req(port, {
+        path: '/api/credentials',
+        method: 'POST',
+        headers: auth,
+        body: { host: 'git.overleaf.com', token: '  ' },
+      });
+      expect(bad.status).toBe(400);
+
+      const saved = await req(port, {
+        path: '/api/credentials',
+        method: 'POST',
+        headers: auth,
+        body: { host: 'git.overleaf.com', token: 'olp_secret' },
+      });
+      expect(saved.status).toBe(200);
+      expect(saved.body).toMatchObject({
+        ok: true,
+        host: 'git.overleaf.com',
+        username: 'git',
+        persisted: true,
+      });
+      expect(calls).toContainEqual({
+        name: 'set_credential',
+        args: { host: 'git.overleaf.com', token: 'olp_secret', confirm: true },
+      });
+    } finally {
+      await srv.close();
+    }
+  });
+
   it('compares tokens exactly, and lets frames only on loopback', () => {
     expect(tokenMatches('abc', 'abc')).toBe(true);
     expect(tokenMatches('abd', 'abc')).toBe(false);
@@ -1670,5 +1744,136 @@ describe('Add paper: what the dialog sends', () => {
     expect(defaultPaperName(undefined, '/home/me/papers/vador/')).toBe('vador');
     expect(defaultPaperName(undefined, '~/papers/vador/main.tex')).toBe('vador');
     expect(defaultPaperName('https://')).toBe('');
+  });
+});
+
+describe('UI skills: commands and expansion', () => {
+  const sampleSkills: Skill[] = [
+    {
+      name: 'session-feedback',
+      description: 'Report back on the server itself.',
+      body: 'Review the session.',
+      project: 'none',
+    },
+    {
+      name: 'verify-citations',
+      description: 'Audit references against DBLP, Crossref, or OpenAlex.',
+      body: 'Audit every citation.',
+      project: 'optional',
+    },
+  ];
+
+  it('expands bundled skill slash commands with paper scope and extra instructions', () => {
+    const basic = expandSkillInvocation('/verify-citations', sampleSkills, 'thesis');
+    expect(basic).toContain('Follow the "verify-citations" procedure');
+    expect(basic).toContain('Apply it to the project `thesis`.');
+    expect(basic).toContain('Audit every citation.');
+
+    const withExtra = expandSkillInvocation(
+      '/verify-citations focus on section 2',
+      sampleSkills,
+      'thesis',
+    );
+    expect(withExtra).toContain('Apply it to the project `thesis`.');
+    expect(withExtra).toContain('Additional user request:\nfocus on section 2');
+
+    const noProject = expandSkillInvocation('/session-feedback', sampleSkills, 'thesis');
+    expect(noProject).toContain('Follow the "session-feedback" procedure');
+    expect(noProject).not.toContain('thesis');
+
+    expect(expandSkillInvocation('/compact', sampleSkills, 'thesis')).toBe('/compact');
+    expect(expandSkillInvocation('/review-paper', sampleSkills, 'thesis')).toBe('/review-paper');
+    expect(expandSkillInvocation('/web-latex-mcp:review-paper', sampleSkills, 'thesis')).toBe(
+      '/web-latex-mcp:review-paper',
+    );
+    expect(expandSkillInvocation('please /verify-citations', sampleSkills, 'thesis')).toBe(
+      'please /verify-citations',
+    );
+  });
+
+  it('lists bundled skills immediately and deduplicates live agent commands', async () => {
+    const ws = await tmp();
+    const sent: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    const fakeBackend: AgentBackend = {
+      id: 'claude',
+      label: 'Claude',
+      models: [{ id: '', label: 'Default' }],
+      unavailable: async () => undefined,
+      async start(ctx: AgentStartContext): Promise<AgentSession> {
+        void (async () => {
+          for await (const u of ctx.input) sent.push(u.message.content);
+        })();
+        return {
+          async interrupt() {},
+          async supportedCommands() {
+            return [
+              { name: 'verify-citations', description: 'dup bare' },
+              { name: 'web-latex-mcp:verify-citations', description: 'dup namespaced' },
+              { name: 'web-latex-mcp:review-paper', description: 'Multi-model panel' },
+              { name: 'compact', description: 'Compact conversation' },
+            ];
+          },
+          close() {
+            release();
+          },
+          [Symbol.asyncIterator]() {
+            return {
+              async next() {
+                await gate;
+                return { value: undefined, done: true as const };
+              },
+            };
+          },
+        };
+      },
+    };
+
+    const mgr = new ChatManager({
+      workspaceRoot: ws,
+      store: new ChatStore(ws),
+      endpoint: async () => ({ url: 'http://127.0.0.1:1/mcp', token: 't' }),
+      backends: [fakeBackend],
+      skills: sampleSkills,
+    });
+
+    const before = await mgr.commands();
+    expect(before).toEqual([
+      {
+        name: 'session-feedback',
+        description: 'Report back on the server itself.',
+        kind: 'skill',
+      },
+      {
+        name: 'verify-citations',
+        description: 'Audit references against DBLP, Crossref, or OpenAlex.',
+        kind: 'skill',
+      },
+    ]);
+
+    await mgr.send('thesis', '/verify-citations check table 1');
+    await new Promise((r) => setTimeout(r, 20));
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toContain('Follow the "verify-citations" procedure');
+    expect(sent[0]).toContain('Apply it to the project `thesis`.');
+    expect(sent[0]).toContain('Additional user request:\ncheck table 1');
+
+    const stored = await mgr.store.read('thesis');
+    expect(stored.items).toHaveLength(1);
+    expect(stored.items[0]).toMatchObject({ k: 'cmd', text: '/verify-citations check table 1' });
+
+    const after = await mgr.commands();
+    expect(after.map((c) => c.name)).toEqual([
+      'session-feedback',
+      'verify-citations',
+      'web-latex-mcp:review-paper',
+      'compact',
+    ]);
+    expect(after.map((c) => c.kind)).toEqual(['skill', 'skill', 'command', 'command']);
+
+    mgr.stopAll();
   });
 });

@@ -6,6 +6,7 @@
 <meta name="color-scheme" content="light dark">
 <title>WebLatexMCP</title>
 <link rel="icon" type="image/svg+xml" href="/static/icon.svg">
+<link rel="manifest" href="/static/manifest.webmanifest">
 <link rel="stylesheet" href="/static/app.css">
 <script nonce="__NONCE__">
 // the theme, the font and the conversation's size (Settings), before the page shows: no jump
@@ -92,8 +93,8 @@ try {
           <ul id="c-picker" role="listbox" aria-label="Slash commands" hidden></ul>
           <ul id="c-queue" hidden></ul>
           <form id="c-box">
-            <button type="button" id="c-add" title="Slash commands: skills and commands (or type /)"
-              aria-label="Commands" aria-haspopup="menu"><span data-icon="slash"></span></button>
+            <button type="button" id="c-add" title="Skills and slash commands (or type /)"
+              aria-label="Skills and commands" aria-haspopup="menu"><span data-icon="slash"></span></button>
             <textarea id="c-input" rows="1" spellcheck="true" placeholder="Ask about this paper"
               aria-label="Message to the agent" aria-autocomplete="list"></textarea>
             <div class="sendcol">
@@ -168,6 +169,10 @@ try {
   <button type="button" class="set-sec" id="set-size-head" aria-expanded="false" aria-controls="set-size">
     <span class="lbl">Text size</span><span class="cur" id="set-size-cur"></span><span class="chev">›</span></button>
   <div class="menu-list" id="set-size" role="menu" hidden></div>
+  <button type="button" class="set-sec" id="set-creds" aria-haspopup="dialog">
+    <span class="lbl">Credentials</span><span class="cur">Keychain…</span><span class="chev">›</span></button>
+  <button type="button" class="set-sec" id="set-doctor" aria-haspopup="dialog">
+    <span class="lbl">System check</span><span class="cur">TeX &amp; agents…</span><span class="chev">›</span></button>
   <button type="button" class="set-sec" id="set-phone" aria-haspopup="dialog">
     <span class="lbl">iPhone</span><span class="cur">Pair…</span><span class="chev">›</span></button>
 </div>
@@ -189,11 +194,38 @@ try {
       <p>Scan it with the WebLatexMCP app. <span id="phone-until"></span></p>
       <button type="button" id="phone-copy">Copy the link instead</button></div>
     <button type="button" class="primary" id="phone-pair">Pair a phone</button>
-    <p class="small">A paired phone can do what this page does with your papers and their Claude.
+    <p class="small">A paired phone can do what this page does with your papers and their agent.
       It connects at <span id="phone-where"></span>.</p>
   </div>
   <div class="dlg-err" id="phone-err"></div>
   <div class="dlg-buttons"><button type="button" id="phone-close">Close</button></div>
+</dialog>
+<dialog id="creds-dlg" closedby="any" aria-labelledby="cr-title">
+  <form id="cr-form">
+    <h3 id="cr-title">Git credentials</h3>
+    <p class="small">Store an Overleaf or GitHub token directly in your OS keychain — it never enters any chat or config file.</p>
+    <div class="cred-presets">
+      <button type="button" class="ghost" data-host="git.overleaf.com">Overleaf</button>
+      <button type="button" class="ghost" data-host="github.com">GitHub</button>
+    </div>
+    <div class="row"><label for="cr-host">Host</label>
+      <input type="text" id="cr-host" value="git.overleaf.com" placeholder="git.overleaf.com or github.com" spellcheck="false" autocomplete="off"></div>
+    <div class="row"><label for="cr-token">Token</label>
+      <input type="password" id="cr-token" placeholder="Paste your Git authentication token" autocomplete="off"></div>
+    <div class="row"><label for="cr-user">Username</label>
+      <input type="text" id="cr-user" placeholder="Optional (defaults to git for Overleaf)" spellcheck="false" autocomplete="off"></div>
+    <div class="info" id="cr-ok" hidden></div>
+    <div class="dlg-err" id="cr-err"></div>
+    <div class="dlg-buttons"><button type="button" id="cr-close">Close</button>
+      <button type="submit" class="primary" id="cr-save">Save to keychain</button></div>
+  </form>
+</dialog>
+<dialog id="doctor-dlg" closedby="any" aria-labelledby="doc-title">
+  <h3 id="doc-title">System check</h3>
+  <div id="doc-body" class="doc-body"></div>
+  <div class="dlg-err" id="doc-err"></div>
+  <div class="dlg-buttons"><button type="button" id="doc-refresh">Refresh</button>
+    <button type="button" id="doc-close">Close</button></div>
 </dialog>
 <dialog id="add-dlg" aria-labelledby="a-title">
   <form id="add-form">
@@ -210,8 +242,8 @@ try {
   <div class="row"><label for="add-root">Root file</label>
     <input type="text" id="add-root" placeholder="main.tex (optional: detected)" spellcheck="false"></div>
   <div class="info" id="add-info">A git project is cloned into the workspace; a local folder is used in place.
-    A token never goes in the URL: the server finds it in your environment or with gh, or asks for it
-    (credential_portal).</div>
+    A token never goes in the URL: store it in <b>Settings → Credentials</b> (OS keychain), your environment,
+    or <code>gh</code>.</div>
   <div class="dlg-err" id="add-err"></div>
   <div class="dlg-buttons"><button type="button" id="add-cancel">Cancel</button>
     <button type="submit" class="primary" id="add-go">Add</button></div>

@@ -50,6 +50,21 @@ installing the skills properly on top adds the client's own model-invoked trigge
 
 ## Installing
 
+### Web UI — built in for every agent
+
+In `npx web-latex-mcp ui`, every bundled skill is available immediately for **Claude, Gemini,
+Mistral, and Codex**: click a **Skills** chip on a new paper chat, click the `/` button, or type
+`/` in the composer. Nothing extra to install.
+
+### Antigravity & Mistral Vibe — one-command setup
+
+Install both the MCP server and all bundled skills in one step:
+
+```bash
+npx -y web-latex-mcp setup antigravity   # installs plugin + skills in ~/.gemini/config/plugins/web-latex-mcp
+npx -y web-latex-mcp setup mistral-vibe  # installs skills in ~/.vibe/skills/ and registers in config.toml
+```
+
 ### Claude Code — the plugin
 
 Installs the server _and_ the skills, in every session, from any directory:
@@ -79,12 +94,14 @@ procedures through `list_skills`. Nothing to upload, nothing to keep in sync.
 To get the **model-invoked** behavior in Claude Desktop (so "verify my citations" just works), upload the
 skills to your Claude account. They are per-account, and sync to Desktop, claude.ai, and the Cowork tab.
 
-1. Zip each skill folder from a clone of this repo:
+1. Export one `.zip` per skill (no git clone or `zip` CLI required):
 
    ```bash
-   cd .claude/skills
-   for s in */; do zip -r "${s%/}.zip" "$s"; done
+   npx -y web-latex-mcp setup claude-desktop
    ```
+
+   This writes each `<skill>.zip` into `~/Downloads/web-latex-mcp-skills/` (use `--dir <folder>` to
+   pick another folder).
 
 2. In Claude, open **Customize → Skills**, then **+ → Create skill**, and upload one `.zip` per skill.
 
@@ -286,5 +303,5 @@ them. Saving the report to a file and opening a GitHub issue are separate, expli
 never written inside a project clone, where a later `commit` would push it to your co-authors. A clean
 session is expected to produce a two-line "nothing to report".
 
-See [Feedback from a session](../CONTRIBUTING.md#feedback-from-a-session) for how it fits into
+See [Feedback from a session](../.github/CONTRIBUTING.md#feedback-from-a-session) for how it fits into
 contributing.

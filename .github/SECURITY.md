@@ -41,7 +41,7 @@ URLs before posting them in a public issue.
 ## Your responsibilities
 
 - Keep your real configuration out of version control. `.env` and `.mcp.json` are gitignored;
-  copy from `.env.example` and keep your tokens local.
+  copy from `docs/env.example` and keep your tokens local.
 - Prefer scoped, least-privilege tokens for each remote, and rotate them if you suspect exposure.
 
 ## Supported versions

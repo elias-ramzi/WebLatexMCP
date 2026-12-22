@@ -69,6 +69,7 @@ import { CrossrefService } from '../../src/services/crossref.js';
 import { OpenAlexService } from '../../src/services/openalex.js';
 import { DataCiteService } from '../../src/services/datacite.js';
 import { UpdateService } from '../../src/services/updater.js';
+import { writeUiInfo } from '../../src/ui/uiFiles.js';
 import { buildPdfPath, logBaseDir } from '../../src/services/compiler.js';
 import { minimalPdf } from '../helpers/minimalPdf.js';
 import {
@@ -1195,6 +1196,25 @@ describe('output contract: update_server', () => {
     const out = await auditCall(client, 'update_server', { install: true });
     expect(out).toMatchObject({ updateAvailable: true, action: 'opened' });
     expect(out.bundlePath).toBeDefined();
+  });
+});
+
+describe('output contract: open_ui', () => {
+  it('publishes every key it returns when reusing a running UI', async () => {
+    const { client, ctx } = await localHarness();
+    await writeUiInfo(ctx.config.workspaceRoot, {
+      pid: process.pid,
+      port: 7790,
+      token: 'contract-tok',
+      startedAt: '',
+    });
+    const out = await auditCall(client, 'open_ui', { open: false });
+    expect(out).toMatchObject({
+      url: 'http://127.0.0.1:7790/?token=contract-tok#paper/doc',
+      started: false,
+      opened: false,
+      project: 'doc',
+    });
   });
 });
 
