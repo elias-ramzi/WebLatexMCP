@@ -5,6 +5,8 @@
 import { $, h, api, flash, menuInit, menuOpen, menuClose, ANCHORED } from "./dom.js";
 import { chat, chatSay } from "./chat.js";
 import { allCommentsMessage, openComments } from "./comments.js";
+import { revealPane } from "./layout.js";
+import { openSource } from "./source.js";
 
 const view = {
   /** @type {string | null} */ paper: null,
@@ -16,6 +18,12 @@ const view = {
   /** @type {string | null} */ rootSource: null,
   /** @type {{ path: string }[]} */ texFiles: [],
 };
+
+/** Return the currently displayed root file name, or null if none.
+ *  @returns {string | null} */
+export function getCurrentRoot() {
+  return view.rootFile;
+}
 
 /** What the Source tab does for the PDF (source.js sets them): open the line at a point, compile, root updates. */
 export const viewerHooks = {
@@ -324,14 +332,25 @@ async function sendComments(m) {
   } catch (e) { answer({ ok: false, error: /** @type {Error} */ (e).message }); }
 }
 
+/** Tell the embedded viewer what this host supports (agent + source jumps). */
+function sendHost() {
+  const frame = $("#tx-frame");
+  if (!frame || !frame.contentWindow || !view.url) return;
+  frame.contentWindow.postMessage({ type: "wlm-host", claude: true, source: true }, new URL(view.url).origin);
+}
+
 export function wireViewer() {
   window.addEventListener("message", (e) => {
     const frame = $("#tx-frame");
     if (frame && e.source === frame.contentWindow && view.url && e.origin === new URL(view.url).origin &&
         e.data && e.data.type === "wlm-send") { sendComments(e.data); return; }
     if (frame && e.source === frame.contentWindow && view.url && e.origin === new URL(view.url).origin && e.data) {
-      const { type, page, x, y } = e.data;
+      const { type, page, x, y, file, line } = e.data;
       if (type === "wlm-source" && viewerHooks.source && [page, x, y].every(Number.isFinite)) viewerHooks.source({ page, x, y });
+      if (type === "wlm-open-source" && typeof file === "string" && file && Number.isInteger(line) && line > 0) {
+        revealPane("latex");
+        openSource(file, line);
+      }
       if (type === "wlm-compile" && viewerHooks.compile) viewerHooks.compile();
     }
     if (frame && e.source === frame.contentWindow && e.data &&
@@ -339,7 +358,7 @@ export function wireViewer() {
       clearTimeout(view.slow);
       if (view.url) $("#tx-what-label").textContent = view.what;
       sendTheme();
-      if (view.url) frame.contentWindow.postMessage({ type: "wlm-host", claude: true, source: !!viewerHooks.source }, new URL(view.url).origin);
+      sendHost();
     }
   });
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => setTimeout(sendTheme, 50));

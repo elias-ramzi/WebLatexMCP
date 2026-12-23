@@ -248,9 +248,19 @@ const EMBED_CSS = `  :root[data-embed] html, :root[data-embed] body { background
   :root[data-embed] #bar { background: var(--wlm-panel); color: var(--wlm-text);
     box-shadow: inset 0 -1px 0 var(--wlm-line); }
   :root[data-embed] #bar b { color: var(--wlm-text); }
-  :root[data-embed] #msg, :root[data-embed] #zlvl, :root[data-embed] #empty { color: var(--wlm-muted); }
-  :root[data-embed] #bar button, :root[data-embed] #download-pdf {
-    background: var(--wlm-bg); color: var(--wlm-text); border-color: var(--wlm-line); }`;
+  :root[data-embed] #msg, :root[data-embed] #zlvl, :root[data-embed] #pagetotal, :root[data-embed] #empty { color: var(--wlm-muted); }
+  :root[data-embed] #bar button, :root[data-embed] #download-pdf, :root[data-embed] #pageinput {
+    background: var(--wlm-bg); color: var(--wlm-text); border-color: var(--wlm-line); }
+  :root[data-embed] #findbar { background: var(--wlm-panel); color: var(--wlm-text); border-color: var(--wlm-line); }
+  :root[data-embed] #findinput { background: var(--wlm-bg); color: var(--wlm-text); border-color: var(--wlm-line); }
+  :root[data-embed] #findcount { color: var(--wlm-muted); }
+  :root[data-embed] #findbar button { background: var(--wlm-bg); color: var(--wlm-text); border-color: var(--wlm-line); }
+  :root[data-embed] .wlm-outline { background: var(--wlm-panel); color: var(--wlm-text); border-color: var(--wlm-line); }
+  :root[data-embed] .wlm-ohead { background: var(--wlm-panel); color: var(--wlm-muted); border-color: var(--wlm-line); }
+  :root[data-embed] .wlm-ohead button { background: var(--wlm-bg); color: var(--wlm-text); border-color: var(--wlm-line); }
+  :root[data-embed] .wlm-outline-item:hover { background: var(--wlm-bg); }
+  :root[data-embed] .wlm-outline-title, :root[data-embed] .wlm-outline-toggle { color: var(--wlm-text); }
+  :root[data-embed] .wlm-outline-empty { color: var(--wlm-muted); }`;
 
 /**
  * The script half of `EMBED_CSS`, inlined in each page's own script.
@@ -260,8 +270,9 @@ const EMBED_CSS = `  :root[data-embed] html, :root[data-embed] body { background
  * `{type: "wlm-sent", ids, ok, error?}`. The host reads and formats the stored comments.
  *
  * A frame with an editor adds `source: true`: a double-click in the PDF then posts
- * `{type: "wlm-source", page, x, y}`, Ctrl+S posts `{type: "wlm-compile"}`, and the frame may send
- * `{type: "wlm-goto", page, rects}` to show a place.
+ * `{type: "wlm-source", page, x, y}`, clicking a comment's source location posts
+ * `{type: "wlm-open-source", file, line}`, Ctrl+S posts `{type: "wlm-compile"}`, and the frame
+ * may send `{type: "wlm-goto", page, rects}` to show a place.
  */
 const EMBED_JS = `
 let agentHost = null; // the origin of a host with an agent
@@ -283,7 +294,10 @@ if (new URLSearchParams(location.search).get('embed') === '1' && window.parent !
   window.addEventListener('message', (e) => {
     if (e.source !== window.parent || !e.data) return;
     if (e.data.type === 'wlm-host') {
-      if (e.data.source === true) sourceHost = e.origin;
+      if (e.data.source === true) {
+        sourceHost = e.origin;
+        document.documentElement.dataset.source = '';
+      }
       if (e.data.claude !== true) return;
       agentHost = e.origin;
       document.documentElement.dataset.agent = '';
@@ -403,6 +417,8 @@ if (agentHost) onAgent(null);
 
 /** Comment UI CSS (button, note popup, panel) shared by the PDF and document pages. */
 const COMMENT_CSS = `  button.wlm-send { display: none; }
+  button.wlm-open-src { display: none; }
+  :root[data-source] button.wlm-open-src { display: inline-flex; align-items: center; justify-content: center; }
   :root[data-agent] button.wlm-send { display: inline-flex; align-items: center; justify-content: center;
     background: var(--wlm-panel, #292929); color: var(--wlm-text, #fff); border: 1px solid var(--wlm-line, #555);
     border-radius: 4px; padding: 0 6px; cursor: pointer; }
@@ -410,7 +426,53 @@ const COMMENT_CSS = `  button.wlm-send { display: none; }
   :root[data-agent] button.wlm-send:disabled { opacity: .5; cursor: default; }
   :root[data-agent] button.wlm-send.sent { background: none; color: var(--wlm-muted, #aaa); border-color: transparent; }
   :root[data-agent] #askclaude { display: inline-flex; align-items: center; gap: 4px; }
-  #ctoggle.on { background: #2d4a7a; border-color: #3a5f9a; }
+  #ctoggle.on, #findtoggle.on, #outlinetoggle.on { background: #2d4a7a; border-color: #3a5f9a; color: #fff; }
+  #pagewrap { display: inline-flex; align-items: center; gap: 4px; font-variant-numeric: tabular-nums; }
+  #pageinput { width: 34px; height: 20px; box-sizing: border-box; text-align: center;
+    font: 12px system-ui, sans-serif; font-variant-numeric: tabular-nums;
+    color: #ddd; background: #2a2a2a; border: 1px solid #444; border-radius: 4px; padding: 0 3px;
+    appearance: textfield; }
+  #pageinput::-webkit-inner-spin-button, #pageinput::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+  #pageinput:disabled { opacity: .5; }
+  #pagetotal { color: #9aa; white-space: nowrap; font-size: 12px; }
+  #findbar { position: absolute; top: 34px; right: 12px; z-index: 16; display: flex; align-items: center;
+    gap: 5px; padding: 6px 8px; max-width: calc(100vw - 24px); box-sizing: border-box;
+    background: #1e1e1e; color: #ddd; border: 1px solid #444; border-top: none;
+    border-radius: 0 0 6px 6px; box-shadow: 0 4px 12px rgba(0,0,0,.4); font: 12px system-ui, sans-serif; }
+  #findbar[hidden] { display: none; }
+  #findinput { width: 170px; max-width: 40vw; height: 22px; box-sizing: border-box;
+    background: #111; color: #eee; border: 1px solid #444; border-radius: 4px; padding: 0 6px;
+    font: 12px system-ui, sans-serif; }
+  #findinput.not-found { border-color: #d9534f; box-shadow: 0 0 0 1px rgba(217,83,79,.35); }
+  #findcount { color: #9aa; min-width: 42px; text-align: center; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  #findbar button { font: 12px system-ui, sans-serif; color: #ddd; background: #2a2a2a;
+    border: 1px solid #444; border-radius: 4px; padding: 0 6px; height: 22px; cursor: pointer; line-height: 20px; }
+  #findbar button:hover { background: #3a3a3a; }
+  #findcase.on { background: #2d4a7a; border-color: #3a5f9a; color: #fff; }
+  .wlm-outline { position: absolute; top: 34px; left: 0; bottom: 0; width: 260px; max-width: 80vw; z-index: 14;
+    background: #181818; border-right: 1px solid #333; overflow: auto;
+    font: 13px/1.35 system-ui, sans-serif; color: #ddd; }
+  .wlm-outline[hidden] { display: none; }
+  .wlm-ohead { position: sticky; top: 0; z-index: 1; background: #181818; display: flex; align-items: center;
+    justify-content: space-between; gap: 8px; padding: 8px 10px 8px 12px; border-bottom: 1px solid #262626;
+    font: 600 12px system-ui, sans-serif; color: #9aa; text-transform: uppercase; letter-spacing: .04em; }
+  .wlm-ohead button { font: 13px system-ui, sans-serif; color: #ddd; background: #2a2a2a;
+    border: 1px solid #444; border-radius: 4px; padding: 0 6px; height: 20px; cursor: pointer; line-height: 18px; }
+  .wlm-outline-list { list-style: none; margin: 0; padding: 4px 0; }
+  .wlm-outline-list .wlm-outline-list { padding: 0 0 0 14px; }
+  .wlm-outline-item { display: flex; align-items: flex-start; gap: 2px; padding: 1px 6px; }
+  .wlm-outline-item:hover { background: #222; }
+  .wlm-outline-toggle { flex: none; width: 18px; height: 22px; border: none; background: none;
+    color: #9aa; cursor: pointer; padding: 0; font-size: 11px; line-height: 22px; }
+  .wlm-outline-spacer { flex: none; width: 18px; height: 22px; }
+  .wlm-outline-title { flex: 1; min-width: 0; border: none; background: none; color: #ddd;
+    text-align: left; cursor: pointer; padding: 3px 4px; font: 13px/1.35 system-ui, sans-serif;
+    overflow-wrap: anywhere; border-radius: 3px; }
+  .wlm-outline-title:disabled { opacity: .55; cursor: default; }
+  .wlm-outline-title.bold { font-weight: 600; }
+  .wlm-outline-title.italic { font-style: italic; }
+  .wlm-outline-node.collapsed > .wlm-outline-list { display: none; }
+  .wlm-outline-empty { padding: 12px; color: #777; font-size: 12px; }
   .wlm-fab { position: fixed; z-index: 20; display: none; font: 12px system-ui, sans-serif;
     background: #2d4a7a; color: #fff; border: 1px solid #3a5f9a; border-radius: 6px;
     padding: 4px 9px; cursor: pointer; box-shadow: 0 2px 8px rgba(0,0,0,.4); }
@@ -504,8 +566,14 @@ ${COMMENT_CSS}
 <body>
 <div id="bar" class="pdf-bar"><span id="dot"></span><b>${safe}</b><span id="msg">live — reloads on compile</span>
   <span id="tools">
+    <button type="button" id="outlinetoggle" title="Table of contents" aria-label="Table of contents" aria-expanded="false">☰</button>
+    <button type="button" id="findtoggle" title="Find in PDF (Ctrl/⌘+F)" aria-label="Find in PDF" aria-expanded="false"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></button>
     <button id="ctoggle" title="Comments — select PDF text to add one">💬 <span id="ccount">0</span></button>
     ${TOOLBAR_SEND}
+    <span id="pagewrap" title="Jump to page">
+      <input id="pageinput" type="number" min="1" value="" inputmode="numeric" aria-label="Current page" disabled>
+      <span id="pagetotal">/ &mdash;</span>
+    </span>
     <button id="zout" title="Zoom out (⌘/Ctrl -)">&minus;</button>
     <span id="zlvl">—</span>
     <button id="zin" title="Zoom in (⌘/Ctrl +)">+</button>
@@ -513,6 +581,18 @@ ${COMMENT_CSS}
     <a id="download-pdf" href="/p/${encodeURIComponent(id)}/pdf" download="${safe}.pdf"
       title="Download PDF" aria-label="Download PDF" hidden>↓</a>
   </span>
+</div>
+<div id="findbar" role="search" aria-label="Find in PDF" hidden>
+  <input id="findinput" type="text" placeholder="Find in PDF…" autocomplete="off" spellcheck="false" aria-label="Find text">
+  <span id="findcount" aria-live="polite"></span>
+  <button id="findcase" type="button" title="Match case" aria-label="Match case" aria-pressed="false">Aa</button>
+  <button id="findprev" type="button" title="Previous match (Shift+Enter)" aria-label="Previous match">&uarr;</button>
+  <button id="findnext" type="button" title="Next match (Enter)" aria-label="Next match">&darr;</button>
+  <button id="findclose" type="button" title="Close find bar (Esc)" aria-label="Close find bar">&times;</button>
+</div>
+<div id="outline" class="wlm-outline" role="navigation" aria-label="Table of contents" hidden>
+  <div class="wlm-ohead"><span>Contents</span><button id="outlineclose" type="button" title="Close contents" aria-label="Close contents">&times;</button></div>
+  <div id="outlinelist"></div>
 </div>
 <div id="viewerContainer"><div id="viewer" class="pdfViewer"></div></div>
 <div id="citation-preview" role="tooltip" hidden></div>
@@ -549,8 +629,9 @@ const linkService = new pdfjsViewer.PDFLinkService({
   externalLinkTarget: pdfjsViewer.LinkTarget.BLANK,
   externalLinkRel: 'noopener noreferrer',
 });
+const findController = new pdfjsViewer.PDFFindController({ eventBus, linkService });
 const pdfViewer = new pdfjsViewer.PDFViewer({
-  container, viewer: document.getElementById('viewer'), eventBus, linkService,
+  container, viewer: document.getElementById('viewer'), eventBus, linkService, findController,
 });
 linkService.setViewer(pdfViewer);
 
@@ -716,6 +797,7 @@ eventBus.on('pagesinit', () => {
     restore = null;
   }
   refreshZoom();
+  refreshPageCounter();
 });
 
 let cur = null;
@@ -772,6 +854,227 @@ window.addEventListener('keydown', (e) => {
   if (e.key === '=' || e.key === '+') { e.preventDefault(); zoomBy(ZOOM_STEP); }
   else if (e.key === '-') { e.preventDefault(); zoomBy(1 / ZOOM_STEP); }
   else if (e.key === '0') { e.preventDefault(); pdfViewer.currentScaleValue = 'auto'; }
+  else if (!e.altKey && !e.shiftKey && e.key.toLowerCase() === 'f') { e.preventDefault(); openFind(); }
+});
+
+// Page counter / jump input.
+const pageInput = document.getElementById('pageinput');
+const pageTotal = document.getElementById('pagetotal');
+function refreshPageCounter() {
+  const total = pdfViewer.pagesCount || 0;
+  if (!total) {
+    pageInput.value = '';
+    pageInput.disabled = true;
+    pageTotal.textContent = '/ \u2014';
+    return;
+  }
+  pageInput.disabled = false;
+  pageInput.max = String(total);
+  if (document.activeElement !== pageInput) {
+    pageInput.value = String(pdfViewer.currentPageNumber || 1);
+  }
+  pageTotal.textContent = '/ ' + total;
+}
+function jumpToInputPage() {
+  const total = pdfViewer.pagesCount || 0;
+  if (!total) return;
+  const n = Math.trunc(Number(pageInput.value));
+  if (!Number.isFinite(n)) {
+    pageInput.value = String(pdfViewer.currentPageNumber || 1);
+    return;
+  }
+  const clamped = Math.min(total, Math.max(1, n));
+  pdfViewer.currentPageNumber = clamped;
+  pageInput.value = String(clamped);
+}
+eventBus.on('pagechanging', ({ pageNumber }) => {
+  if (document.activeElement !== pageInput) pageInput.value = String(pageNumber);
+});
+pageInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') { e.preventDefault(); jumpToInputPage(); pageInput.blur(); }
+  else if (e.key === 'Escape') {
+    e.preventDefault();
+    e.stopPropagation();
+    pageInput.value = String(pdfViewer.currentPageNumber || 1);
+    pageInput.blur();
+  }
+});
+pageInput.addEventListener('change', jumpToInputPage);
+pageInput.addEventListener('focus', () => pageInput.select());
+
+// In-PDF Find bar backed by pdf.js PDFFindController.
+const findToggle = document.getElementById('findtoggle');
+const findBar = document.getElementById('findbar');
+const findInput = document.getElementById('findinput');
+const findCount = document.getElementById('findcount');
+const findCaseBtn = document.getElementById('findcase');
+const findPrevBtn = document.getElementById('findprev');
+const findNextBtn = document.getElementById('findnext');
+const findCloseBtn = document.getElementById('findclose');
+let findCase = false;
+
+function dispatchFind(type, findPrevious = false) {
+  eventBus.dispatch('find', {
+    source: findBar,
+    type,
+    query: findInput.value,
+    caseSensitive: findCase,
+    entireWord: false,
+    highlightAll: true,
+    findPrevious,
+    matchDiacritics: false,
+  });
+}
+function openFind() {
+  const sel = window.getSelection()?.toString().trim() || '';
+  if (sel && sel.length <= 120 && !sel.includes('\\n')) findInput.value = sel;
+  findBar.hidden = false;
+  findToggle.classList.add('on');
+  findToggle.setAttribute('aria-expanded', 'true');
+  findInput.focus();
+  findInput.select();
+  if (findInput.value) dispatchFind('again', false);
+}
+function closeFind() {
+  if (findBar.hidden) return;
+  findBar.hidden = true;
+  findToggle.classList.remove('on');
+  findToggle.setAttribute('aria-expanded', 'false');
+  findCount.textContent = '';
+  findInput.classList.remove('not-found');
+  eventBus.dispatch('findbarclose', { source: findBar });
+}
+function updateFindCount(matchesCount, state) {
+  if (!findInput.value) {
+    findCount.textContent = '';
+    findInput.classList.remove('not-found');
+    return;
+  }
+  const { current = 0, total = 0 } = matchesCount || {};
+  if (total > 0) {
+    findCount.textContent = current + ' / ' + total;
+    findInput.classList.remove('not-found');
+  } else if (state === pdfjsViewer.FindState.PENDING) {
+    findCount.textContent = '\u2026';
+    findInput.classList.remove('not-found');
+  } else if (state === pdfjsViewer.FindState.NOT_FOUND) {
+    findCount.textContent = '0 / 0';
+    findInput.classList.add('not-found');
+  } else {
+    findCount.textContent = '';
+    findInput.classList.remove('not-found');
+  }
+}
+eventBus.on('updatefindmatchescount', ({ matchesCount }) => updateFindCount(matchesCount, null));
+eventBus.on('updatefindcontrolstate', ({ state, matchesCount }) => updateFindCount(matchesCount, state));
+findToggle.addEventListener('click', () => (findBar.hidden ? openFind() : closeFind()));
+findCloseBtn.addEventListener('click', closeFind);
+findNextBtn.addEventListener('click', () => { if (findInput.value) dispatchFind('again', false); else findInput.focus(); });
+findPrevBtn.addEventListener('click', () => { if (findInput.value) dispatchFind('again', true); else findInput.focus(); });
+findCaseBtn.addEventListener('click', () => {
+  findCase = !findCase;
+  findCaseBtn.setAttribute('aria-pressed', String(findCase));
+  findCaseBtn.classList.toggle('on', findCase);
+  if (findInput.value) dispatchFind('casesensitivitychange', false);
+});
+findInput.addEventListener('input', () => {
+  if (!findInput.value) {
+    findCount.textContent = '';
+    findInput.classList.remove('not-found');
+  }
+  dispatchFind('');
+});
+findInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') { e.preventDefault(); if (findInput.value) dispatchFind('again', e.shiftKey); }
+});
+findBar.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeFind(); }
+});
+
+// Lazy collapsible PDF outline (table of contents) drawer.
+const outlineToggle = document.getElementById('outlinetoggle');
+const outlineDrawer = document.getElementById('outline');
+const outlineList = document.getElementById('outlinelist');
+const outlineClose = document.getElementById('outlineclose');
+let outlineDoc = null;
+const MAX_OUTLINE_DEPTH = 20;
+
+function renderOutlineItems(items, depth) {
+  const ul = document.createElement('ul');
+  ul.className = 'wlm-outline-list';
+  for (const item of items) {
+    const li = document.createElement('li');
+    li.className = 'wlm-outline-node';
+    const row = document.createElement('div');
+    row.className = 'wlm-outline-item';
+    const children = Array.isArray(item.items) && depth < MAX_OUTLINE_DEPTH ? item.items : [];
+    if (children.length) {
+      const tw = document.createElement('button');
+      tw.type = 'button';
+      tw.className = 'wlm-outline-toggle';
+      tw.textContent = '\u25be';
+      tw.setAttribute('aria-expanded', 'true');
+      tw.setAttribute('aria-label', 'Toggle subsection');
+      tw.onclick = () => {
+        const collapsed = li.classList.toggle('collapsed');
+        tw.textContent = collapsed ? '\u25b8' : '\u25be';
+        tw.setAttribute('aria-expanded', String(!collapsed));
+      };
+      row.appendChild(tw);
+    } else {
+      const sp = document.createElement('span');
+      sp.className = 'wlm-outline-spacer';
+      row.appendChild(sp);
+    }
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'wlm-outline-title';
+    if (item.bold) btn.classList.add('bold');
+    if (item.italic) btn.classList.add('italic');
+    btn.textContent = String(item.title || '');
+    if (item.dest) {
+      btn.onclick = () => { void linkService.goToDestination(item.dest).catch(() => {}); };
+    } else {
+      btn.disabled = true;
+    }
+    row.appendChild(btn);
+    li.appendChild(row);
+    if (children.length) li.appendChild(renderOutlineItems(children, depth + 1));
+    ul.appendChild(li);
+  }
+  return ul;
+}
+function setOutlineEmpty(text) {
+  const d = document.createElement('div');
+  d.className = 'wlm-outline-empty';
+  d.textContent = text;
+  outlineList.replaceChildren(d);
+}
+async function loadOutline(doc) {
+  outlineDoc = doc;
+  setOutlineEmpty('Loading\u2026');
+  let items = null;
+  try { items = await doc.getOutline(); } catch { items = null; }
+  if (doc !== pdfViewer.pdfDocument) return;
+  if (!Array.isArray(items) || !items.length) {
+    setOutlineEmpty('No outline');
+    return;
+  }
+  outlineList.replaceChildren(renderOutlineItems(items, 0));
+}
+function setOutline(open) {
+  outlineDrawer.hidden = !open;
+  outlineToggle.classList.toggle('on', open);
+  outlineToggle.setAttribute('aria-expanded', String(open));
+  if (!open) return;
+  const doc = pdfViewer.pdfDocument;
+  if (!doc) setOutlineEmpty('No PDF loaded.');
+  else if (outlineDoc !== doc) void loadOutline(doc);
+}
+outlineToggle.addEventListener('click', () => setOutline(outlineDrawer.hidden));
+outlineClose.addEventListener('click', () => setOutline(false));
+outlineDrawer.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setOutline(false); }
 });
 
 async function load(v) {
@@ -785,6 +1088,8 @@ async function load(v) {
   }).promise;
   pdfViewer.setDocument(doc);
   linkService.setDocument(doc, null);
+  outlineDoc = null;
+  if (!outlineDrawer.hidden) void loadOutline(doc);
 }
 
 async function tick() {
@@ -1184,10 +1489,29 @@ function renderComment(c) {
   num.className = 'wlm-num';
   num.textContent = '#' + c.number;
   loc.append(num, document.createTextNode(' ' + (c.file ? c.file + ':' + c.line : 'page ' + c.page)));
-  loc.title = 'Jump to page ' + c.page;
-  loc.onclick = () => { pdfViewer.currentPageNumber = c.page; };
+  const hasSource = Boolean(typeof c.file === 'string' && c.file && Number.isInteger(c.line) && c.line > 0);
+  loc.title = hasSource && sourceHost
+    ? 'Jump to page ' + c.page + ' and ' + c.file + ':' + c.line
+    : 'Jump to page ' + c.page;
+  const jumpToComment = () => {
+    pdfViewer.currentPageNumber = c.page;
+    if (hasSource && sourceHost) {
+      window.parent.postMessage({ type: 'wlm-open-source', file: c.file, line: c.line }, sourceHost);
+    }
+  };
+  loc.onclick = jumpToComment;
   const acts = document.createElement('span');
   acts.className = 'wlm-acts';
+  if (hasSource) {
+    const srcBtn = document.createElement('button');
+    srcBtn.type = 'button';
+    srcBtn.className = 'wlm-open-src';
+    srcBtn.textContent = '\u2197';
+    srcBtn.title = 'Open ' + c.file + ':' + c.line + ' in editor';
+    srcBtn.setAttribute('aria-label', srcBtn.title);
+    srcBtn.onclick = jumpToComment;
+    acts.append(srcBtn);
+  }
   const editBtn = document.createElement('button');
   editBtn.textContent = '✎'; editBtn.title = 'Edit note';
   const delBtn = document.createElement('button');

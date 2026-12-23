@@ -6,10 +6,24 @@
  */
 
 export type ChatItem =
-  | { k: 'user'; text: string; t: string }
-  | { k: 'cmd'; text: string; t: string }
-  | { k: 'text'; text: string; t: string }
-  | { k: 'thinking'; text: string; t: string }
+  | { k: 'user'; text: string; t: string; parentToolUseId?: string }
+  | { k: 'cmd'; text: string; t: string; parentToolUseId?: string }
+  | {
+      k: 'text';
+      text: string;
+      t: string;
+      agent?: string;
+      model?: string;
+      parentToolUseId?: string;
+    }
+  | {
+      k: 'thinking';
+      text: string;
+      t: string;
+      agent?: string;
+      model?: string;
+      parentToolUseId?: string;
+    }
   | {
       k: 'tool';
       id: string;
@@ -18,9 +32,25 @@ export type ChatItem =
       summary: string;
       input: Record<string, unknown>;
       t: string;
+      agent?: string;
+      model?: string;
+      parentToolUseId?: string;
     }
-  | { k: 'result'; id: string; text: string; error: boolean }
-  | { k: 'note'; text: string; t: string };
+  | {
+      k: 'result';
+      id: string;
+      text: string;
+      error: boolean;
+      durationMs?: number;
+      parentToolUseId?: string;
+    }
+  | { k: 'note'; text: string; t: string; parentToolUseId?: string };
+
+/** Optional metadata stamped onto items produced by {@link itemsFromMessage}. */
+export interface MessageItemMeta {
+  agent?: string;
+  model?: string;
+}
 
 /** Longest text kept of one tool result or one input value; the rest is counted, not stored. */
 export const MAX_RESULT_CHARS = 20_000;
@@ -142,19 +172,38 @@ export interface SdkMessageLike {
 
 /**
  * The items one SDK message adds to the conversation (often none). A subagent's own messages
- * (`parent_tool_use_id` set) are left out: its call shows as one step, with its report as result.
+ * (`parent_tool_use_id` set) are kept with `parentToolUseId` so the UI can nest them inside the
+ * parent tool card.
  */
-export function itemsFromMessage(msg: SdkMessageLike, now = new Date(), agent = 'Claude'): ChatItem[] {
+export function itemsFromMessage(
+  msg: SdkMessageLike,
+  now = new Date(),
+  agent = 'Claude',
+  meta?: MessageItemMeta,
+): ChatItem[] {
   const t = now.toISOString();
-  if (msg.parent_tool_use_id) return [];
+  const parent =
+    typeof msg.parent_tool_use_id === 'string' && msg.parent_tool_use_id
+      ? msg.parent_tool_use_id
+      : undefined;
+  const parentField = parent ? { parentToolUseId: parent } : {};
   if (msg.type === 'assistant') {
     const content = msg.message?.content;
     if (!Array.isArray(content)) return [];
+    const itemAgent = meta?.agent;
+    const itemModel =
+      meta?.model ??
+      (typeof msg.message?.model === 'string' && msg.message.model ? msg.message.model : undefined);
+    const extra = {
+      ...(itemAgent ? { agent: itemAgent } : {}),
+      ...(itemModel ? { model: itemModel } : {}),
+      ...parentField,
+    };
     const out: ChatItem[] = [];
     for (const b of content as Block[]) {
-      if (b?.type === 'text' && b.text?.trim()) out.push({ k: 'text', text: b.text, t });
+      if (b?.type === 'text' && b.text?.trim()) out.push({ k: 'text', text: b.text, t, ...extra });
       else if (b?.type === 'thinking' && b.thinking?.trim()) {
-        out.push({ k: 'thinking', text: b.thinking, t });
+        out.push({ k: 'thinking', text: b.thinking, t, ...extra });
       } else if (b?.type === 'tool_use' && typeof b.id === 'string') {
         out.push({
           k: 'tool',
@@ -163,6 +212,7 @@ export function itemsFromMessage(msg: SdkMessageLike, now = new Date(), agent = 
           summary: summarizeToolInput(b.input),
           input: clipInput(b.input),
           t,
+          ...extra,
         });
       }
     }
@@ -179,6 +229,7 @@ export function itemsFromMessage(msg: SdkMessageLike, now = new Date(), agent = 
           id: b.tool_use_id,
           text: clip(toolResultText(b.content), MAX_RESULT_CHARS),
           error: b.is_error === true,
+          ...parentField,
         });
       }
     }
@@ -191,10 +242,10 @@ export function itemsFromMessage(msg: SdkMessageLike, now = new Date(), agent = 
       (msg.subtype === 'error_max_turns'
         ? `${agent} stopped: it reached the limit of turns.`
         : msg.result || 'The turn ended with an error.');
-    return [{ k: 'note', text: why, t }];
+    return [{ k: 'note', text: why, t, ...parentField }];
   }
   if (msg.type === 'system' && msg.subtype === 'compact_boundary') {
-    return [{ k: 'note', text: 'The conversation was compacted.', t }];
+    return [{ k: 'note', text: 'The conversation was compacted.', t, ...parentField }];
   }
   return [];
 }

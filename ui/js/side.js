@@ -16,11 +16,15 @@ export const side = {
   justDropped: false,
   /** @type {(id: string) => void} */ onOpen: () => {},
   /** @type {() => Promise<void>} */ refresh: async () => {},
-  /** @type {((id: string, name: string) => void) | null} the ⋯ menu's Reset conversation */ resetPaper: null,
+  /** @type {(id: string, name: string) => void} */ resetPaper: null,
+  /** @type {((p: any) => void) | null} */ openProjectSettings: null,
+  /** @type {((id: string, name: string) => void) | null} */ openArchives: null,
 };
 (() => {
   const c = sideStore("closed");
   if (Array.isArray(c)) c.forEach((n) => side.closed.add(n));
+  const savedLabel = sideStore("filter-label");
+  if (typeof savedLabel === "string" && savedLabel) side.label = savedLabel;
   if (sideStore("off") === true) document.body.classList.add("side-off");
 })();
 
@@ -165,9 +169,23 @@ export function renderSide() {
   side.key = key;
   $("#s-labels").replaceChildren(...st.labels.map((/** @type {string} */ l) => labelChip(l, side.label === l, () => {
     side.label = side.label === l ? null : l;
+    sideStore("filter-label", side.label);
     side.key = "";
     renderSide();
   })));
+  const lb = $("#legacy-banner");
+  if (lb) {
+    const legacy = st.legacyWorkspaceRoot;
+    const dismissed = legacy && sideStore("legacy-dismissed") === legacy;
+    lb.hidden = !legacy || dismissed;
+    if (!lb.hidden) {
+      lb.replaceChildren(
+        h("div", { class: "small" }, "Legacy workspace found: ", h("code", {}, legacy)),
+        h("div", { class: "small" }, "Run ", h("code", {}, "web-latex-mcp migrate-workspace " + JSON.stringify(legacy))),
+        h("button", { type: "button", class: "ghost small", onclick: () => { sideStore("legacy-dismissed", legacy); lb.hidden = true; } }, "Dismiss"),
+      );
+    }
+  }
   const filtering = !!f || !!side.label;
   const shown = st.papers.filter((/** @type {any} */ p) => matches(p, f));
   const groupIds = new Set(st.groups.map((/** @type {any} */ g) => g.id));
@@ -295,7 +313,13 @@ export function paperMenu(p, anchor) {
     rows.push(
       item(p.codeDir ? "Code repo…" : "Link code repo…", () => { closeMenu(); linkCodeRepo(p); }, "", "L"),
     );
+    if (side.openProjectSettings) {
+      rows.push(item("Project settings…", () => { closeMenu(); side.openProjectSettings?.(p); }, "", "S"));
+    }
     rows.push(h("hr", {}));
+    if (side.openArchives) {
+      rows.push(item("Previous conversations…", () => { closeMenu(); side.openArchives?.(p.id, paperTitle(p)); }, "", "H"));
+    }
     if (side.resetPaper) {
       rows.push(item("Reset conversation…", () => { closeMenu(); side.resetPaper?.(p.id, paperTitle(p)); }, "", "N"));
     }
@@ -326,7 +350,7 @@ function paperDetails(p) {
   if (!p.cloned) add("On disk", paperPlace(p));
   add("Group", g && g.name);
   add("Labels", p.labels.join(", "));
-  add("Claude", STATUS_TEXT[/** @type {keyof typeof STATUS_TEXT} */ (p.status)]);
+  add("Agent", STATUS_TEXT[/** @type {keyof typeof STATUS_TEXT} */ (p.status)]);
   if (r) {
     add("Model", r.model);
     if (r.context) add("Context", r.context.window > 0
@@ -363,17 +387,19 @@ export async function renamePaper(p) {
   papersOp({ op: "set", paper: p.id, title: t.trim() || null });
 }
 
-/** Open the in-app folder explorer to link (or unlink) a paper's code/experiments repo. @param {any} p */
-export function linkCodeRepo(p) {
+/** Reusable in-app folder explorer (#repo-dlg).
+ * @param {{ title: string, initial?: string, saveLabel?: string, onSave: (chosen: string) => Promise<void>, onUnlink?: () => Promise<void> }} opts */
+function openFolderPicker(opts) {
   const dlg = $("#repo-dlg"), pathIn = $("#rp-path"), filterIn = $("#rp-filter"), hiddenChk = $("#rp-hidden");
   const list = $("#rp-list"), curEl = $("#rp-cur"), errEl = $("#rp-err");
   const upBtn = $("#rp-up"), homeBtn = $("#rp-home"), goBtn = $("#rp-go");
   const unlinkBtn = $("#rp-unlink"), cancelBtn = $("#rp-cancel"), saveBtn = $("#rp-save");
-  $("#rp-title").textContent = "Link code repo for " + paperTitle(p);
-  unlinkBtn.hidden = !p.codeDir;
+  $("#rp-title").textContent = opts.title;
+  saveBtn.textContent = opts.saveLabel || "Select folder";
+  unlinkBtn.hidden = !opts.onUnlink;
   filterIn.value = "";
   errEl.textContent = "";
-  let current = p.codeDir || "";
+  let current = opts.initial || "";
   /** @type {string | null} */
   let parent = null;
   let home = "";
@@ -447,19 +473,16 @@ export function linkCodeRepo(p) {
   cancelBtn.onclick = close;
   unlinkBtn.onclick = async () => {
     close();
-    await papersOp({ op: "set", paper: p.id, codeDir: null }, "Unlinked code repo");
+    if (opts.onUnlink) await opts.onUnlink();
   };
   saveBtn.onclick = async () => {
     const chosen = (pathIn.value.trim() || current).trim();
     if (!chosen) return;
-    if (chosen === (p.codeDir || null)) { close(); return; }
     saveBtn.disabled = true;
     errEl.textContent = "";
     try {
-      await api("POST", "/api/papers", { op: "set", paper: p.id, codeDir: chosen });
+      await opts.onSave(chosen);
       close();
-      flash("Linked code repo (next turn starts in it)", 3500);
-      await side.refresh();
     } catch (e) {
       errEl.textContent = /** @type {Error} */ (e).message;
     } finally {
@@ -468,6 +491,22 @@ export function linkCodeRepo(p) {
   };
   if (!dlg.open) dlg.showModal();
   browse(current, true);
+}
+
+/** Open the in-app folder explorer to link (or unlink) a paper's code/experiments repo. @param {any} p */
+export function linkCodeRepo(p) {
+  openFolderPicker({
+    title: "Link code repo for " + paperTitle(p),
+    initial: p.codeDir || "",
+    saveLabel: "Link this folder",
+    onUnlink: p.codeDir ? () => papersOp({ op: "set", paper: p.id, codeDir: null }, "Unlinked code repo") : undefined,
+    onSave: async (chosen) => {
+      if (chosen === (p.codeDir || null)) return;
+      await api("POST", "/api/papers", { op: "set", paper: p.id, codeDir: chosen });
+      flash("Linked code repo (next turn starts in it)", 3500);
+      await side.refresh();
+    },
+  });
 }
 
 /** @param {any} g @param {Element} anchor */
@@ -662,18 +701,27 @@ export function openAdd() {
       b.setAttribute("aria-selected", String(b.dataset.kind === k));
     });
     $("#add-git-row").hidden = k !== "git";
+    $("#add-branch-row").hidden = k !== "git";
     $("#add-path-row").hidden = k !== "local";
   };
   seg.forEach((/** @type {HTMLElement} */ b) => { b.onclick = () => setKind(b.dataset.kind || "git"); });
   setKind("git");
-  ["#add-git", "#add-path", "#add-id", "#add-root"].forEach((s) => { $(s).value = ""; });
+  ["#add-git", "#add-path", "#add-branch", "#add-id", "#add-root"].forEach((s) => { $(s).value = ""; });
+  $("#add-browse").onclick = () => {
+    openFolderPicker({
+      title: "Choose a paper folder",
+      initial: $("#add-path").value.trim(),
+      saveLabel: "Use this folder",
+      onSave: async (chosen) => { $("#add-path").value = chosen; $("#add-path").focus(); },
+    });
+  };
   $("#add-err").textContent = "";
   $("#add-cancel").onclick = () => dlg.close();
   $("#add-form").onsubmit = async (/** @type {Event} */ e) => {
     e.preventDefault();
     if ($("#add-go").disabled) return;
     const body = {
-      ...(kind === "git" ? { gitUrl: $("#add-git").value } : { path: $("#add-path").value }),
+      ...(kind === "git" ? { gitUrl: $("#add-git").value, branch: $("#add-branch").value } : { path: $("#add-path").value }),
       project: $("#add-id").value, rootFile: $("#add-root").value,
     };
     $("#add-go").disabled = true;

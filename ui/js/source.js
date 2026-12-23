@@ -6,7 +6,7 @@
 import { $, h, api, flash, menuInit, menuOpen, menuClose, sideStore, ICONS } from "./dom.js";
 import { isPaneVisible, revealPane, closePane } from "./layout.js";
 import { chatSay } from "./chat.js";
-import { selectionMessage } from "./comments.js";
+import { selectionMessage, openComments } from "./comments.js";
 import { viewerHooks, showInPdf, sourceAt } from "./viewer.js";
 
 const SAVE_AFTER = 900, SAVE_AT_LEAST = 6000, FOLLOW = 2000;  // ms: after the last key, while typing on, looking for changes
@@ -29,9 +29,36 @@ const src = {
   gen: 0,
   jump: 0,
   closedJump: 0,
+  /** @type {any[]} */ comments: [],
+  commentsGen: 0,
   tabKey: "",
 };
-const cx = { running: false, again: false, /** @type {any[]} */ errors: [], timer: /** @type {any} */ (0) };
+/** Hooks wired by other UI modules (chat, references, search). */
+export const sourceHooks = {
+  /** @type {((text: string) => void) | null} */ askAgent: null,
+  /** @type {((key?: string) => void) | null} */ openRefs: null,
+  /** @type {((key: string) => void) | null} */ searchLabel: null,
+};
+const cx = {
+  running: false,
+  again: false,
+  /** @type {any[]} */ errors: [],
+  /** @type {any[]} */ warnings: [],
+  /** @type {string[]} */ missingPackages: [],
+  /** @type {any} */ lastResult: null,
+  warningsOpen: false,
+  timer: /** @type {any} */ (0),
+};
+const WARN_KINDS = [
+  ["undefined-cite", "Undefined citations"],
+  ["undefined-ref", "Undefined references"],
+  ["overfull", "Overfull boxes"],
+  ["underfull", "Underfull boxes"],
+  ["rerun", "Rerun needed"],
+  ["package", "Package/class"],
+  ["other", "Other"],
+];
+const escapeRe = (/** @type {string} */ s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 /** CodeMirror, loaded the first time the tab is opened. @type {any} */
 let cm = null;
 /** @type {any} */
@@ -68,10 +95,17 @@ export function showSource(paper) {
   src.jump++;
   src.paper = paper;
   src.files = [];
+  src.comments = [];
+  src.commentsGen++;
   src.tabs = paper ? paperTabs(paper) : null;
   src.cur = null;
   cx.errors = [];
+  cx.warnings = [];
+  cx.missingPackages = [];
+  cx.lastResult = null;
+  cx.warningsOpen = false;
   $("#cx-out").hidden = true;
+  $("#cx-out").style.background = "";
   $("#cx-btn").hidden = !paper;
   if (src.ed) src.ed.setState(cm.EditorState.create({ doc: "" }));
   status();
@@ -155,6 +189,7 @@ async function openDefault() {
     // Restore remembered tabs directly. The file list may be capped, so absence from it
     // is not a reason to silently close a tab at the next page load.
     if (tabs.tabs.length) {
+      if (!src.files.length) listFiles().catch(() => {});
       const pick = tabs.active && tabs.tabs.includes(tabs.active) ? tabs.active : tabs.tabs[0];
       await openSource(pick, tabs.active === pick && !tabs.open.has(pick) ? tabs.line : undefined, false);
       return;
@@ -217,6 +252,7 @@ export async function openSource(path, line, focus = true, select = true) {
     remember(f);
     status();
     follow();
+    loadCommentMarkers(paper);
   } catch (e) {
     if (select && gen === src.gen) { status(/** @type {Error} */ (e).message); flash(/** @type {Error} */ (e).message, 8000); }
   }
@@ -438,10 +474,35 @@ function status(none) {
     : f.saving ? "saving…" : isDirty(f) ? "unsaved" : "saved";
   at.title = f ? f.readOnly || f.error : "";
   const note = $("#src-note");
-  if (!f || !f.conflict) { note.hidden = true; note.replaceChildren(); note._for = null; return; }
+  if (!f) { note.hidden = true; note.style.background = ""; note.replaceChildren(); note._for = null; return; }
+  if (!f.conflict) {
+    const fileComments = fileCommentMarkers(f.path);
+    if (!fileComments.length) { note.hidden = true; note.style.background = ""; note.replaceChildren(); note._for = null; return; }
+    const key = "comments:" + f.path + ":" + JSON.stringify(fileComments.map((c) => [c.id, c.line, c.note]));
+    if (note._for === key) return;
+    note._for = key;
+    note.hidden = false;
+    note.style.background = "var(--soft)";
+    const count = fileComments.length;
+    note.replaceChildren(
+      h("div", { class: "cx-head" },
+        h("span", {}, count + " open PDF comment" + (count === 1 ? "" : "s") + " in " + f.path),
+        h("button", { type: "button", class: "ghost", title: "Jump to the first comment in the PDF",
+          onclick: () => jumpToPdfLine(f.path, fileComments[0].line) }, "Show in PDF")),
+      h("ul", { style: "margin:4px 0 0;padding:0;list-style:none" }, ...fileComments.slice(0, 10).map((c) =>
+        h("li", { style: "padding:1px 0;overflow-wrap:anywhere" },
+          h("button", { type: "button", class: "ghost", style: "padding:0 5px;font:.75rem/1.5 var(--term-font)",
+            onclick: () => goLine(c.line) }, "L" + c.line),
+          " #" + c.number + " " + c.note.trim(),
+          " ",
+          h("button", { type: "button", class: "ghost", style: "padding:0 5px;font:.75rem/1.5 var(--ui-font)",
+            title: "Open in PDF", onclick: () => jumpToPdfLine(f.path, c.line) }, "↗ PDF")))));
+    return;
+  }
   if (note._for === f.conflict) return;
   note._for = f.conflict;
   note.hidden = false;
+  note.style.background = "";
   const c = f.conflict, more = c.conflictsOmitted ? " (and " + c.conflictsOmitted + " more)" : "";
   note.replaceChildren(
     h("div", {}, "You and Claude (or another program) changed the same lines. Nothing is saved until you choose; the rest of both is kept."),
@@ -470,7 +531,11 @@ export async function compile() {
     }
     const r = await api("POST", "/api/compile", { paper });
     if (paper !== src.paper) return;
-    cx.errors = r.errors;
+    cx.errors = Array.isArray(r.errors) ? r.errors : [];
+    cx.warnings = Array.isArray(r.warningItems) ? r.warningItems : [];
+    cx.missingPackages = Array.isArray(r.missingPackages) ? r.missingPackages : [];
+    cx.lastResult = r;
+    cx.warningsOpen = false;
     results(r);
     diagnose();
     if (r.success) {
@@ -490,33 +555,229 @@ export async function compile() {
   }
 }
 
+/** @param {any} r @returns {string} */
+function buildFixPrompt(r) {
+  const missing = Array.isArray(r.missingPackages) ? r.missingPackages.filter((/** @type {any} */ p) => typeof p === "string" && p) : [];
+  const errs = Array.isArray(r.errors) ? r.errors : [];
+  const warns = Array.isArray(r.warningItems) ? r.warningItems : [];
+  const parts = [];
+  if (!r.success || errs.length) {
+    parts.push("The compile failed. Please find out why and fix it, then compile again.");
+  } else {
+    parts.push("The compile succeeded with issues. Please review and fix them, then compile again.");
+  }
+  if (missing.length) parts.push("Missing packages: " + missing.join(", "));
+  if (errs.length) {
+    const shown = errs.slice(0, 5).map((/** @type {any} */ e) => (e.file && e.line ? e.file + ":" + e.line + ": " : "") + e.message);
+    parts.push("Errors:\n- " + shown.join("\n- "));
+  }
+  if (warns.length) {
+    const total = warns.length + (Number.isFinite(r.warningsOmitted) ? r.warningsOmitted : 0);
+    const shown = warns.slice(0, 5).map((/** @type {any} */ w) => (w.file && w.line ? w.file + ":" + w.line + ": " : "") + w.message);
+    parts.push("Warnings (" + total + "):\n- " + shown.join("\n- "));
+  }
+  return parts.join("\n\n");
+}
+
 /** @param {any} r */
 function results(r) {
   const out = $("#cx-out");
-  out.hidden = r.success && !r.errors.length;
-  if (out.hidden) return;
-  const n = r.errors.length + r.errorsOmitted;
-  out.replaceChildren(
-    h("div", { class: "cx-head" }, h("b", {}, (r.success ? "Compiled, with " : "The compile failed: ") +
-      (n ? n + (n === 1 ? " error" : " errors") : "no PDF, and no error in the log")),
-      h("button", { type: "button", class: "ghost", title: "Ask this paper's Claude to fix them",
-        onclick: () => say("The compile fails. Please find out why and fix it, then compile again.") }, "Ask Claude"),
+  const errors = Array.isArray(r.errors) ? r.errors : [];
+  const errorsOmitted = Number.isFinite(r.errorsOmitted) ? r.errorsOmitted : 0;
+  const warnings = Array.isArray(r.warningItems) ? r.warningItems : [];
+  const warningsOmitted = Number.isFinite(r.warningsOmitted) ? r.warningsOmitted : 0;
+  const missing = Array.isArray(r.missingPackages) ? r.missingPackages.filter((/** @type {any} */ p) => typeof p === "string" && p) : [];
+  const errCount = errors.length + errorsOmitted;
+  const warnCount = warnings.length + warningsOmitted;
+  const hasErrors = !r.success || errCount > 0;
+  out.hidden = r.success && errCount === 0 && warnCount === 0 && missing.length === 0;
+  if (out.hidden) { out.style.background = ""; return; }
+  out.style.background = hasErrors ? "" : "var(--warn-bg)";
+
+  const title = !r.success
+    ? "The compile failed: " + (errCount ? errCount + (errCount === 1 ? " error" : " errors") : "no PDF, and no error in the log") +
+      (warnCount ? ", " + warnCount + (warnCount === 1 ? " warning" : " warnings") : "")
+    : errCount
+      ? "Compiled, with " + errCount + (errCount === 1 ? " error" : " errors") +
+        (warnCount ? ", " + warnCount + (warnCount === 1 ? " warning" : " warnings") : "")
+      : missing.length
+        ? "Compiled, with " + missing.length + " missing package" + (missing.length === 1 ? "" : "s") +
+          (warnCount ? ", " + warnCount + (warnCount === 1 ? " warning" : " warnings") : "")
+        : "Compiled with " + warnCount + (warnCount === 1 ? " warning" : " warnings");
+
+  /** @type {Map<string, any[]>} */
+  const byKind = new Map();
+  for (const w of warnings) {
+    const k = typeof w.kind === "string" && WARN_KINDS.some(([id]) => id === w.kind) ? w.kind : "other";
+    let list = byKind.get(k);
+    if (!list) { list = []; byKind.set(k, list); }
+    list.push(w);
+  }
+  const summaryParts = WARN_KINDS
+    .filter(([k]) => byKind.has(k))
+    .map(([k, label]) => label + ": " + (byKind.get(k)?.length || 0));
+  if (warningsOmitted > 0) summaryParts.push("+" + warningsOmitted + " omitted");
+
+  const askFix = () => {
+    const msg = buildFixPrompt(r);
+    if (sourceHooks.askAgent) sourceHooks.askAgent(msg);
+    else say(msg);
+  };
+
+  /** @type {any[]} */
+  const children = [
+    h("div", { class: "cx-head" },
+      h("b", {}, title),
+      warnCount ? h("button", { type: "button", class: "ghost", "aria-expanded": String(cx.warningsOpen),
+        onclick: () => { cx.warningsOpen = !cx.warningsOpen; results(r); } },
+      cx.warningsOpen ? "Hide warnings" : "Warnings (" + warnCount + ")") : null,
+      h("button", { type: "button", class: "ghost", title: "Ask the agent to fix compile issues",
+        onclick: askFix }, "Ask agent to fix"),
       h("button", { type: "button", class: "ghost", "aria-label": "Hide", onclick: () => { out.hidden = true; } }, "✕")),
-    ...(!n && r.hint ? [h("div", { class: "cx-hint" }, r.hint)] : []),
-    h("ul", {}, ...r.errors.slice(0, 20).map((/** @type {any} */ e) => h("li", {},
-      e.file && e.line
-        ? h("button", { type: "button", class: "ghost", onclick: () => openSource(e.file, e.line) }, e.file + ":" + e.line)
-        : null, " " + e.message))));
+  ];
+  if (missing.length) {
+    children.push(h("div", { class: "cx-hint", style: "font-weight:600" },
+      "Missing package" + (missing.length === 1 ? ": " : "s: ") + missing.join(", ")));
+  }
+  if (r.note) children.push(h("div", { class: "cx-hint" }, r.note));
+  if (!errCount && !r.success && r.hint) children.push(h("div", { class: "cx-hint" }, r.hint));
+  if (errors.length) {
+    const moreErr = Math.max(0, errors.length - 20) + errorsOmitted;
+    children.push(h("ul", {},
+      ...errors.slice(0, 20).map((/** @type {any} */ e) => h("li", {},
+        e.file && e.line
+          ? h("button", { type: "button", class: "ghost", onclick: () => openSource(e.file, e.line) }, e.file + ":" + e.line)
+          : null, " " + e.message)),
+      moreErr ? h("li", { style: "color:var(--muted)" }, "… and " + moreErr + " more error" + (moreErr === 1 ? "" : "s")) : null));
+  }
+  if (warnCount) {
+    if (!cx.warningsOpen) {
+      children.push(h("div", { class: "cx-hint" },
+        h("button", { type: "button", class: "ghost", style: "padding:1px 6px;font-size:.75rem",
+          onclick: () => { cx.warningsOpen = true; results(r); } }, summaryParts.join(" · "))));
+    } else {
+      for (const [k, label] of WARN_KINDS) {
+        const items = byKind.get(k);
+        if (!items || !items.length) continue;
+        children.push(h("div", { class: "cx-hint", style: "font-weight:600;margin-top:6px" }, label + " (" + items.length + ")"));
+        children.push(h("ul", {}, ...items.map((w) => h("li", {},
+          w.file && w.line
+            ? h("button", { type: "button", class: "ghost", style: "color:var(--warn)",
+              onclick: () => openSource(w.file, w.line) }, w.file + ":" + w.line)
+            : null, " " + w.message))));
+      }
+      if (warningsOmitted > 0) {
+        children.push(h("div", { class: "cx-hint", style: "color:var(--muted)" },
+          "… and " + warningsOmitted + " more warning" + (warningsOmitted === 1 ? "" : "s") + " omitted"));
+      }
+    }
+  }
+  out.replaceChildren(...children);
 }
 
-/** The compile's errors on the lines of the file shown. */
+/** @param {string} path @returns {any[]} */
+function fileCommentMarkers(path) {
+  return src.comments.filter((c) => c.file === path && Number.isInteger(c.line) && c.line > 0);
+}
+
+/** Fetch open PDF comments for a paper and refresh inline markers.
+ *  @param {string | null} [paper] */
+export async function loadCommentMarkers(paper = src.paper) {
+  if (!paper) return [];
+  const gen = ++src.commentsGen;
+  try {
+    const r = await fetch("/p/" + encodeURIComponent(paper) + "/comments", { cache: "no-store" });
+    if (!r.ok || paper !== src.paper || gen !== src.commentsGen) return [];
+    const list = openComments(await r.json());
+    if (paper !== src.paper || gen !== src.commentsGen) return [];
+    src.comments = list;
+    diagnose();
+    status();
+    return list;
+  } catch {
+    return [];
+  }
+}
+
+/** @param {string} path @param {number} line */
+async function jumpToPdfLine(path, line) {
+  const paper = src.paper;
+  if (!paper) return;
+  try {
+    revealPane("pdf");
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    await showInPdf(paper, path, line);
+  } catch (e) { flash(/** @type {Error} */ (e).message, 5000); }
+}
+
+/** The compile's errors, warnings, and open PDF comments on the lines of the file shown. */
 function diagnose() {
   const f = src.cur;
   if (!f || !src.ed) return;
   const doc = src.ed.state.doc;
-  src.ed.dispatch(cm.setDiagnostics(src.ed.state, cx.errors
-    .filter((e) => e.file === f.path && e.line >= 1 && e.line <= doc.lines)
-    .map((e) => ({ from: doc.line(e.line).from, to: doc.line(e.line).to, severity: "error", message: e.message }))));
+  /** @type {any[]} */
+  const items = [];
+  for (const e of cx.errors) {
+    if (e.file === f.path && e.line >= 1 && e.line <= doc.lines) {
+      const ln = doc.line(e.line);
+      items.push({ from: ln.from, to: ln.to, severity: "error", message: e.message });
+    }
+  }
+  for (const w of cx.warnings) {
+    if (w.file === f.path && w.line >= 1 && w.line <= doc.lines) {
+      const ln = doc.line(w.line);
+      const prefix = w.kind && w.kind !== "other" ? "[" + w.kind + "] " : "";
+      items.push({ from: ln.from, to: ln.to, severity: "warning", message: prefix + w.message });
+    }
+  }
+  for (const c of fileCommentMarkers(f.path)) {
+    if (c.line >= 1 && c.line <= doc.lines) {
+      const ln = doc.line(c.line);
+      items.push({
+        from: ln.from,
+        to: ln.to,
+        severity: "info",
+        message: "PDF comment #" + c.number + ": " + c.note.trim(),
+        actions: [{
+          name: "Show in PDF",
+          apply: () => { jumpToPdfLine(f.path, c.line); },
+        }],
+      });
+    }
+  }
+  src.ed.dispatch(cm.setDiagnostics(src.ed.state, items));
+}
+
+/** Insert text at the active editor cursor (replacing selection).
+ *  @param {string} text @returns {boolean} */
+export function insertAtCursor(text) {
+  const f = src.cur, view = src.ed;
+  if (!f || !view || f.readOnly || typeof text !== "string") return false;
+  const sel = view.state.selection.main;
+  view.dispatch({
+    changes: { from: sel.from, to: sel.to, insert: text },
+    selection: { anchor: sel.from + text.length },
+    scrollIntoView: true,
+  });
+  view.focus();
+  return true;
+}
+
+/** The active file's path and current text, or null if none is open.
+ *  @returns {{ path: string, text: string } | null} */
+export function getActiveSource() {
+  const f = src.cur;
+  if (!f) return null;
+  return { path: f.path, text: textOf(f) };
+}
+
+/** Formatted error messages from the last compile.
+ *  @returns {string[]} */
+export function getLastCompileErrors() {
+  return cx.errors.map((e) => {
+    const loc = e.file ? e.file + (e.line ? ":" + e.line : "") + ": " : "";
+    return loc + (e.message || "");
+  });
 }
 
 // ---- to the PDF, and from it
@@ -531,7 +792,55 @@ async function toPdf() {
   } catch (e) { flash(/** @type {Error} */ (e).message, 5000); }
 }
 
-/** Ctrl+click on \input{…}: that file. @param {MouseEvent} e @param {any} view */
+/** Given a regex match ending in `{key1,key2}`, return the key under `at`.
+ *  @param {RegExpMatchArray} m @param {number} at @returns {string} */
+function keyAtOffset(m, at) {
+  const full = m[0], list = m[1];
+  const listStart = (m.index || 0) + full.length - 1 - list.length;
+  const rel = Math.max(0, Math.min(list.length, at - listStart));
+  const parts = list.split(",");
+  let cursor = 0;
+  for (const part of parts) {
+    if (rel <= cursor + part.length) return part.trim();
+    cursor += part.length + 1;
+  }
+  return parts[0].trim();
+}
+
+/** Jump to a citation key in the paper's .bib files, or open References. @param {string} key */
+async function followCite(key) {
+  const paper = src.paper, gen = src.gen;
+  if (!paper || !key) return;
+  if (!src.files.length) {
+    try { await listFiles(); } catch { /* fall through */ }
+    if (paper !== src.paper || gen !== src.gen) return;
+  }
+  const bibs = src.files.filter((f) => /\.bib$/i.test(f.path));
+  const needle = new RegExp("^\\s*@\\w+\\s*\\{\\s*" + escapeRe(key) + "\\s*,", "im");
+  const lineOf = (/** @type {string} */ text, /** @type {RegExpMatchArray} */ hit) =>
+    text.slice(0, hit.index).split(/\r?\n/).length;
+  for (const bib of bibs) {
+    const open = src.tabs?.open.get(bib.path);
+    if (!open) continue;
+    const text = textOf(open);
+    const hit = text.match(needle);
+    if (hit) { await openSource(bib.path, lineOf(text, hit)); return; }
+  }
+  for (const bib of bibs) {
+    if (src.tabs?.open.has(bib.path)) continue;
+    try {
+      const r = await api("GET", "/api/file?paper=" + encodeURIComponent(paper) + "&path=" + encodeURIComponent(bib.path));
+      if (paper !== src.paper || gen !== src.gen) return;
+      const hit = typeof r.text === "string" ? r.text.match(needle) : null;
+      if (hit) { await openSource(bib.path, lineOf(r.text, hit)); return; }
+    } catch { /* try next bib file */ }
+  }
+  if (paper !== src.paper || gen !== src.gen) return;
+  if (sourceHooks.openRefs) sourceHooks.openRefs(key);
+  else flash("Citation \"" + key + "\" not found in .bib files.", 3500);
+}
+
+/** Ctrl+click on \input{…}, \cite{…}, or \ref{…}. @param {MouseEvent} e @param {any} view */
 function followInput(e, view) {
   if (!(e.ctrlKey || e.metaKey) || e.button !== 0) return false;
   const pos = view.posAtCoords({ x: e.clientX, y: e.clientY });
@@ -544,6 +853,27 @@ function followInput(e, view) {
     if (!hit) { flash(name + " is not a file of this paper.", 3000); return true; }
     e.preventDefault();
     openSource(hit.path);
+    return true;
+  }
+  for (const m of line.text.matchAll(/\\(?:cite|citep|citet|parencite|autocite)\*?(?:\s*\[[^\]]*\])*\s*\{([^}]*)\}/g)) {
+    if (at < m.index || at > m.index + m[0].length) continue;
+    const key = keyAtOffset(m, at);
+    if (!key) return false;
+    e.preventDefault();
+    followCite(key);
+    return true;
+  }
+  for (const m of line.text.matchAll(/\\(?:ref|eqref|cref|Cref|autoref|pageref)\*?\s*\{([^}]*)\}/g)) {
+    if (at < m.index || at > m.index + m[0].length) continue;
+    const key = keyAtOffset(m, at);
+    if (!key) return false;
+    e.preventDefault();
+    const needle = new RegExp("\\\\label\\s*\\{\\s*" + escapeRe(key) + "\\s*\\}");
+    for (let i = 1; i <= view.state.doc.lines; i++) {
+      if (needle.test(view.state.doc.line(i).text)) { goLine(i); return true; }
+    }
+    if (sourceHooks.searchLabel) sourceHooks.searchLabel(key);
+    else flash("\\label{" + key + "} not found in this file.", 3000);
     return true;
   }
   return false;

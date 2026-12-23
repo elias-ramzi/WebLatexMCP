@@ -13,6 +13,7 @@ import {
   GEMINI_LIVE_API_BASE,
   GEMINI_LIVE_TOOLS,
   MISTRAL_AUDIO_API_BASE,
+  summarizeEditorContextForVoice,
   summarizeHistoryForVoice,
   VoiceError,
   VoiceService,
@@ -95,6 +96,119 @@ describe('VoiceService', () => {
       '## Summary\n\nUpdated `main.tex` with **bold** [link](https://example.com).\n```latex\n\\alpha + \\beta\n```',
     );
     expect(spoken).toBe('Summary Updated main.tex with bold link. (code snippet shown on screen)');
+  });
+
+  it('normalizes LaTeX equations, citations, refs, inline math, and file paths for speech', () => {
+    expect(formatTextForSpeech('Consider $$E = mc^2$$ and \\[a^2 + b^2 = c^2\\].')).toBe(
+      'Consider (equation omitted) and (equation omitted).',
+    );
+
+    expect(
+      formatTextForSpeech(
+        'See \\cite{smith2024}, \\citep[p. 3]{a,b}, \\citet{c}, \\parencite{d}, and \\autocite{e}.',
+      ),
+    ).toBe('See citation, citation, citation, citation, and citation.');
+
+    expect(
+      formatTextForSpeech(
+        'In \\ref{sec:1}, \\eqref{eq:2}, \\cref{fig:3}, and \\Cref{tab:4}.\\label{sec:intro}',
+      ),
+    ).toBe('In reference, reference, reference, and reference.');
+
+    expect(formatTextForSpeech('We set $x_1 = \\frac{a}{b} + \\alpha$ and \\(y^2\\).')).toBe(
+      'We set x 1 = a over b + alpha and y to the 2.',
+    );
+    expect(formatTextForSpeech('Bare \\frac{u}{v} and \\beta with \\textbf{bold} {brace}.')).toBe(
+      'Bare u over v and beta with bold brace.',
+    );
+    // Preserves currency amounts and non-file ratios.
+    expect(formatTextForSpeech('Cost is $5 and $10 for 3/4 of runs.')).toBe(
+      'Cost is $5 and $10 for 3/4 of runs.',
+    );
+    // Simplifies slash file paths without mangling URLs.
+    expect(
+      formatTextForSpeech(
+        'See sections/method.tex:42, /abs/dir/intro.tex:10:2, and figs/plot.pdf (https://example.com/a/b.pdf).',
+      ),
+    ).toBe(
+      'See method.tex line 42, intro.tex line 10, and plot.pdf (https://example.com/a/b.pdf).',
+    );
+    // Keeps snake_case prose identifiers intact outside math.
+    expect(formatTextForSpeech('Called read_file on sections/my_paper.tex.')).toBe(
+      'Called read_file on my_paper.tex.',
+    );
+  });
+
+  it('declares optional answers and mode parameters on answer_permission', () => {
+    const tool = GEMINI_LIVE_TOOLS.find((t) => t.name === 'answer_permission');
+    expect(tool).toBeDefined();
+    expect(tool?.parameters.required).toEqual(['decision']);
+    expect(tool?.parameters.properties).toMatchObject({
+      decision: { type: 'string', enum: ['allow', 'always', 'deny'] },
+      message: { type: 'string' },
+      answers: {
+        type: 'object',
+        additionalProperties: { type: 'string' },
+      },
+      mode: { type: 'string' },
+    });
+    expect(tool?.parameters.properties.mode.description).toContain('acceptEdits');
+    expect(tool?.parameters.properties.mode.description).toContain('bypassPermissions');
+  });
+
+  it('appends bounded, sanitized editorContext to voice system instructions and createGeminiSession', async () => {
+    expect(summarizeEditorContextForVoice(undefined)).toBe('');
+    expect(summarizeEditorContextForVoice({})).toBe('');
+
+    const noErrors = buildVoiceSystemInstruction({
+      paper: 'icml-2026',
+      editorContext: {
+        rootFile: 'main.tex',
+        openFile: 'sections/intro.tex',
+        compileErrors: [],
+      },
+    });
+    expect(noErrors).toContain('Current workspace context:');
+    expect(noErrors).toContain('- Root file: "main.tex"');
+    expect(noErrors).toContain('- Open file: "sections/intro.tex"');
+    expect(noErrors).toContain('- Build status: no compile errors');
+
+    const longErr = 'E'.repeat(260);
+    const errors = [
+      'Undefined control sequence\n\\foo',
+      'Missing $ inserted',
+      'Error 3',
+      'Error 4',
+      longErr,
+      'Error 6 should be omitted',
+    ];
+    let sentInstruction = '';
+    const fetchFn: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === `${GEMINI_LIVE_API_BASE}/interactions`) {
+        const body = JSON.parse(String(init?.body)) as { system_instruction?: string };
+        sentInstruction = body.system_instruction ?? '';
+        return mockResponse({ id: 'inter_ctx' });
+      }
+      if (url.endsWith('/auth_tokens')) return mockResponse({ auth_token: 'tok' });
+      return mockResponse({}, 404);
+    };
+    const svc = new VoiceService({ env: { GEMINI_API_KEY: 'g-key' }, fetchFn });
+    await svc.createGeminiSession({
+      paper: 'icml-2026',
+      editorContext: {
+        rootFile: 'main.tex\nignored',
+        openFile: `sections/${'a'.repeat(200)}.tex`,
+        compileErrors: errors,
+      },
+    });
+    expect(sentInstruction).toContain('Current workspace context:');
+    expect(sentInstruction).toContain('- Root file: "main.tex ignored"');
+    expect(sentInstruction).toContain('…');
+    expect(sentInstruction).toContain('- Compile errors (6): (showing first 5)');
+    expect(sentInstruction).toContain('"Undefined control sequence \\\\foo"');
+    expect(sentInstruction).not.toContain('Error 6 should be omitted');
+    expect(sentInstruction).not.toContain(longErr);
   });
 
   it('creates a Gemini Live v1beta interaction, exchanges WebRTC SDP, and revokes token on close', async () => {

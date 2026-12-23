@@ -66,9 +66,13 @@ function icns(entries) {
 
 await mkdir(out, { recursive: true });
 const sizes = Object.fromEntries(
-  await Promise.all([16, 32, 48, 128, 256, 512].map(async (s) => [s, await png(s)])),
+  await Promise.all([16, 32, 48, 128, 180, 192, 256, 512].map(async (s) => [s, await png(s)])),
 );
+await writeFile(path.join(out, 'icon-180.png'), await png(180, { square: true }));
+await writeFile(path.join(out, 'icon-192.png'), sizes[192]);
 await writeFile(path.join(out, 'icon-256.png'), sizes[256]);
+await writeFile(path.join(out, 'icon-512.png'), sizes[512]);
+await writeFile(path.join(out, 'icon-maskable-512.png'), await png(512, { square: true }));
 await writeFile(
   path.join(out, 'icon.ico'),
   ico([16, 32, 48, 256].map((size) => ({ size, data: sizes[size] }))),

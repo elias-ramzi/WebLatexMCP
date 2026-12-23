@@ -200,12 +200,15 @@ describe('chat items', () => {
       { k: 'result', id: 't2', text: 'boom', error: true },
     ]);
     expect(
-      itemsFromMessage({
-        type: 'assistant',
-        parent_tool_use_id: 'agent-1',
-        message: { content: [{ type: 'text', text: 'inner' }] },
-      }),
-    ).toEqual([]);
+      itemsFromMessage(
+        {
+          type: 'assistant',
+          parent_tool_use_id: 'agent-1',
+          message: { content: [{ type: 'text', text: 'inner' }] },
+        },
+        now,
+      ),
+    ).toEqual([{ k: 'text', text: 'inner', t: now.toISOString(), parentToolUseId: 'agent-1' }]);
   });
 
   it('notes a failed turn, says nothing of a successful one', () => {
@@ -283,6 +286,77 @@ describe('ChatStore', () => {
     );
     await writeFile(path.join(ws, '.ui', 'chats', meta), text);
     expect((await new ChatStore(ws).meta('a')).sessionId).toBeUndefined();
+  });
+
+  it('lists and restores archived conversations safely and reversibly', async () => {
+    const ws = await tmp();
+    const store = new ChatStore(ws);
+    expect(await store.listArchives('p')).toEqual([]);
+
+    await store.append('p', [
+      userItem('First archived message'),
+      { k: 'text', text: 'reply 1', t: 't1' },
+    ]);
+    await store.setMeta('p', { sessionId: 's1', model: 'opus' });
+    await store.reset('p');
+
+    await new Promise((r) => setTimeout(r, 15));
+    await store.append('p', [
+      userItem('Second archived message'),
+      { k: 'text', text: 'reply 2', t: 't2' },
+    ]);
+    await store.setMeta('p', { sessionId: 's2', model: 'opus' });
+    await store.reset('p');
+
+    // Add unrelated / unsafe files that listArchives must ignore.
+    const chatsDir = path.join(ws, '.ui', 'chats');
+    const names = await readdir(chatsDir);
+    const key = names.find((n) => n.endsWith('.json'))!.slice(0, -'.json'.length);
+    await writeFile(
+      path.join(chatsDir, `${key}.bad.stamp.jsonl`),
+      '{"k":"user","text":"x","t":"x"}\n',
+    );
+    await writeFile(
+      path.join(chatsDir, `${key}.not_valid.jsonl`),
+      '{"k":"user","text":"x","t":"x"}\n',
+    );
+    await writeFile(path.join(chatsDir, `${'0'.repeat(24)}.2026-01-01T00-00-00-000Z.jsonl`), '');
+
+    const archives = await store.listArchives('p');
+    expect(archives).toHaveLength(2);
+    expect(archives[0]?.preview).toBe('Second archived message');
+    expect(archives[1]?.preview).toBe('First archived message');
+    expect(archives[0]!.stamp > archives[1]!.stamp).toBe(true);
+    expect(archives[0]!.size).toBeGreaterThan(0);
+
+    // Invalid stamps and missing archives are rejected.
+    await expect(store.restoreArchive('p', '../etc')).rejects.toThrow(/Invalid archive/);
+    await expect(store.restoreArchive('p', '2026.01.01')).rejects.toThrow(/Invalid archive/);
+    await expect(store.restoreArchive('p', '')).rejects.toThrow(/Invalid archive/);
+    await expect(store.restoreArchive('p', '2020-01-01T00-00-00-000Z')).rejects.toThrow(
+      /No such archived/,
+    );
+
+    // Add a live conversation, then restore the first archive — live log is backed up.
+    await store.append('p', [userItem('Current live message')]);
+    await store.setMeta('p', { sessionId: 's3', model: 'sonnet' });
+    const before = await store.read('p');
+    await new Promise((r) => setTimeout(r, 15));
+    await store.restoreArchive('p', archives[1]!.stamp);
+
+    const after = await store.read('p', before.next, before.epoch);
+    expect(after.restart).toBe(true);
+    expect(after.items).toHaveLength(2);
+    expect(after.items[0]).toMatchObject({ k: 'user', text: 'First archived message' });
+    expect((await store.meta('p')).sessionId).toBeUndefined();
+    expect((await store.meta('p')).model).toBe('sonnet');
+
+    const afterArchives = await store.listArchives('p');
+    expect(afterArchives).toHaveLength(2);
+    expect(afterArchives.map((a) => a.preview)).toEqual([
+      'Current live message',
+      'Second archived message',
+    ]);
   });
 });
 

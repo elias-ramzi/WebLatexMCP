@@ -69,6 +69,12 @@ export const ICONS = {
   chevDown: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>',
   stopSpeak: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>',
   close: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>',
+  expand: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4H4v5M15 4h5v5M9 20H4v-5M15 20h5v-5"/></svg>',
+  collapse: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h5V4M20 9h-5V4M4 15h5v5M20 15h-5v5"/></svg>',
+  search: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>',
+  outline: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M8 12h12M8 18h12M4 12h.01M4 18h.01"/></svg>',
+  book: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4.5A1.5 1.5 0 0 1 6.5 3H19v16H6.5A1.5 1.5 0 0 0 5 20.5z"/><path d="M5 20.5A1.5 1.5 0 0 0 6.5 22H19"/></svg>',
+  branch: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="5.5" r="2.2"/><circle cx="6" cy="18.5" r="2.2"/><circle cx="18" cy="7.5" r="2.2"/><path d="M6 7.7v8.6M18 9.7v1.3a4 4 0 0 1-4 4H6"/></svg>',
 };
 export function fillIcons(root = document) {
   root.querySelectorAll("[data-icon]").forEach((el) => {
@@ -100,16 +106,34 @@ export function dot(kind, square) {
   return svg;
 }
 
-/** @param {string} method @param {string} path @param {any} [body] @returns {Promise<any>} */
-export async function api(method, path, body) {
+/** @param {string} method @param {string} path @param {any} [body] @param {{ timeoutMs?: number, signal?: AbortSignal }} [extra] @returns {Promise<any>} */
+export async function api(method, path, body, extra) {
+  const timeoutMs = extra?.timeoutMs ?? (/\/api\/(compile|sync|push|register|doctor|voice|references)/.test(path) ? 180_000 : 30_000);
+  const ctrl = new AbortController();
+  const onOuterAbort = () => ctrl.abort(extra?.signal?.reason);
+  if (extra?.signal) {
+    if (extra.signal.aborted) ctrl.abort(extra.signal.reason);
+    else extra.signal.addEventListener("abort", onOuterAbort, { once: true });
+  }
+  const timer = timeoutMs > 0 ? setTimeout(() => ctrl.abort(new DOMException("Request timed out.", "TimeoutError")), timeoutMs) : null;
   /** @type {RequestInit & { headers: Record<string, string> }} */
-  const opts = { method, cache: "no-store", headers: { "X-WLM-Token": TOKEN } };
+  const opts = { method, cache: "no-store", signal: ctrl.signal, headers: { "X-WLM-Token": TOKEN } };
   if (body !== undefined) { opts.headers["Content-Type"] = "application/json"; opts.body = JSON.stringify(body); }
-  const r = await fetch(path, opts);
-  let data = null;
-  try { data = await r.json(); } catch (e) { data = { error: "HTTP " + r.status }; }
-  if (!r.ok || data.error) throw new Error(data.error || ("HTTP " + r.status));
-  return data;
+  try {
+    const r = await fetch(path, opts);
+    let data = null;
+    try { data = await r.json(); } catch (e) { data = { error: "HTTP " + r.status }; }
+    if (!r.ok || data.error) throw new Error(data.error || ("HTTP " + r.status));
+    return data;
+  } catch (e) {
+    if (e instanceof DOMException && e.name === "AbortError" && ctrl.signal.reason?.name === "TimeoutError") {
+      throw new Error("The server took too long to answer (" + Math.round(timeoutMs / 1000) + " s).");
+    }
+    throw e;
+  } finally {
+    if (timer) clearTimeout(timer);
+    if (extra?.signal) extra.signal.removeEventListener("abort", onOuterAbort);
+  }
 }
 
 /**

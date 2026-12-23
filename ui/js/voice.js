@@ -15,6 +15,7 @@ import { chat, chatSay, interrupt, answerAsk } from "./chat.js";
 import { openApiKeys } from "./settings.js";
 
 /** @typedef {"gemini" | "mistral"} VoiceProvider */
+/** @typedef {"low" | "normal" | "high"} VadSensitivity */
 /** @typedef {"off" | "connecting" | "listening" | "recording" | "transcribing" | "thinking" | "speaking" | "working" | "waiting" | "error"} VoicePhase */
 /** @typedef {{ id: string, lastSegmentId?: string, role: "user" | "model" | "status", committed: string, interim: string, text: string, live: boolean, spokenChars?: number, fromClientPreview?: boolean, hasServerTranscript?: boolean }} TranscriptTurn */
 
@@ -23,6 +24,11 @@ const VAD_BARGE_RMS = 0.055;
 const VAD_SILENCE_MS = 1100;
 const VAD_MIN_SPEECH_MS = 320;
 const VAD_MAX_UTTERANCE_MS = 28000;
+const VAD_SENSITIVITIES = [
+  { id: /** @type {VadSensitivity} */ ("low"), label: "Low", mult: 1.6 },
+  { id: /** @type {VadSensitivity} */ ("normal"), label: "Normal", mult: 1.0 },
+  { id: /** @type {VadSensitivity} */ ("high"), label: "High", mult: 0.65 },
+];
 const ICE_WAIT_MS = 1500;
 const MAX_SPOKEN_FORWARD = 2800;
 const MAX_VISIBLE_TURNS = 24;
@@ -31,6 +37,12 @@ const VOICE_LANGUAGES = [
   { id: "fr-FR", label: "Français" },
 ];
 const textDecoder = typeof TextDecoder !== "undefined" ? new TextDecoder() : null;
+
+/** Optional hooks supplied by `app.js`/`source.js` so voice can read live editor context without circular imports. */
+export const voiceHooks = {
+  /** @type {(() => { rootFile?: string, openFile?: string, compileErrors?: string[] } | null | undefined) | null} */
+  getEditorContext: null,
+};
 
 export const voice = {
   active: false,
@@ -70,6 +82,7 @@ export const voice = {
   reconnecting: false,
   starting: false,
   popOpen: false,
+  pttHeld: false,
   /** @type {string} */ lastAgentStatus: "off",
 };
 
@@ -116,6 +129,43 @@ function savedVoiceLanguage() {
 function savedVoiceRate() {
   const r = Number(sideStore("voice-rate"));
   return r === 0.8 || r === 1 || r === 1.25 || r === 1.5 ? r : 1;
+}
+
+/** Saved push-to-talk mode (default: false = hands-free). @returns {boolean} */
+function savedPushToTalk() {
+  return sideStore("voice-ptt") === true;
+}
+
+/** Saved VAD sensitivity preset (default: "normal"). @returns {VadSensitivity} */
+function savedVadSensitivity() {
+  const v = sideStore("voice-vad-sens");
+  return v === "low" || v === "high" ? v : "normal";
+}
+
+/** Effective VAD start threshold adjusted by the saved mic sensitivity preset. @returns {number} */
+function vadStartThreshold() {
+  const sens = savedVadSensitivity();
+  const entry = VAD_SENSITIVITIES.find((s) => s.id === sens);
+  return VAD_START_RMS * (entry ? entry.mult : 1.0);
+}
+
+/** Collect optional editor context from `voiceHooks.getEditorContext`, if registered. */
+function collectEditorContext() {
+  if (typeof voiceHooks.getEditorContext !== "function") return undefined;
+  try {
+    const raw = voiceHooks.getEditorContext();
+    if (!raw || typeof raw !== "object") return undefined;
+    /** @type {{ rootFile?: string, openFile?: string, compileErrors?: string[] }} */
+    const ctx = {};
+    if (typeof raw.rootFile === "string" && raw.rootFile.trim()) ctx.rootFile = raw.rootFile.trim();
+    if (typeof raw.openFile === "string" && raw.openFile.trim()) ctx.openFile = raw.openFile.trim();
+    if (Array.isArray(raw.compileErrors)) {
+      ctx.compileErrors = raw.compileErrors.filter((e) => typeof e === "string" && e.trim());
+    }
+    return Object.keys(ctx).length ? ctx : undefined;
+  } catch (e) {
+    return undefined;
+  }
 }
 
 /** @param {VoiceProvider} prov */
@@ -315,7 +365,9 @@ function renderTranscript() {
       voice.phase === "connecting"
         ? "Connecting live voice session…"
         : voice.muted
-          ? "Microphone muted — unmute to speak, or type in the chat bar below."
+          ? savedPushToTalk()
+            ? "Push-to-talk — hold Space to speak, or type in the chat bar below."
+            : "Microphone muted — unmute to speak, or type in the chat bar below."
           : "Listening — start speaking, your words and replies appear live here…";
   }
   const whoModel = currentAgentLabel();
@@ -432,7 +484,7 @@ function renderVoice() {
   else if (voice.phase === "transcribing") subEl.textContent = "· Transcribing…";
   else if (voice.phase === "waiting") subEl.textContent = "· Needs your input";
   else if (voice.phase === "error") subEl.textContent = "· Unavailable";
-  else if (voice.muted) subEl.textContent = "· Muted";
+  else if (voice.muted) subEl.textContent = savedPushToTalk() ? "· Hold Space to talk" : "· Muted";
   else subEl.textContent = "";
 
   muteEl.setAttribute("aria-pressed", String(voice.muted));
@@ -712,11 +764,13 @@ async function connectGeminiWebrtc(sessionId) {
 async function startGemini() {
   setPhase("connecting", "");
   await openMic();
+  const editorContext = collectEditorContext();
   const created = await api("POST", "/api/voice/session", {
     provider: "gemini",
     paper: voice.paper,
     voice: savedVoiceName("gemini") || "Fola",
     language: savedVoiceLanguage(),
+    ...(editorContext ? { editorContext } : {}),
   });
   if (!voice.active) {
     void api("POST", "/api/voice/close", { sessionId: created.sessionId }).catch(() => undefined);
@@ -1016,9 +1070,39 @@ async function handleGeminiToolCall(ev) {
           ? args.decision
           : "deny";
       const message = typeof args.message === "string" && args.message.trim() ? args.message.trim() : undefined;
-      await answerAsk(asks[0].id, { decision, ...(message ? { message } : {}) });
-      addStatusTurn("Permission: " + decision);
-      reply({ status: "answered", decision });
+      /** @type {Record<string, string> | undefined} */
+      let answers;
+      if (args.answers && typeof args.answers === "object" && !Array.isArray(args.answers)) {
+        const clean = /** @type {Record<string, string>} */ (Object.create(null));
+        let hasAnswer = false;
+        for (const [q, a] of Object.entries(args.answers)) {
+          if (typeof a === "string") {
+            clean[q] = a;
+            hasAnswer = true;
+          }
+        }
+        if (hasAnswer) answers = clean;
+      }
+      const mode = typeof args.mode === "string" && args.mode.trim() ? args.mode.trim() : undefined;
+      await answerAsk(asks[0].id, {
+        decision,
+        ...(message ? { message } : {}),
+        ...(answers ? { answers } : {}),
+        ...(mode ? { mode } : {}),
+      });
+      addStatusTurn(
+        answers
+          ? "Answered question"
+          : mode
+            ? "Plan: " + decision + " (" + mode + ")"
+            : "Permission: " + decision,
+      );
+      reply({
+        status: "answered",
+        decision,
+        ...(answers ? { answers } : {}),
+        ...(mode ? { mode } : {}),
+      });
       return;
     }
     reply({ error: "Unknown tool: " + name }, true);
@@ -1181,11 +1265,12 @@ function handleMistralVad(rms) {
     }
     return;
   }
+  const startThreshold = vadStartThreshold();
   if (!voice.recorder) {
-    if (rms >= VAD_START_RMS) beginMistralRecording();
+    if (rms >= startThreshold) beginMistralRecording();
     return;
   }
-  if (rms >= VAD_START_RMS * 0.75) {
+  if (rms >= startThreshold * 0.75) {
     voice.lastSpeechAt = now;
   }
   if (now - voice.lastSpeechAt >= VAD_SILENCE_MS || now - voice.recStartedAt >= VAD_MAX_UTTERANCE_MS) {
@@ -1437,7 +1522,8 @@ export async function startVoice(requested) {
   voice.provider = prov;
   voice.paper = chat.paper;
   voice.active = true;
-  voice.muted = false;
+  voice.pttHeld = false;
+  voice.muted = savedPushToTalk();
   voice.speakerMuted = false;
   voice.collapsed = false;
   voice.pendingReplyTexts = [];
@@ -1517,6 +1603,7 @@ export async function stopVoice() {
   }
   voice.active = false;
   voice.reconnecting = false;
+  voice.pttHeld = false;
   voice.muted = false;
   voice.speakerMuted = false;
   voice.collapsed = false;
@@ -1533,18 +1620,32 @@ export async function stopVoice() {
   }
 }
 
-function toggleMute() {
-  if (!voice.active) return;
-  voice.muted = !voice.muted;
+/** Apply microphone mute state to the live stream, captions, and active recorder. @param {boolean} muted */
+function setMicMuted(muted) {
+  voice.muted = muted;
   if (voice.micStream) {
-    for (const t of voice.micStream.getAudioTracks()) t.enabled = !voice.muted;
+    for (const t of voice.micStream.getAudioTracks()) t.enabled = !muted;
   }
   if (voice.provider === "gemini") {
-    if (voice.muted) stopGeminiUserCaptions();
+    if (muted) stopGeminiUserCaptions();
     else startGeminiUserCaptions();
   }
-  if (voice.muted && voice.provider === "mistral") flushMistralRecording();
+  if (muted && voice.provider === "mistral") flushMistralRecording();
   renderVoice();
+}
+
+function toggleMute() {
+  if (!voice.active) return;
+  voice.pttHeld = false;
+  setMicMuted(!voice.muted);
+}
+
+/** True when keyboard focus is inside a text entry control or CodeMirror editor. @param {EventTarget | null} target */
+function isTypingTarget(target) {
+  if (!(target instanceof Element)) return false;
+  return Boolean(
+    target.closest("input, textarea, select, [contenteditable='true'], [contenteditable=''], .cm-editor"),
+  );
 }
 
 function toggleSpeaker() {
@@ -1721,6 +1822,92 @@ function openVoicePop() {
     );
   }
 
+  const curPtt = savedPushToTalk();
+  const curSens = savedVadSensitivity();
+  const segStyle =
+    "display:flex;gap:2px;padding:3px;border-radius:10px;background:var(--soft);" +
+    "border:1px solid var(--line);margin:2px 6px 6px;";
+  const segBtnStyle = (/** @type {boolean} */ on) =>
+    "flex:1;border:1px solid " +
+    (on ? "var(--line)" : "transparent") +
+    ";background:" +
+    (on ? "var(--card)" : "transparent") +
+    ";padding:5px 6px;border-radius:8px;font-size:.8125rem;color:" +
+    (on ? "var(--fg)" : "var(--muted)") +
+    ";cursor:pointer;text-align:center;";
+  kids.push(
+    h("hr", {}),
+    h("div", { class: "ph" }, "Input"),
+    h(
+      "div",
+      { class: "seg", role: "group", "aria-label": "Input mode", style: segStyle },
+      h(
+        "button",
+        {
+          type: "button",
+          class: curPtt ? "" : "on",
+          "aria-pressed": String(!curPtt),
+          style: segBtnStyle(!curPtt),
+          onclick: (/** @type {Event} */ e) => {
+            e.stopPropagation();
+            sideStore("voice-ptt", false);
+            voice.pttHeld = false;
+            if (voice.active) setMicMuted(false);
+            closeVoicePop();
+            flash("Input mode: Hands-free", 2500);
+          },
+        },
+        "Hands-free",
+      ),
+      h(
+        "button",
+        {
+          type: "button",
+          class: curPtt ? "on" : "",
+          "aria-pressed": String(curPtt),
+          style: segBtnStyle(curPtt),
+          onclick: (/** @type {Event} */ e) => {
+            e.stopPropagation();
+            sideStore("voice-ptt", true);
+            voice.pttHeld = false;
+            if (voice.active) setMicMuted(true);
+            closeVoicePop();
+            flash("Input mode: Push-to-talk (hold Space)", 2500);
+          },
+        },
+        "Push-to-talk",
+      ),
+    ),
+    h("div", { class: "ph" }, "Mic sensitivity"),
+    h(
+      "div",
+      { class: "seg", role: "group", "aria-label": "Mic sensitivity", style: segStyle },
+      ...VAD_SENSITIVITIES.map((s) =>
+        h(
+          "button",
+          {
+            type: "button",
+            class: curSens === s.id ? "on" : "",
+            "aria-pressed": String(curSens === s.id),
+            style: segBtnStyle(curSens === s.id),
+            onclick: (/** @type {Event} */ e) => {
+              e.stopPropagation();
+              sideStore("voice-vad-sens", s.id);
+              closeVoicePop();
+              flash(
+                voice.provider === "gemini"
+                  ? "Mic sensitivity: " + s.label + " (applies to Mistral voice detection)"
+                  : "Mic sensitivity: " + s.label,
+                2500,
+              );
+            },
+          },
+          s.label,
+        ),
+      ),
+    ),
+  );
+
   pop.replaceChildren(...kids);
   if (!ANCHORED) {
     const r = trigger.getBoundingClientRect();
@@ -1802,7 +1989,36 @@ export function wireVoice() {
       e.preventDefault();
       if (voice.active) void stopVoice();
       else void startVoice();
+      return;
     }
+    if (
+      voice.active &&
+      savedPushToTalk() &&
+      !voice.popOpen &&
+      (e.code === "Space" || e.key === " ") &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      !e.altKey &&
+      !isTypingTarget(e.target)
+    ) {
+      e.preventDefault();
+      if (e.repeat || voice.pttHeld) return;
+      voice.pttHeld = true;
+      setMicMuted(false);
+    }
+  });
+  document.addEventListener("keyup", (/** @type {KeyboardEvent} */ e) => {
+    if (!voice.pttHeld) return;
+    if (e.code === "Space" || e.key === " ") {
+      e.preventDefault();
+      voice.pttHeld = false;
+      if (voice.active && savedPushToTalk()) setMicMuted(true);
+    }
+  });
+  window.addEventListener("blur", () => {
+    if (!voice.pttHeld) return;
+    voice.pttHeld = false;
+    if (voice.active && savedPushToTalk()) setMicMuted(true);
   });
   wireToolbarFallback();
   window.addEventListener("beforeunload", () => {

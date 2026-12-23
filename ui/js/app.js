@@ -3,40 +3,119 @@
 // Routes: #paper/<id> opens a paper; no hash, the last one opened.
 import { $, h, api, fillIcons, flash, sideStore, S } from "./dom.js";
 import { side, renderSide, toggleSide, openAdd, newGroup, paperMenu, papersOp, paperTitle, linkCodeRepo } from "./side.js";
-import { chat, openChat, wireChat, resetChat } from "./chat.js";
-import { wireVoice, onChatPoll, onPaperChange } from "./voice.js";
-import { showViewer, wireViewer } from "./viewer.js";
-import { showSource, wireSource, flushAll } from "./source.js";
-import { wireLayout, setWorkspace } from "./layout.js";
-import { wireSettings, openApiKeys, openCreds, openDoctor, settingsHooks } from "./settings.js";
+import { chat, openChat, wireChat, resetChat, reopenChat, say as chatSay } from "./chat.js";
+import { wireVoice, onChatPoll, onPaperChange, voiceHooks } from "./voice.js";
+import { showViewer, wireViewer, showInPdf, getCurrentRoot } from "./viewer.js";
+import { showSource, wireSource, flushAll, openSource, sourceHooks, insertAtCursor, getActiveSource, getLastCompileErrors } from "./source.js";
+import { wireLayout, setWorkspace, setLayoutPaper, revealPane, maximizePane } from "./layout.js";
+import { wireSettings, openApiKeys, openCreds, openDoctor, settingsHooks, getThemes, setTheme } from "./settings.js";
 import { wirePhone } from "./phone.js";
 import { DEV, openDev, restoreDev, updateDev, wireDev } from "./dev.js";
+import { registerPalette, wirePalette, openPalette, openShortcuts } from "./palette.js";
+import { wireGit, refreshGitBadge, openGitDrawer } from "./git.js";
+import { wireRefs, openRefs, refsHooks } from "./refs.js";
+import { wireProjectSearch, openProjectSearch, openOutline, searchHooks } from "./projectSearch.js";
+import { wireProjectSettings, openProjectSettings, openChatArchives } from "./projectSettings.js";
 
 if (document.documentElement.classList.contains("side-off-early")) document.body.classList.add("side-off");
 fillIcons();
 
+// Connection resilience state: in-flight guard + exponential backoff + offline banner
+let refreshInflight = false;
+let refreshTimer = /** @type {any} */ (null);
+let failCount = 0;
+let lastGitRefresh = 0;
+
+function setConnBanner(/** @type {boolean} */ show, /** @type {string} */ msg = "") {
+  const el = $("#conn-banner");
+  if (!el) return;
+  el.hidden = !show;
+  if (show && msg) $("#conn-msg").textContent = msg;
+}
+
+function scheduleRefresh(/** @type {number} */ delayMs) {
+  clearTimeout(refreshTimer);
+  refreshTimer = setTimeout(() => { if (!document.hidden) refresh(); }, delayMs);
+}
+
 async function refresh() {
+  if (refreshInflight) return;
+  refreshInflight = true;
   const wasDev = !!(S.state && S.state.dev);
   try {
     S.state = await api("GET", "/api/state");
+    if (failCount > 0) setConnBanner(false);
+    failCount = 0;
   } catch (e) {
-    // dev mode: the UI is starting again on a new build (it keeps its port and token)
-    flash(wasDev ? "The UI is restarting on a new build…"
-      : "The UI server does not answer: " + /** @type {Error} */ (e).message, 6000);
+    failCount++;
+    const msg = wasDev
+      ? "The UI is restarting on a new build…"
+      : (!navigator.onLine ? "You are offline." : "Lost connection to the UI server: " + /** @type {Error} */ (e).message);
+    setConnBanner(true, msg);
+    if (failCount === 1) flash(msg, 5000);
+    refreshInflight = false;
+    scheduleRefresh(Math.min(30_000, 4000 * Math.pow(1.6, failCount - 1)));
     return;
   }
+  refreshInflight = false;
   $("#s-version").textContent = "web-latex-mcp " + S.state.version;
   updateDev(S.state);
   if (!wasDev && S.state.dev) restoreDev();
   renderSide();
   updateHead();
   if (S.paper && S.paper !== DEV && !S.state.papers.some((/** @type {any} */ p) => p.id === S.paper)) route();
+  if (S.paper && S.paper !== DEV && Date.now() - lastGitRefresh > 15_000) {
+    lastGitRefresh = Date.now();
+    refreshGitBadge(S.paper);
+  }
+  scheduleRefresh(4000);
 }
+
+// Cross-module hooks (zero circular imports)
 side.refresh = refresh;
 side.resetPaper = resetChat;
+side.openProjectSettings = openProjectSettings;
+side.openArchives = openChatArchives;
 settingsHooks.onKeysChanged = refresh;
 chat.onPoll = onChatPoll;
 chat.onPaperChange = onPaperChange;
+chat.onOpenFile = (file, line) => {
+  if (!S.paper || S.paper === DEV) return;
+  revealPane("latex");
+  openSource(file, line);
+  if (line) showInPdf(S.paper, file, line);
+};
+sourceHooks.askAgent = (text) => { chatSay(text); };
+sourceHooks.openRefs = () => { openRefs("bib"); };
+sourceHooks.searchLabel = (key) => {
+  openProjectSearch();
+  const input = /** @type {HTMLInputElement | null} */ ($("#ps-query"));
+  if (input) { input.value = "\\label{" + key + "}"; $("#ps-go")?.click(); }
+};
+refsHooks.onInsert = (cite) => {
+  revealPane("latex");
+  insertAtCursor(cite);
+};
+searchHooks.openFile = (file, line) => {
+  revealPane("latex");
+  openSource(file, line);
+};
+searchHooks.getActive = () => getActiveSource();
+searchHooks.showPdf = (file, line) => {
+  if (S.paper && S.paper !== DEV) showInPdf(S.paper, file, line);
+};
+voiceHooks.getEditorContext = () => {
+  const active = getActiveSource();
+  const root = getCurrentRoot();
+  const errs = getLastCompileErrors();
+  return {
+    ...(root ? { rootFile: root } : {}),
+    ...(active?.path ? { openFile: active.path } : {}),
+    compileErrors: errs,
+  };
+};
+/** @type {any} */ (window).wlmRefresh = refresh;
+/** @type {any} */ (window).wlmReopenChat = (/** @type {string} */ paper) => reopenChat(paper);
 
 function current() {
   return S.state && S.state.papers.find((/** @type {any} */ p) => p.id === S.paper);
@@ -61,6 +140,7 @@ async function syncPaper(operation) {
       flash(what + (r.compiled ? "; the PDF is recompiled." : r.compiled === false
         ? ". The compile failed: " + (r.compileText || "ask the agent to look.") : "."), r.compiled === false ? 9000 : 4000);
     } else flash(r.text || r.action, 12000);
+    lastGitRefresh = 0;
     await refresh();
   } catch (e) {
     flash(verb + " failed: " + /** @type {Error} */ (e).message, 12000);
@@ -75,7 +155,7 @@ function updateHead() {
     $("#c-title").textContent = "Improve WebLatexMCP";
     $("#c-meta").textContent = (S.state && S.state.dev && S.state.dev.repo) || "";
     document.title = "Improve WebLatexMCP";
-    $("#c-repo").hidden = $("#c-pull").hidden = $("#c-push").hidden = true;
+    $("#c-repo").hidden = $("#c-git").hidden = $("#c-peers").hidden = $("#c-pull").hidden = $("#c-push").hidden = true;
     return;
   }
   const p = current();
@@ -88,11 +168,12 @@ function updateHead() {
     repoLabel.textContent = dir ? base : "Link repo";
     repoBtn.title = dir
       ? "Linked code repo\n" + dir + "\nClick to change or unlink."
-      : "Link code repo\nRun Claude/Codex in your experiment repo for this paper.";
+      : "Link code repo\nRun your coding agent in your experiment repo for this paper.";
   }
-  // a local folder has no remote to pull from
+  const isGit = !!p && p.mode !== "local" && !!p.cloned;
+  $("#c-git").hidden = !p || !p.cloned;
   $("#c-pull").hidden = !p || p.mode === "local";
-  $("#c-push").hidden = !p || p.mode === "local" || !p.cloned;
+  $("#c-push").hidden = !isGit;
   if (!$("#c-title").isContentEditable) $("#c-title").textContent = p ? paperTitle(p) : "WebLatexMCP";
   $("#c-meta").textContent = p ? p.id : "";
   document.title = p ? paperTitle(p) + " · WebLatexMCP" : "WebLatexMCP";
@@ -110,6 +191,7 @@ function routeDev() {
   openChat(DEV);
   showViewer(null);
   showSource(null);
+  setLayoutPaper(null);
   setWorkspace(false);
   $("#tx-none").hidden = false;
   $("#tx-none").textContent = "The dev chat has no PDF: pick a paper at the left to see one.";
@@ -131,7 +213,10 @@ function route() {
   openChat(S.paper);
   showViewer(S.paper);
   showSource(S.paper);
+  setLayoutPaper(S.paper);
   setWorkspace(!!id);
+  lastGitRefresh = 0;
+  if (S.paper) { lastGitRefresh = Date.now(); refreshGitBadge(S.paper); }
   if (!id) {
     $("#c-log").replaceChildren();
     $("#c-log").append(h("div", { class: "home" },
@@ -154,12 +239,73 @@ wireSource();
 wireChat();
 wireVoice();
 wireDev();
+wireGit();
+wireRefs();
+wireProjectSearch();
+wireProjectSettings();
+wirePalette();
+
+const hasPaper = () => !!S.paper && S.paper !== DEV;
+registerPalette([
+  { id: "compile", group: "Paper", label: "Save & compile", shortcut: "Mod+S", when: hasPaper, run: () => $("#cx-btn")?.click() },
+  { id: "pull", group: "Paper", label: "Pull from remote", when: () => { const p = current(); return !!p && p.mode !== "local"; }, run: () => syncPaper("pull") },
+  { id: "push", group: "Paper", label: "Push to remote", when: () => { const p = current(); return !!p && p.mode !== "local" && !!p.cloned; }, run: () => syncPaper("push") },
+  { id: "git", group: "Paper", label: "Git status, diffs & shelves", when: hasPaper, run: openGitDrawer },
+  { id: "refs", group: "Paper", label: "References & citation health", when: hasPaper, run: () => openRefs("bib") },
+  { id: "search", group: "Paper", label: "Search across project files", shortcut: "Mod+Shift+F", when: hasPaper, run: openProjectSearch },
+  { id: "outline", group: "Paper", label: "LaTeX document outline", shortcut: "Mod+Shift+O", when: hasPaper, run: openOutline },
+  { id: "pset", group: "Paper", label: "Project settings…", when: hasPaper, run: () => { const p = current(); if (p) openProjectSettings(p); } },
+  { id: "arch", group: "Paper", label: "Previous conversations…", when: hasPaper, run: () => { const p = current(); if (p) openChatArchives(p.id, paperTitle(p)); } },
+  { id: "add", group: "Workspace", label: "Add paper…", run: openAdd },
+  { id: "side", group: "Workspace", label: "Toggle sidebar", shortcut: "Alt+S", run: toggleSide },
+  { id: "layout", group: "Workspace", label: "Arrange panels", shortcut: "Alt+A", when: hasPaper, run: () => $("#layout-btn")?.click() },
+  { id: "max-chat", group: "Workspace", label: "Maximize / restore Chat", when: hasPaper, run: () => maximizePane("chat") },
+  { id: "max-pdf", group: "Workspace", label: "Maximize / restore PDF", when: hasPaper, run: () => maximizePane("pdf") },
+  { id: "max-latex", group: "Workspace", label: "Maximize / restore LaTeX", when: hasPaper, run: () => maximizePane("latex") },
+  { id: "voice", group: "Workspace", label: "Toggle Voice mode", shortcut: "Alt+V", when: hasPaper, run: () => $("#c-voice-btn")?.click() },
+  { id: "keys", group: "Settings", label: "API keys…", run: openApiKeys },
+  { id: "creds", group: "Settings", label: "Git credentials…", run: openCreds },
+  { id: "doctor", group: "Settings", label: "System check…", run: openDoctor },
+  { id: "shortcuts", group: "Settings", label: "Keyboard shortcuts", shortcut: "?", run: openShortcuts },
+  ...getThemes().map((t) => ({ id: "theme:" + t.id, group: "Theme", label: "Theme: " + t.label, run: () => setTheme(t.id) })),
+], [
+  { keys: "Mod+K", label: "Open command palette" },
+  { keys: "?", label: "Show keyboard shortcuts" },
+  { keys: "Mod+S", label: "Save and compile active paper" },
+  { keys: "Mod+Shift+F", label: "Search across project files" },
+  { keys: "Mod+Shift+O", label: "Open LaTeX document outline" },
+  { keys: "Mod+Enter", label: "Show current source line in PDF" },
+  { keys: "Alt+S", label: "Toggle papers sidebar" },
+  { keys: "Alt+A", label: "Arrange workspace panels" },
+  { keys: "Alt+V", label: "Toggle Voice mode" },
+  { keys: "Space", label: "Hold to talk (when Push-to-talk is on)" },
+]);
+
 $("#s-fold").onclick = toggleSide;
 $("#c-side-btn").onclick = toggleSide;
 $("#s-backdrop").onclick = () => document.body.classList.remove("side-open");
 $("#s-add-paper").onclick = openAdd;
 $("#s-add-group").onclick = newGroup;
-$("#s-filter").addEventListener("input", () => { side.key = ""; renderSide(); });
+const savedFilter = sideStore("filter-text");
+if (typeof savedFilter === "string" && savedFilter) $("#s-filter").value = savedFilter;
+$("#s-filter").addEventListener("input", () => {
+  sideStore("filter-text", $("#s-filter").value || null);
+  side.key = "";
+  renderSide();
+});
+const retryBtn = $("#conn-retry");
+if (retryBtn) retryBtn.onclick = () => { failCount = 0; refresh(); };
+window.addEventListener("online", () => { failCount = 0; setConnBanner(false); refresh(); });
+window.addEventListener("offline", () => { setConnBanner(true, "You are offline."); });
+
+// Toolbar buttons inside #srcv
+const srcSearch = $("#src-search");
+if (srcSearch) srcSearch.onclick = openProjectSearch;
+const srcOutline = $("#src-outline");
+if (srcOutline) srcOutline.onclick = openOutline;
+const srcRefs = $("#src-refs");
+if (srcRefs) srcRefs.onclick = () => openRefs("bib");
+
 // the title is renamed in place: Enter or a click elsewhere keeps it, Esc does not; empty, the name is shown
 function editTitle() {
   const el = $("#c-title"), p = current();
@@ -199,11 +345,12 @@ $("#c-repo").onclick = () => {
 $("#c-pull").onclick = () => syncPaper("pull");
 $("#c-push").onclick = () => syncPaper("push");
 document.addEventListener("keydown", (e) => {
+  const mod = e.metaKey || e.ctrlKey;
   if (e.altKey && (e.key === "s" || e.key === "S")) { e.preventDefault(); toggleSide(); }
+  else if (mod && e.shiftKey && (e.key === "f" || e.key === "F") && hasPaper()) { e.preventDefault(); openProjectSearch(); }
+  else if (mod && e.shiftKey && (e.key === "o" || e.key === "O") && hasPaper()) { e.preventDefault(); openOutline(); }
 });
 window.addEventListener("hashchange", route);
-// the side bar's dots and the papers: every 4 s while visible (the conversation polls on its own)
-setInterval(() => { if (!document.hidden) refresh(); }, 4000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
 refresh().then(route);
-void chat;
+void openPalette;

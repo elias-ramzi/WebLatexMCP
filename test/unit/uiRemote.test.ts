@@ -137,6 +137,21 @@ describe('DeviceStore', () => {
       expect(s.list()).toEqual([]);
     }
   });
+
+  it('revokes all paired devices and persists the empty list', async () => {
+    const ws = await tmp();
+    const store = new DeviceStore(ws);
+    expect(await store.revokeAll()).toBe(0);
+    const a = await store.pair(store.openCode().code, 'Phone A');
+    const b = await store.pair(store.openCode().code, 'Phone B');
+    expect(await store.revokeAll()).toBe(2);
+    expect(store.list()).toEqual([]);
+    expect(store.authenticate(a.token)).toBeUndefined();
+    expect(store.authenticate(b.token)).toBeUndefined();
+    const reloaded = new DeviceStore(ws);
+    await reloaded.load();
+    expect(reloaded.list()).toEqual([]);
+  });
 });
 
 describe('where it listens', () => {
@@ -454,7 +469,13 @@ describe('a phone’s requests', () => {
       });
       return { status: r.status, body: (await r.json()) as Record<string, unknown> };
     };
-    expect((await call()).body).toMatchObject({ on: true, hosts: ['127.0.0.1'], devices: [] });
+    expect((await call()).body).toMatchObject({
+      on: true,
+      hosts: ['127.0.0.1'],
+      hostDetails: [{ address: '127.0.0.1', kind: 'lan' }],
+      devices: [],
+      problems: [],
+    });
     const made = await call({ op: 'pair' });
     const code = new URL(made.body.link as string).searchParams.get('code');
     const { device } = await remote.devices.pair(code, 'Phone');
@@ -463,5 +484,35 @@ describe('a phone’s requests', () => {
     expect((await call({ op: 'remove', id: device.id })).status).toBe(400);
     expect((await call({ op: 'other' })).status).toBe(400);
     expect((await fetch(`http://127.0.0.1:${port}/api/remote`)).status).toBe(401);
+  });
+
+  it('reports startup problems and classifies hostDetails in status()', async () => {
+    const ws = await tmp();
+    const v4 = (address: string): os.NetworkInterfaceInfo => ({
+      address,
+      netmask: '255.255.255.0',
+      family: 'IPv4',
+      mac: '00:00:00:00:00:00',
+      internal: false,
+      cidr: `${address}/24`,
+    });
+    const remote = new RemoteAccess({
+      workspaceRoot: ws,
+      port: 0,
+      interfaces: () => ({
+        en0: [v4('127.0.0.1')],
+        en1: [v4('10.255.255.254')],
+      }),
+      localName: async () => 'desk.local',
+      computer: 'desk',
+    });
+    const { problems } = await remote.start(async () => undefined);
+    cleanups.push(() => remote.close());
+    const status = remote.status();
+    expect(status.problems).toEqual(problems);
+    expect(status.problems).not.toBe(problems);
+    expect(status.problems.length).toBeGreaterThanOrEqual(1);
+    expect(status.hosts).toContain('127.0.0.1');
+    expect(status.hostDetails).toContainEqual({ address: '127.0.0.1', kind: 'lan' });
   });
 });

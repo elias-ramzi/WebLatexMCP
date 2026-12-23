@@ -1,8 +1,9 @@
 import path from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
-import { appendFile, readFile, rename } from 'node:fs/promises';
+import { appendFile, open, readdir, readFile, rename, stat } from 'node:fs/promises';
 import { DEFAULT_AGENT } from './agents.js';
 import type { ChatItem } from './chatItems.js';
+import { UiInputError } from './paperMeta.js';
 import { ensureUiDir, uiDir, writeFileAtomic } from './uiFiles.js';
 
 /**
@@ -30,6 +31,17 @@ export interface ChatMeta {
   /** The folder the session ran in: a backend resumes a conversation only from there. */
   cwd?: string;
 }
+
+export interface ChatArchive {
+  stamp: string;
+  size: number;
+  updatedAt: string;
+  preview?: string;
+}
+
+const ARCHIVE_STAMP_RE = /^[0-9TZ-]+$/;
+const PREVIEW_BYTES = 8192;
+const PREVIEW_MAX_CHARS = 120;
 
 export function chatKey(paper: string): string {
   return createHash('sha256').update(paper, 'utf8').digest('hex').slice(0, 24);
@@ -77,16 +89,7 @@ export class ChatStore {
 
   private async readFromDisk(paper: string): Promise<Loaded> {
     const { log, meta } = this.paths(paper);
-    const items: ChatItem[] = [];
-    for (const line of (await readOrEmpty(log)).split('\n')) {
-      if (!line.trim()) continue;
-      try {
-        const it = JSON.parse(line) as ChatItem;
-        if (it && typeof it.k === 'string') items.push(it);
-      } catch {
-        // a line cut by a crash: skipped
-      }
-    }
+    const items = await readItems(log);
     let m: ChatMeta = { paper };
     try {
       const raw = JSON.parse(await readOrEmpty(meta)) as Partial<ChatMeta>;
@@ -196,10 +199,139 @@ export class ChatStore {
     c.epoch = newEpoch();
     await this.setMeta(paper, { sessionId: undefined });
   }
+
+  /** Archived conversations for `paper`, newest first. */
+  async listArchives(paper: string): Promise<ChatArchive[]> {
+    const dir = this.dir();
+    let entries;
+    try {
+      entries = await readdir(dir, { withFileTypes: true });
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [];
+      throw err;
+    }
+    const prefix = `${chatKey(paper)}.`;
+    const suffix = '.jsonl';
+    const archives: ChatArchive[] = [];
+    for (const entry of entries) {
+      if (!entry.isFile()) continue;
+      const name = entry.name;
+      if (!name.startsWith(prefix) || !name.endsWith(suffix)) continue;
+      if (name.length <= prefix.length + suffix.length) continue;
+      const stamp = name.slice(prefix.length, -suffix.length);
+      if (!ARCHIVE_STAMP_RE.test(stamp)) continue;
+      const file = path.join(dir, name);
+      try {
+        const st = await stat(file);
+        const preview = await readArchivePreview(file);
+        archives.push({
+          stamp,
+          size: st.size,
+          updatedAt: st.mtime.toISOString(),
+          ...(preview !== undefined ? { preview } : {}),
+        });
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'ENOENT') continue;
+        throw err;
+      }
+    }
+    archives.sort((a, b) => b.stamp.localeCompare(a.stamp) || b.updatedAt.localeCompare(a.updatedAt));
+    return archives;
+  }
+
+  /** Restore an archived conversation, setting the current non-empty log aside so it can be recovered. */
+  async restoreArchive(paper: string, stamp: string): Promise<void> {
+    if (typeof stamp !== 'string' || !ARCHIVE_STAMP_RE.test(stamp)) {
+      throw new UiInputError('Invalid archive timestamp.');
+    }
+    const c = await this.load(paper);
+    await c.chain;
+    const dir = this.dir();
+    const key = chatKey(paper);
+    const { log } = this.paths(paper);
+    const archive = path.join(dir, `${key}.${stamp}.jsonl`);
+    try {
+      const st = await stat(archive);
+      if (!st.isFile()) throw new UiInputError('No such archived conversation.');
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+        throw new UiInputError('No such archived conversation.');
+      }
+      throw err;
+    }
+    let backupPath: string | undefined;
+    try {
+      const liveStat = await stat(log);
+      if (liveStat.size > 0) {
+        let backupStamp = new Date().toISOString().replace(/[:.]/g, '-');
+        if (backupStamp === stamp) backupStamp = `${backupStamp}-1`;
+        const target = path.join(dir, `${key}.${backupStamp}.jsonl`);
+        await rename(log, target);
+        backupPath = target;
+      }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    }
+    try {
+      await rename(archive, log);
+    } catch (err) {
+      if (backupPath) {
+        await rename(backupPath, log).catch(() => undefined);
+      }
+      throw err;
+    }
+    c.items = await readItems(log);
+    c.epoch = newEpoch();
+    await this.setMeta(paper, { sessionId: undefined });
+  }
 }
 
 function newEpoch(): string {
   return randomBytes(6).toString('hex');
+}
+
+async function readItems(log: string): Promise<ChatItem[]> {
+  const items: ChatItem[] = [];
+  for (const line of (await readOrEmpty(log)).split('\n')) {
+    if (!line.trim()) continue;
+    try {
+      const it = JSON.parse(line) as ChatItem;
+      if (it && typeof it.k === 'string') items.push(it);
+    } catch {
+      // a line cut by a crash: skipped
+    }
+  }
+  return items;
+}
+
+async function readArchivePreview(file: string): Promise<string | undefined> {
+  const handle = await open(file, 'r');
+  let text: string;
+  try {
+    const buf = Buffer.allocUnsafe(PREVIEW_BYTES);
+    const { bytesRead } = await handle.read(buf, 0, PREVIEW_BYTES, 0);
+    if (bytesRead === 0) return undefined;
+    text = buf.toString('utf8', 0, bytesRead);
+  } finally {
+    await handle.close();
+  }
+  for (const line of text.split('\n')) {
+    if (!line.trim()) continue;
+    try {
+      const it = JSON.parse(line) as Partial<ChatItem>;
+      if (it && it.k === 'user' && typeof it.text === 'string') {
+        const snippet = it.text.trim().replace(/\s+/g, ' ');
+        if (snippet) {
+          return snippet.length > PREVIEW_MAX_CHARS
+            ? `${snippet.slice(0, PREVIEW_MAX_CHARS - 1)}…`
+            : snippet;
+        }
+      }
+    } catch {
+      // truncated line at the read bound, or damaged line: skipped
+    }
+  }
+  return undefined;
 }
 
 async function readOrEmpty(file: string): Promise<string> {

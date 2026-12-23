@@ -32,6 +32,9 @@ const MAX_SPEECH_CHARS = 4000;
 const MAX_SDP_CHARS = 256 * 1024;
 const MAX_CONTEXT_ITEMS = 8;
 const MAX_CONTEXT_ITEM_CHARS = 500;
+const MAX_EDITOR_PATH_CHARS = 160;
+const MAX_COMPILE_ERRORS = 5;
+const MAX_COMPILE_ERROR_CHARS = 200;
 const REQUEST_TIMEOUT_MS = 30_000;
 
 export type VoiceProviderId = 'gemini' | 'mistral';
@@ -89,6 +92,12 @@ export interface VoiceServiceDeps {
   now?: () => number;
 }
 
+export interface VoiceEditorContext {
+  rootFile?: string;
+  openFile?: string;
+  compileErrors?: string[];
+}
+
 export interface CreateGeminiSessionInput {
   paper: string;
   paperTitle?: string;
@@ -96,6 +105,7 @@ export interface CreateGeminiSessionInput {
   voice?: string;
   language?: string;
   history?: ChatItem[];
+  editorContext?: VoiceEditorContext;
 }
 
 export interface CreatedGeminiSession {
@@ -149,8 +159,8 @@ export const GEMINI_LIVE_TOOLS = [
     type: 'function',
     name: 'answer_permission',
     description:
-      'Answer the working agent pending permission prompt, plan approval, or question card ' +
-      'hands-free when the user speaks an approval or denial.',
+      'Answer the working agent pending permission prompt, plan approval (ExitPlanMode), or ' +
+      'question card (AskUserQuestion) hands-free when the user speaks an approval, denial, or answer.',
     parameters: {
       type: 'object',
       properties: {
@@ -162,6 +172,17 @@ export const GEMINI_LIVE_TOOLS = [
         message: {
           type: 'string',
           description: 'Optional reason when denying or feedback on a plan.',
+        },
+        answers: {
+          type: 'object',
+          additionalProperties: { type: 'string' },
+          description:
+            'Optional map of question text to answer string when answering an AskUserQuestion card.',
+        },
+        mode: {
+          type: 'string',
+          description:
+            "Optional permission mode when approving an ExitPlanMode plan card (e.g. 'default', 'acceptEdits', 'plan', 'bypassPermissions').",
         },
       },
       required: ['decision'],
@@ -187,6 +208,45 @@ function mistralSttModel(env: NodeJS.ProcessEnv): string {
 
 function mistralTtsModel(env: NodeJS.ProcessEnv): string {
   return env.WEB_LATEX_MCP_MISTRAL_TTS_MODEL?.trim() || DEFAULT_MISTRAL_TTS_MODEL;
+}
+
+function sanitizeContextText(raw: unknown, maxChars: number): string {
+  if (typeof raw !== 'string') return '';
+  // eslint-disable-next-line no-control-regex
+  const cleaned = raw.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!cleaned) return '';
+  return cleaned.length > maxChars ? `${cleaned.slice(0, maxChars - 1).trimEnd()}…` : cleaned;
+}
+
+/** Format bounded workspace/editor state (open file, root file, compile errors) for the voice talker. */
+export function summarizeEditorContextForVoice(
+  editorContext: VoiceEditorContext | undefined,
+): string {
+  if (!editorContext || typeof editorContext !== 'object') return '';
+  const lines: string[] = [];
+  const rootFile = sanitizeContextText(editorContext.rootFile, MAX_EDITOR_PATH_CHARS);
+  if (rootFile) lines.push(`- Root file: ${JSON.stringify(rootFile)}`);
+  const openFile = sanitizeContextText(editorContext.openFile, MAX_EDITOR_PATH_CHARS);
+  if (openFile) lines.push(`- Open file: ${JSON.stringify(openFile)}`);
+  if (Array.isArray(editorContext.compileErrors)) {
+    const cleanedErrors = editorContext.compileErrors
+      .map((err) => sanitizeContextText(err, MAX_COMPILE_ERROR_CHARS))
+      .filter(Boolean);
+    if (cleanedErrors.length === 0) {
+      lines.push('- Build status: no compile errors');
+    } else {
+      const shown = cleanedErrors.slice(0, MAX_COMPILE_ERRORS);
+      const extra = cleanedErrors.length - shown.length;
+      lines.push(
+        `- Compile errors (${cleanedErrors.length}):${extra > 0 ? ` (showing first ${shown.length})` : ''}`,
+      );
+      for (const err of shown) {
+        lines.push(`  - ${JSON.stringify(err)}`);
+      }
+    }
+  }
+  if (lines.length === 0) return '';
+  return `\n\nCurrent workspace context:\n${lines.join('\n')}`;
 }
 
 /** Format recent conversation items into a compact context digest for the voice talker. */
@@ -224,6 +284,7 @@ export function buildVoiceSystemInstruction(input: CreateGeminiSessionInput): st
   const langRule = language
     ? `6. Respond in the language matching BCP-47 tag ${JSON.stringify(language)} unless the user explicitly asks to switch languages.`
     : '6. Automatically detect the language the user is speaking and respond in that same language, switching naturally if they change languages.';
+  const workspaceContext = summarizeEditorContextForVoice(input.editorContext);
   const context = summarizeHistoryForVoice(input.history);
   return (
     `You are the live voice interface of WebLatexMCP, helping the user work on ${target} ` +
@@ -244,8 +305,117 @@ export function buildVoiceSystemInstruction(input: CreateGeminiSessionInput): st
     'the user answers.\n' +
     '5. If the user says stop or cancel while the agent is working, call `interrupt_agent`.\n' +
     langRule +
+    workspaceContext +
     context
   );
+}
+
+const LATEX_MATH_SYMBOLS = new Map<string, string>([
+  ['alpha', 'alpha'],
+  ['beta', 'beta'],
+  ['gamma', 'gamma'],
+  ['delta', 'delta'],
+  ['epsilon', 'epsilon'],
+  ['varepsilon', 'epsilon'],
+  ['zeta', 'zeta'],
+  ['eta', 'eta'],
+  ['theta', 'theta'],
+  ['vartheta', 'theta'],
+  ['iota', 'iota'],
+  ['kappa', 'kappa'],
+  ['varkappa', 'kappa'],
+  ['lambda', 'lambda'],
+  ['mu', 'mu'],
+  ['nu', 'nu'],
+  ['xi', 'xi'],
+  ['pi', 'pi'],
+  ['varpi', 'pi'],
+  ['rho', 'rho'],
+  ['varrho', 'rho'],
+  ['sigma', 'sigma'],
+  ['varsigma', 'sigma'],
+  ['tau', 'tau'],
+  ['upsilon', 'upsilon'],
+  ['phi', 'phi'],
+  ['varphi', 'phi'],
+  ['chi', 'chi'],
+  ['psi', 'psi'],
+  ['omega', 'omega'],
+  ['Gamma', 'Gamma'],
+  ['Delta', 'Delta'],
+  ['Theta', 'Theta'],
+  ['Lambda', 'Lambda'],
+  ['Xi', 'Xi'],
+  ['Pi', 'Pi'],
+  ['Sigma', 'Sigma'],
+  ['Upsilon', 'Upsilon'],
+  ['Phi', 'Phi'],
+  ['Psi', 'Psi'],
+  ['Omega', 'Omega'],
+  ['leq', 'less than or equal to'],
+  ['le', 'less than or equal to'],
+  ['geq', 'greater than or equal to'],
+  ['ge', 'greater than or equal to'],
+  ['neq', 'not equal to'],
+  ['ne', 'not equal to'],
+  ['approx', 'approximately'],
+  ['equiv', 'equivalent to'],
+  ['propto', 'proportional to'],
+  ['times', 'times'],
+  ['cdot', 'dot'],
+  ['pm', 'plus or minus'],
+  ['mp', 'minus or plus'],
+  ['infty', 'infinity'],
+  ['sum', 'sum'],
+  ['prod', 'product'],
+  ['int', 'integral'],
+  ['partial', 'partial'],
+  ['nabla', 'nabla'],
+  ['in', 'in'],
+  ['notin', 'not in'],
+  ['subset', 'subset of'],
+  ['subseteq', 'subset or equal to'],
+  ['rightarrow', 'to'],
+  ['to', 'to'],
+  ['Rightarrow', 'implies'],
+  ['leftrightarrow', 'if and only if'],
+  ['forall', 'for all'],
+  ['exists', 'there exists'],
+  ['ldots', '…'],
+  ['cdots', '…'],
+  ['dots', '…'],
+]);
+
+function cleanLatexMathFragment(expr: string): string {
+  let out = expr
+    // Drop sizing directives like \left( and \right].
+    .replace(/\\(?:left|right)(?=\s*(?:[()[\]|.]|\\[{}|]))/g, '')
+    // Unwrap common text/style wrappers.
+    .replace(
+      /\\(?:text|mathrm|mathbf|mathit|mathcal|mathbb|mathsf|mathtt|boldsymbol|operatorname)\{([^{}]*)\}/g,
+      '$1',
+    );
+  // Expand simple fractions (two passes handles lightly nested fractions).
+  for (let i = 0; i < 2; i++) {
+    out = out.replace(/\\(?:d|t)?frac\{([^{}]+)\}\{([^{}]+)\}/g, ' $1 over $2 ');
+  }
+  out = out
+    .replace(/\\sqrt\{([^{}]+)\}/g, ' square root of $1 ')
+    // Replace known Greek letters and common math operators.
+    .replace(/\\([a-zA-Z]+)/g, (_, cmd: string) => {
+      const mapped = LATEX_MATH_SYMBOLS.get(cmd);
+      return mapped !== undefined ? ` ${mapped} ` : cmd;
+    })
+    // Lightly separate simple subscripts and superscripts inside math only (preserves snake_case prose).
+    .replace(/([A-Za-z0-9])_\{([^{}]+)\}/g, '$1 $2')
+    .replace(/([A-Za-z0-9])_([A-Za-z0-9]+)/g, '$1 $2')
+    .replace(/([A-Za-z0-9])\^\{([^{}]+)\}/g, '$1 to the $2')
+    .replace(/([A-Za-z0-9])\^([A-Za-z0-9]+)/g, '$1 to the $2')
+    // Remove escaped braces and remaining stray braces/backslashes.
+    .replace(/\\[{}]/g, '')
+    .replace(/[{}]/g, '')
+    .replace(/\\/g, '');
+  return out.replace(/\s+/g, ' ').trim();
 }
 
 /** Clean up markdown/LaTeX into natural spoken text for TTS models (Mistral Voxtral). */
@@ -256,12 +426,55 @@ export function formatTextForSpeech(raw: string): string {
     // Unwrap inline code and markdown links.
     .replace(/`([^`]+)`/g, '$1')
     .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    // Replace display math blocks before handling inline LaTeX commands.
+    .replace(/\$\$[\s\S]*?\$\$/g, ' (equation omitted) ')
+    .replace(/\\\[[\s\S]*?\\\]/g, ' (equation omitted) ')
+    // Replace citations, cross-references, and labels cleanly.
+    .replace(/~?\\(?:cite[pt]?|parencite|autocite)\*?(?:\[[^\]]*\]){0,2}\{[^}]*\}/g, ' citation')
+    .replace(/~?\\(?:eq|c|C)?ref\*?\{[^}]*\}/g, ' reference')
+    .replace(/~?\\label\{[^}]*\}/g, '')
+    // Unwrap inline LaTeX math delimiters and clean common math expressions inside them.
+    .replace(/\\\(([\s\S]*?)\\\)/g, (_, expr: string) => cleanLatexMathFragment(expr))
+    .replace(
+      /(?<!\$)\$(?!\s|\$)([^$\n]+?)(?<!\s|\$)\$(?!\d|\$)/g,
+      (_, expr: string) => cleanLatexMathFragment(expr),
+    )
+    // Unwrap common inline LaTeX text/formatting macros outside math mode.
+    .replace(
+      /\\(?:textbf|textit|emph|texttt|textrm|text|mathrm|mathbf|mathit|mathcal|mathbb)\{([^{}]*)\}/g,
+      '$1',
+    );
+  // Expand bare fractions and known LaTeX math symbols even when written without $...$.
+  for (let i = 0; i < 2; i++) {
+    text = text.replace(/\\(?:d|t)?frac\{([^{}]+)\}\{([^{}]+)\}/g, ' $1 over $2 ');
+  }
+  text = text
+    .replace(/\\sqrt\{([^{}]+)\}/g, ' square root of $1 ')
+    .replace(/\\([a-zA-Z]+)/g, (_, cmd: string) => {
+      const mapped = LATEX_MATH_SYMBOLS.get(cmd);
+      return mapped !== undefined ? ` ${mapped} ` : cmd;
+    })
+    // Remove escaped LaTeX punctuation and any stray braces or backslashes.
+    .replace(/\\([%$&#_{}])/g, '$1')
+    .replace(/\\(?:\(|\))/g, '')
+    .replace(/[{}]/g, '')
+    .replace(/~/g, ' ')
+    // Simplify slash file paths (leaving URLs intact), e.g. sections/method.tex:42 -> method.tex line 42.
+    .replace(
+      /(?<![A-Za-z0-9_])https?:\/\/\S+|(?:\/?(?:[\w.-]+\/)+)([\w.-]+\.[a-zA-Z][a-zA-Z0-9]{0,7})(?::(\d+)(?::\d+)?)?(?![\w/])/g,
+      (match, file?: string, line?: string) => {
+        if (!file) return match;
+        return line ? `${file} line ${line}` : file;
+      },
+    )
     // Strip markdown heading/list/emphasis markers.
     .replace(/^#{1,6}\s+/gm, '')
     .replace(/^\s*[-*+]\s+/gm, '')
     .replace(/\*\*([^*]+)\*\*/g, '$1')
     .replace(/\*([^*]+)\*/g, '$1')
     .replace(/__([^_]+)__/g, '$1')
+    // Tidy spaces before punctuation left by stripped commands (e.g. \label{}).
+    .replace(/\s+([,.;:!?])/g, '$1')
     .replace(/\s+/g, ' ')
     .trim();
   if (text.length > MAX_SPEECH_CHARS) {

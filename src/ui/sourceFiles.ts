@@ -63,11 +63,22 @@ export type SaveResult =
   | { needBase: true }
   | { conflict: Array<{ mine: string; theirs: string }>; conflictsOmitted: number };
 
+export interface CompileWarning {
+  message: string;
+  file?: string;
+  line?: number;
+  kind?: string;
+}
+
 export interface CompileOutcome {
   success: boolean;
   errors: Array<{ message: string; file?: string; line?: number }>;
   errorsOmitted: number;
   warnings: number;
+  warningItems: CompileWarning[];
+  warningsOmitted: number;
+  missingPackages?: string[];
+  note?: string;
   durationSec?: number;
   pages?: number;
   hint?: string;
@@ -80,6 +91,7 @@ const MAX_SAVE_ROUNDS = 6;
 const MAX_CONFLICTS = 5;
 const MAX_CONFLICT_CHARS = 2000;
 const MAX_ERRORS = 50;
+const MAX_WARNINGS = 60;
 /** How much of a top-level `.tex` file we inspect for `\documentclass`. */
 const ROOT_SNIFF_BYTES = 64 * 1024;
 /** A book's first compile, behind another one in the queue. */
@@ -89,6 +101,23 @@ const SAVE_TIMEOUT_MS = COMPILE_TIMEOUT_MS;
 
 export function textRev(text: string): string {
   return createHash('sha1').update(text, 'utf8').digest('hex');
+}
+
+/** Classify a LaTeX warning into a coarse UI category. */
+export function classifyWarning(msg: string, rule?: string): string {
+  if (/\bcitation\b.*\bundefined\b|\bundefined citations?\b/i.test(msg)) return 'undefined-cite';
+  if (/\breference\b.*\bundefined\b|\bundefined references?\b/i.test(msg)) return 'undefined-ref';
+  if (/^overfull\b/i.test(msg) || (rule !== undefined && /^overfull\b/i.test(rule))) {
+    return 'overfull';
+  }
+  if (/^underfull\b/i.test(msg) || (rule !== undefined && /^underfull\b/i.test(rule))) {
+    return 'underfull';
+  }
+  if (/\brerun\b|\bmay have changed\b|\bplease \(re\)run\b/i.test(msg)) return 'rerun';
+  if (/^(?:package|class)\b/i.test(msg) || (rule !== undefined && rule !== '' && rule !== 'LaTeX')) {
+    return 'package';
+  }
+  return 'other';
 }
 
 /** Whether a LaTeX source contains an uncommented `\documentclass` command. */
@@ -379,6 +408,35 @@ export class SourceFiles {
       throw new UiInputError(r.text || 'The compile did not run.');
     }
     const errors = (Array.isArray(s.errors) ? s.errors : []) as Array<Record<string, unknown>>;
+    const errorsOmittedByCap =
+      typeof s.errorsOmittedByCap === 'number' && Number.isFinite(s.errorsOmittedByCap)
+        ? Math.max(0, s.errorsOmittedByCap)
+        : 0;
+    const rawWarnings = Array.isArray(s.warnings) ? s.warnings : [];
+    const warningsOmittedByCap =
+      typeof s.warningsOmittedByCap === 'number' && Number.isFinite(s.warningsOmittedByCap)
+        ? Math.max(0, s.warningsOmittedByCap)
+        : 0;
+    const warningItems: CompileWarning[] = rawWarnings.slice(0, MAX_WARNINGS).map((entry) => {
+      if (typeof entry === 'string') {
+        return { message: entry, kind: classifyWarning(entry) };
+      }
+      const w = (entry !== null && typeof entry === 'object' ? entry : {}) as Record<
+        string,
+        unknown
+      >;
+      const message = String(w.message ?? '');
+      const rule = typeof w.rule === 'string' ? w.rule : undefined;
+      return {
+        message,
+        ...(typeof w.file === 'string' ? { file: w.file } : {}),
+        ...(typeof w.line === 'number' ? { line: w.line } : {}),
+        kind: classifyWarning(message, rule),
+      };
+    });
+    const missingPackages = Array.isArray(s.missingPackages)
+      ? s.missingPackages.filter((p): p is string => typeof p === 'string' && p.length > 0)
+      : [];
     return {
       success: s.success,
       errors: errors.slice(0, MAX_ERRORS).map((e) => ({
@@ -386,8 +444,12 @@ export class SourceFiles {
         ...(typeof e.file === 'string' ? { file: e.file } : {}),
         ...(typeof e.line === 'number' ? { line: e.line } : {}),
       })),
-      errorsOmitted: Math.max(0, errors.length - MAX_ERRORS),
-      warnings: Array.isArray(s.warnings) ? s.warnings.length : 0,
+      errorsOmitted: Math.max(0, errors.length - MAX_ERRORS) + errorsOmittedByCap,
+      warnings: rawWarnings.length + warningsOmittedByCap,
+      warningItems,
+      warningsOmitted: Math.max(0, rawWarnings.length - MAX_WARNINGS) + warningsOmittedByCap,
+      ...(missingPackages.length > 0 ? { missingPackages } : {}),
+      ...(typeof s.note === 'string' && s.note ? { note: s.note } : {}),
       ...(typeof s.durationSec === 'number' ? { durationSec: s.durationSec } : {}),
       ...(typeof s.pageCount === 'number' ? { pages: s.pageCount } : {}),
       ...(typeof s.hint === 'string' ? { hint: s.hint } : {}),

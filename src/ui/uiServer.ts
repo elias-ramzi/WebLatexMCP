@@ -112,6 +112,7 @@ const CONTENT_TYPES: Record<string, string> = {
   '.js': 'text/javascript; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
+  '.woff2': 'font/woff2',
   '.webmanifest': 'application/manifest+json; charset=utf-8',
 };
 
@@ -158,6 +159,13 @@ interface PaperRow {
   labels: string[];
   mode: string;
   gitUrl?: string;
+  branch?: string;
+  tokenEnv?: string;
+  username?: string;
+  path?: string;
+  rewriteMode?: string;
+  rewriteModeSource?: string;
+  envConfigured?: boolean;
   cloned: boolean;
   status: string;
 }
@@ -169,7 +177,7 @@ const MAX_LISTED_DIRS = 300;
 export class UiServer {
   private server: http.Server | undefined;
   private readonly streams = new Set<() => void>();
-  private projectsCache: { at: number; rows: Array<Record<string, unknown>> } | undefined;
+  private projectsCache: { at: number; rows: Array<Record<string, unknown>>; legacyWorkspaceRoot?: string } | undefined;
   private projectsInflight: Promise<Array<Record<string, unknown>>> | undefined;
   private readonly viewer = new ViewerProxy(async (paper) => {
     // Any paper will do to find the port: an old tab on a removed one must not keep it from the rest.
@@ -303,8 +311,11 @@ export class UiServer {
       send(res, 200, await this.api(req.method ?? 'GET', url, body));
     } catch (err) {
       const status = err instanceof HttpError ? err.status : 500;
-      if (status === 500) console.error(`[web-latex-mcp ui] ${(err as Error).stack ?? String(err)}`);
-      send(res, status, { error: (err as Error).message });
+      const safeMsg = this.apiKeys.redact((err as Error).message);
+      if (status === 500) {
+        console.error(`[web-latex-mcp ui] ${this.apiKeys.redact((err as Error).stack ?? String(err))}`);
+      }
+      send(res, status, { error: safeMsg });
     }
   }
 
@@ -330,7 +341,7 @@ export class UiServer {
     res: http.ServerResponse,
   ): Promise<void> {
     // One plain relative path under the static dir: no `..`, no absolute, no backslash.
-    if (!/^[\w-]+(\/[\w-]+)*\.(css|js|svg|png|webmanifest)$/.test(rel)) {
+    if (!/^[\w-]+(\/[\w-]+)*(\.[\w-]+)*\.(css|js|svg|png|woff2|webmanifest)$/.test(rel) || rel.includes('..')) {
       throw new HttpError(404, 'Not found.');
     }
     // Kept by the browser (ETag, 304) and gzipped: over a tunnel, each open re-sent all of it.
@@ -352,7 +363,15 @@ export class UiServer {
       const rows = Array.isArray(r.structured?.projects)
         ? (r.structured.projects as Array<Record<string, unknown>>)
         : [];
-      this.projectsCache = { at: Date.now(), rows };
+      const legacyWorkspaceRoot =
+        typeof r.structured?.legacyWorkspaceRoot === 'string'
+          ? r.structured.legacyWorkspaceRoot
+          : undefined;
+      this.projectsCache = {
+        at: Date.now(),
+        rows,
+        ...(legacyWorkspaceRoot ? { legacyWorkspaceRoot } : {}),
+      };
       return rows;
     })().finally(() => {
       if (this.projectsInflight === run) this.projectsInflight = undefined;
@@ -590,6 +609,7 @@ export class UiServer {
       }
       if (ev.type === 'live-delta') writeEvent('live-delta', { delta: ev.delta });
       else if (ev.type === 'live-reset') writeEvent('live-reset', {});
+      else if (ev.type === 'thinking-delta') writeEvent('thinking-delta', { delta: ev.delta });
       else if (ev.type === 'state') writeEvent('state', ev.snapshot);
       else if (ev.type === 'items') void flushItems();
     };
@@ -677,7 +697,11 @@ export class UiServer {
           if (body.reset === true) await chats.reset(paper);
           else if (body.interrupt === true) await chats.interrupt(paper);
           else if (body.compact === true) await chats.compact(paper);
-          else if (typeof body.text === 'string') await chats.send(paper, body.text);
+          else if (body.queueOp === 'remove' && typeof body.uuid === 'string') {
+            chats.removeQueued(paper, body.uuid);
+          } else if (body.queueOp === 'edit' && typeof body.uuid === 'string' && typeof body.text === 'string') {
+            chats.editQueued(paper, body.uuid, body.text);
+          } else if (typeof body.text === 'string') await chats.send(paper, body.text);
           else if (typeof body.mode === 'string') await chats.setMode(paper, body.mode);
           else if (typeof body.agent === 'string') await chats.setAgent(paper, body.agent);
           else if (body.model !== undefined || body.effort !== undefined) {
@@ -689,6 +713,24 @@ export class UiServer {
             throw new HttpError(400, 'Nothing to do: send text, interrupt, compact, reset, mode, agent or settings.');
           }
           return { ok: true, ...(await chats.snapshot(paper)) };
+        }
+        case 'GET /api/chat/ask-full': {
+          const paper = await this.requirePaper(url.searchParams.get('paper'));
+          const id = url.searchParams.get('id') ?? '';
+          const full = this.opts.chats.getAskFull(paper, id);
+          if (!full) throw new HttpError(404, 'That request is no longer pending.');
+          return { full };
+        }
+        case 'GET /api/chat/history': {
+          const paper = await this.requirePaper(url.searchParams.get('paper'));
+          return { archives: await this.opts.chats.store.listArchives(paper) };
+        }
+        case 'POST /api/chat/restore': {
+          const paper = await this.requirePaper(body.paper);
+          const stamp = typeof body.stamp === 'string' ? body.stamp : '';
+          await this.opts.chats.store.restoreArchive(paper, stamp);
+          this.opts.chats.notifyState(paper);
+          return { ok: true };
         }
         case 'POST /api/answer': {
           const paper = await this.requirePaper(body.paper);
@@ -740,7 +782,8 @@ export class UiServer {
           const remote = this.opts.remote;
           if (!remote) throw new HttpError(400, 'Start the UI with --remote to pair a phone.');
           if (body.op === 'pair') return remote.pairing();
-          if (body.op !== 'remove') throw new HttpError(400, 'op must be pair or remove.');
+          if (body.op === 'revoke-all') return { ok: true, removed: await remote.devices.revokeAll() };
+          if (body.op !== 'remove') throw new HttpError(400, 'op must be pair, remove or revoke-all.');
           await remote.devices.remove(body.id);
           return { ok: true };
         }
@@ -769,6 +812,26 @@ export class UiServer {
           );
         case 'POST /api/compile':
           return await this.sources().compile(await this.requireSources(body.paper));
+        case 'GET /api/git':
+          return await this.gitStatus(
+            await this.requireSources(url.searchParams.get('paper')),
+            url.searchParams.get('diff') === '1',
+            url.searchParams.get('path') ?? undefined,
+          );
+        case 'POST /api/git':
+          return await this.gitOp(await this.requireSources(body.paper), body);
+        case 'POST /api/search':
+          return await this.searchSources(await this.requireSources(body.paper), body);
+        case 'GET /api/references':
+          return await this.getReferences(await this.requireSources(url.searchParams.get('paper')));
+        case 'POST /api/references/search':
+          return await this.searchReferences(await this.requireSources(body.paper), body);
+        case 'POST /api/references/add':
+          return await this.addReference(await this.requireSources(body.paper), body);
+        case 'GET /api/project-settings':
+          return await this.getProjectSettings(await this.requireSources(url.searchParams.get('paper')));
+        case 'POST /api/project-settings':
+          return await this.setProjectSettings(await this.requireSources(body.paper), body);
         case 'GET /api/commands':
           return { commands: await this.opts.chats.commands() };
         case 'GET /api/doctor':
@@ -878,12 +941,17 @@ export class UiServer {
     ]);
     const paperTitle = Object.hasOwn(meta.papers, paper) ? meta.papers[paper]?.title : undefined;
     const agentLabel = agents[snap.agent]?.label ?? snap.agent;
+    const editorContext =
+      typeof body.editorContext === 'object' && body.editorContext !== null
+        ? (body.editorContext as { rootFile?: string; openFile?: string; compileErrors?: string[] })
+        : undefined;
     return await this.voice.createGeminiSession({
       paper,
       ...(paperTitle ? { paperTitle } : {}),
       agentLabel,
       ...(typeof body.voice === 'string' ? { voice: body.voice } : {}),
       ...(typeof body.language === 'string' ? { language: body.language } : {}),
+      ...(editorContext ? { editorContext } : {}),
       history: chatRead.items,
     });
   }
@@ -938,6 +1006,13 @@ export class UiServer {
         labels: m?.labels ?? [],
         mode: String(r.mode ?? 'git'),
         ...(typeof r.gitUrl === 'string' ? { gitUrl: r.gitUrl } : {}),
+        ...(typeof r.branch === 'string' ? { branch: r.branch } : {}),
+        ...(typeof r.tokenEnv === 'string' ? { tokenEnv: r.tokenEnv } : {}),
+        ...(typeof r.username === 'string' ? { username: r.username } : {}),
+        ...(typeof r.path === 'string' ? { path: r.path } : {}),
+        ...(typeof r.rewriteMode === 'string' ? { rewriteMode: r.rewriteMode } : {}),
+        ...(typeof r.rewriteModeSource === 'string' ? { rewriteModeSource: r.rewriteModeSource } : {}),
+        ...(typeof r.envConfigured === 'boolean' ? { envConfigured: r.envConfigured } : {}),
         cloned: r.cloned === true,
         status: this.opts.chats.status(id),
       };
@@ -961,6 +1036,9 @@ export class UiServer {
           }
         : null,
       workspace: this.opts.workspaceRoot,
+      ...(this.projectsCache?.legacyWorkspaceRoot
+        ? { legacyWorkspaceRoot: this.projectsCache.legacyWorkspaceRoot }
+        : {}),
       papers,
       groups: meta.groups,
       labels,
@@ -1186,6 +1264,233 @@ export class UiServer {
     this.projectsCache = undefined;
     if (r.isError) throw new HttpError(400, r.text || 'unregister_project failed.');
     return { ok: true, text: r.text };
+  }
+
+  private async gitStatus(paper: string, wantDiff: boolean, filePath?: string): Promise<unknown> {
+    if (wantDiff) {
+      const args: Record<string, unknown> = { project: paper };
+      if (filePath) args.paths = [filePath];
+      const d = await this.opts.backend.call('diff', args);
+      if (d.isError) throw new HttpError(400, d.text || 'diff failed.');
+      return { diff: d.text || '' };
+    }
+    const [st, sh] = await Promise.all([
+      this.opts.backend.call('status', { project: paper }),
+      this.opts.backend.call('list_shelves', { project: paper }).catch(() => ({
+        isError: true,
+        text: '',
+        structured: undefined,
+      })),
+    ]);
+    if (st.isError) throw new HttpError(400, st.text || 'status failed.');
+    const s = (st.structured ?? {}) as Record<string, unknown>;
+    const files: Array<{ path: string; scope: string; conflict: boolean; stat?: string }> = [];
+    const seen = new Set<string>();
+    const addList = (arr: unknown, scope: string, conflict = false): void => {
+      if (!Array.isArray(arr)) return;
+      for (const item of arr) {
+        const p =
+          typeof item === 'string'
+            ? item
+            : typeof item === 'object' && item !== null && typeof (item as Record<string, unknown>).path === 'string'
+              ? String((item as Record<string, unknown>).path)
+              : '';
+        if (!p || seen.has(`${scope}:${p}`)) continue;
+        seen.add(`${scope}:${p}`);
+        files.push({ path: p, scope, conflict });
+      }
+    };
+    addList(s.conflictedChanges, 'conflict', true);
+    addList(s.myChanges ?? s.sessionChanges, 'yours');
+    addList(s.otherChanges, 'peer');
+    addList(s.externalChanges, 'external');
+    addList(s.untrackedFiles, 'untracked');
+    if (!files.length && Array.isArray(s.changedFiles)) addList(s.changedFiles, 'changed');
+    const activeSessions = Array.isArray(s.activeSessions) ? s.activeSessions : [];
+    const staleSessions = Array.isArray(s.staleSessions) ? s.staleSessions : [];
+    const sessions = [
+      ...activeSessions.map((x) => ({ ...(x as Record<string, unknown>), live: true })),
+      ...staleSessions.map((x) => ({ ...(x as Record<string, unknown>), live: false })),
+    ];
+    const shelvesRaw = !sh.isError && sh.structured && Array.isArray(sh.structured.shelves)
+      ? sh.structured.shelves
+      : [];
+    const ahead = typeof s.ahead === 'number' ? s.ahead : 0;
+    const behind = typeof s.behind === 'number' ? s.behind : 0;
+    const conflictCount = Array.isArray(s.conflictedChanges) ? s.conflictedChanges.length : 0;
+    return {
+      branch: typeof s.branch === 'string' ? s.branch : undefined,
+      ahead,
+      behind,
+      clean: files.length === 0,
+      changedCount: files.length,
+      conflictCount,
+      livePeers: activeSessions.length,
+      files,
+      sessions,
+      shelves: shelvesRaw,
+      statusText: st.text || '',
+    };
+  }
+
+  private async gitOp(paper: string, body: Record<string, unknown>): Promise<unknown> {
+    const op = typeof body.op === 'string' ? body.op : '';
+    let r: ToolAnswer;
+    if (op === 'commit') {
+      const msg = typeof body.message === 'string' ? body.message.trim() : '';
+      if (!msg) throw new HttpError(400, 'Enter a commit message.');
+      r = await this.opts.backend.call('commit', { project: paper, message: msg });
+    } else if (op === 'shelve') {
+      const args: Record<string, unknown> = { project: paper };
+      if (typeof body.label === 'string' && body.label.trim()) args.label = body.label.trim();
+      r = await this.opts.backend.call('shelve', args);
+    } else if (op === 'unshelve') {
+      const shelf = typeof body.shelf === 'string' ? body.shelf : '';
+      if (!shelf) throw new HttpError(400, 'Choose a shelf to restore.');
+      r = await this.opts.backend.call('unshelve', { project: paper, shelf });
+    } else if (op === 'discard') {
+      const args: Record<string, unknown> = { project: paper, confirm: true };
+      if (Array.isArray(body.paths)) args.paths = body.paths.filter((x) => typeof x === 'string');
+      r = await this.opts.backend.call('discard', args);
+    } else {
+      throw new HttpError(400, `Unsupported git operation: ${op}`);
+    }
+    this.projectsCache = undefined;
+    if (r.isError) throw new HttpError(400, r.text || `git ${op} failed.`);
+    return { ok: true, text: r.text || `git ${op} completed.` };
+  }
+
+  private async searchSources(paper: string, body: Record<string, unknown>): Promise<unknown> {
+    const query = typeof body.query === 'string' ? body.query : '';
+    if (!query.trim()) throw new HttpError(400, 'Enter a search query.');
+    const r = await this.opts.backend.call('search_files', {
+      project: paper,
+      query,
+      ...(body.regex === true ? { regex: true } : {}),
+      ...(body.caseSensitive === true ? { caseSensitive: true } : {}),
+      ...(body.excludeComments === true ? { excludeComments: true } : {}),
+      maxResults: 100,
+    });
+    if (r.isError) throw new HttpError(400, r.text || 'search_files failed.');
+    const s = (r.structured ?? {}) as Record<string, unknown>;
+    return {
+      matches: Array.isArray(s.matches) ? s.matches : [],
+      commentMatches: typeof s.commentMatches === 'number' ? s.commentMatches : 0,
+      text: r.text || '',
+    };
+  }
+
+  private async getReferences(paper: string): Promise<unknown> {
+    const [list, check] = await Promise.all([
+      this.opts.backend.call('list_references', { project: paper }),
+      this.opts.backend.call('check_citations', { project: paper }).catch(() => ({
+        isError: true,
+        text: '',
+        structured: undefined,
+      })),
+    ]);
+    const ls = (list.structured ?? {}) as Record<string, unknown>;
+    const entries = Array.isArray(ls.entries)
+      ? ls.entries
+      : Array.isArray(ls.references)
+        ? ls.references
+        : [];
+    const cs = (!check.isError && check.structured ? check.structured : {}) as Record<string, unknown>;
+    return {
+      entries,
+      health: {
+        missing: Array.isArray(cs.missing) ? cs.missing : Array.isArray(cs.undefinedKeys) ? cs.undefinedKeys : [],
+        unused: Array.isArray(cs.unused) ? cs.unused : Array.isArray(cs.unusedKeys) ? cs.unusedKeys : [],
+        duplicates: Array.isArray(cs.duplicates) ? cs.duplicates : Array.isArray(cs.duplicateKeys) ? cs.duplicateKeys : [],
+        incomplete: Array.isArray(cs.incomplete) ? cs.incomplete : [],
+        raw: check.text || '',
+      },
+    };
+  }
+
+  private async searchReferences(paper: string, body: Record<string, unknown>): Promise<unknown> {
+    const query = typeof body.query === 'string' ? body.query.trim() : '';
+    if (!query) throw new HttpError(400, 'Enter a search query.');
+    const source = body.source === 'arxiv' ? 'arxiv' : 'papers';
+    const tool = source === 'arxiv' ? 'search_arxiv' : 'search_references';
+    const r = await this.opts.backend.call(tool, { project: paper, query, limit: 10 });
+    if (r.isError) throw new HttpError(400, r.text || `${tool} failed.`);
+    const s = (r.structured ?? {}) as Record<string, unknown>;
+    const results = Array.isArray(s.results)
+      ? s.results
+      : Array.isArray(s.candidates)
+        ? s.candidates
+        : Array.isArray(s.papers)
+          ? s.papers
+          : [];
+    return { results, text: r.text || '' };
+  }
+
+  private async addReference(paper: string, body: Record<string, unknown>): Promise<unknown> {
+    const args: Record<string, unknown> = { project: paper };
+    if (typeof body.doi === 'string' && body.doi.trim()) args.doi = body.doi.trim();
+    if (typeof body.arxivId === 'string' && body.arxivId.trim()) args.arxivId = body.arxivId.trim();
+    if (!args.doi && !args.arxivId) throw new HttpError(400, 'Provide a DOI or arXiv ID.');
+    const r = await this.opts.backend.call('add_citation', args);
+    if (r.isError) throw new HttpError(400, r.text || 'add_citation failed.');
+    return { ok: true, text: r.text || 'Citation added.' };
+  }
+
+  private async getProjectSettings(paper: string): Promise<unknown> {
+    const rows = await this.projects(true);
+    const row = rows.find((p) => p.project === paper) ?? {};
+    return {
+      rewriteMode: typeof row.rewriteMode === 'string' ? row.rewriteMode : 'direct',
+      rewriteModeSource: typeof row.rewriteModeSource === 'string' ? row.rewriteModeSource : undefined,
+      compileDefaults:
+        typeof row.compileDefaults === 'object' && row.compileDefaults !== null
+          ? row.compileDefaults
+          : undefined,
+      branch: typeof row.branch === 'string' ? row.branch : undefined,
+      tokenEnv: typeof row.tokenEnv === 'string' ? row.tokenEnv : undefined,
+      username: typeof row.username === 'string' ? row.username : undefined,
+      mode: String(row.mode ?? 'git'),
+      gitUrl: typeof row.gitUrl === 'string' ? row.gitUrl : undefined,
+      path: typeof row.path === 'string' ? row.path : undefined,
+      envConfigured: row.envConfigured === true,
+    };
+  }
+
+  private async setProjectSettings(paper: string, body: Record<string, unknown>): Promise<unknown> {
+    const ops: Array<Promise<ToolAnswer>> = [];
+    if (typeof body.rewriteMode === 'string' && body.rewriteMode) {
+      ops.push(
+        this.opts.backend.call('set_rewrite_mode', {
+          project: paper,
+          mode: body.rewriteMode,
+        }),
+      );
+    }
+    if (body.compiler !== undefined || body.engine !== undefined || body.timeoutSec !== undefined) {
+      const args: Record<string, unknown> = { project: paper };
+      if (typeof body.compiler === 'string' && body.compiler) args.compiler = body.compiler;
+      if (typeof body.engine === 'string' && body.engine) args.engine = body.engine;
+      if (typeof body.timeoutSec === 'number' && body.timeoutSec > 0) args.timeoutSec = body.timeoutSec;
+      if (Object.keys(args).length > 1) {
+        ops.push(this.opts.backend.call('set_compile_defaults', args));
+      }
+    }
+    if (body.branch !== undefined || body.tokenEnv !== undefined || body.username !== undefined) {
+      const rows = await this.projects(true);
+      const row = rows.find((p) => p.project === paper);
+      if (row && row.mode !== 'local' && typeof row.gitUrl === 'string') {
+        const regArgs: Record<string, unknown> = { project: paper, gitUrl: row.gitUrl };
+        if (typeof body.branch === 'string' && body.branch) regArgs.branch = body.branch;
+        if (typeof body.tokenEnv === 'string' && body.tokenEnv) regArgs.tokenEnv = body.tokenEnv;
+        if (typeof body.username === 'string' && body.username) regArgs.username = body.username;
+        ops.push(this.opts.backend.call('register_project', regArgs));
+      }
+    }
+    const results = await Promise.all(ops);
+    this.projectsCache = undefined;
+    const failed = results.find((r) => r.isError);
+    if (failed) throw new HttpError(400, failed.text || 'Could not save project settings.');
+    return { ok: true };
   }
 }
 

@@ -14,7 +14,7 @@ const LINK_SRC = "(?<![\\w/])https?://[^\\s<>\"'`]+|(?<![\\w/.@:-])" + LOCAL_HOS
 const LINK_RE = new RegExp(LINK_SRC, "g");
 const LINK_WHOLE_RE = new RegExp("^(?:https?://\\S+|" + LOCAL_HOST + ":\\d{2,5}(?:/\\S*)?)$");
 const PR_URL_RE = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)/;
-// Math, left as written: $$...$$, \[...\], \(...\), and $...$ on one line; never across a code span or an address.
+// Math: $$...$$, \[...\], \(...\), and $...$ on one line; never across a code span or an address.
 // Amounts ("$5 and $6", "5$, 10$") and shell variables have dollars too: one before a number and a word does not open,
 // one after a digit opens only before a letter or a command ("2$x$"); one before a digit, or at the start of a word
 // ("**$A** and **$B**"), does not close.
@@ -23,9 +23,61 @@ const MATH_SRC = "(?<!\\\\)(?:" + [
   new RegExp(/(?:(?<!\d)|(?=\$[a-zA-Z\\{^_]))\$(?!\s|\d[\d.,]*\s+[*_]*[a-zA-Z]{2})/.source +
     /(?:\\.|(?!:\/\/)[^$`\n\\])+(?<!\s)\$(?!\d|(?<=\s[*_(]+\$)[\w\\])/.source),
 ].map((r) => r.source).join("|") + ")";
-// a code span, a [text](url), an <url>, math, or a bare link
+// Paper source references: e.g. main.tex:42, sections/method.tex:12-18, refs.bib:90
+const FILE_REF_SRC = "(?<![\\w./@:-])([\\w-]+(?:/[\\w.-]+)*\\.(?:tex|bib|sty|cls)(?::(\\d+)(?:-(\\d+))?)?)(?![\\w/-])";
+// a code span, a [text](url), an <url>, math, a file ref, or a bare link
 const INLINE_RE = new RegExp("`([^`\\n]+)`|\\[([^\\]\\n]+)\\]\\(((?:https?://|" + LOCAL_HOST +
-  ":\\d)[^\\s)]*)\\)|<((?:https?://|" + LOCAL_HOST + ":\\d)[^\\s<>]*)>|(" + MATH_SRC + ")|" + LINK_SRC, "g");
+  ":\\d)[^\\s)]*)\\)|<((?:https?://|" + LOCAL_HOST + ":\\d)[^\\s<>]*)>|(" + MATH_SRC + ")|" +
+  FILE_REF_SRC + "|" + LINK_SRC, "g");
+
+const katexCache = new Map();
+const KATEX_CACHE_MAX = 400;
+function renderMath(raw) {
+  let display = false, expr = raw;
+  if (raw.startsWith("$$") && raw.endsWith("$$") && raw.length > 4) {
+    display = true; expr = raw.slice(2, -2);
+  } else if (raw.startsWith("\\[") && raw.endsWith("\\]") && raw.length > 4) {
+    display = true; expr = raw.slice(2, -2);
+  } else if (raw.startsWith("\\(") && raw.endsWith("\\)") && raw.length > 4) {
+    expr = raw.slice(2, -2);
+  } else if (raw.startsWith("$") && raw.endsWith("$") && raw.length > 2) {
+    expr = raw.slice(1, -1);
+  } else {
+    return esc(raw);
+  }
+  const trimmed = expr.trim();
+  if (!trimmed) return esc(raw);
+  const k = globalThis.katex;
+  if (!k || typeof k.renderToString !== "function") return esc(raw);
+  const key = (display ? "D:" : "I:") + trimmed;
+  if (katexCache.has(key)) return katexCache.get(key);
+  let rendered;
+  try {
+    const out = k.renderToString(trimmed, {
+      displayMode: display,
+      throwOnError: false,
+      strict: "ignore",
+      trust: false,
+      maxExpand: 1000,
+    });
+    rendered = display
+      ? '<span class="math-block" data-tex="' + esc(trimmed) + '" title="Click to copy LaTeX">' + out + "</span>"
+      : '<span class="math-inline">' + out + "</span>";
+  } catch {
+    rendered = esc(raw);
+  }
+  if (katexCache.size >= KATEX_CACHE_MAX) katexCache.delete(katexCache.keys().next().value);
+  katexCache.set(key, rendered);
+  return rendered;
+}
+const FILE_REF_WHOLE_RE = /^([\w-]+(?:\/[\w.-]+)*\.(?:tex|bib|sty|cls))(?::(\d+)(?:-\d+)?)?$/;
+function fileRefHtml(raw, filePath, line, innerHtml) {
+  const cleanFile = filePath.replace(/:\d+(?:-\d+)?$/, "");
+  const ln = line ? String(parseInt(line, 10)) : "";
+  return '<button type="button" class="file-chip" data-file="' + esc(cleanFile) + '"' +
+    (ln ? ' data-line="' + esc(ln) + '"' : "") +
+    ' title="Open ' + esc(raw) + ' in LaTeX &amp; PDF">' + (innerHtml ?? esc(raw)) + "</button>";
+}
 function linkTrim(u) {
   for (;;) {
     const c = u.slice(-1);
@@ -83,11 +135,17 @@ function mdInline(s, noLinks) {
   for (const m of s.matchAll(INLINE_RE)) {
     if (m.index < last) continue;
     let html, len = m[0].length;
-    if (m[1] != null) {  // a code span: a link if it is only one (`http://127.0.0.1:8787/`)
+    if (m[1] != null) {  // a code span: a link if it is only one (`http://127.0.0.1:8787/`) or a paper file ref
       const c = m[1].trim();
       html = "<code>" + esc(m[1]) + "</code>";
+      const fm = !noLinks && c.match(FILE_REF_WHOLE_RE);
       if (!noLinks && LINK_WHOLE_RE.test(c) && !c.includes("…")) html = linkHtml(c, html);
-    } else if (noLinks || m[5] != null) {
+      else if (fm) html = fileRefHtml(c, fm[1], fm[2], html);
+    } else if (m[5] != null) {
+      html = renderMath(m[5]);
+    } else if (!noLinks && m[6] != null) {
+      html = fileRefHtml(m[6], m[6], m[7]);
+    } else if (noLinks) {
       html = esc(m[0]);
     } else if (m[2] != null) {
       const href = linkHref(m[3]);

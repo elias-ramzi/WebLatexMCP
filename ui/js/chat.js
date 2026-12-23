@@ -7,7 +7,7 @@
 // a transcript and a terminal.
 import { $, h, api, flash, ICONS, ago, when, sideStore, smooth, menuInit, menuOpen, menuClose, ANCHORED,
   S, TOKEN } from "./dom.js";
-import { uiConfirm, copyWithTick } from "./dialogs.js";
+import { uiConfirm, copyWithTick, toClipboard, uiShowCopy } from "./dialogs.js";
 import { md, mdInline, linkNodes, COPY_SVG, hydratePrs } from "./md.js";
 
 export const chat = {
@@ -22,6 +22,7 @@ export const chat = {
   streamBackoff: 0,
   streamActive: false,
   liveText: "",
+  liveThinking: "",
   /** @type {number | null} */ liveRaf: null,
   gen: 0,
   /** @type {Array<{ text: string, el: any }>} */ pending: [],
@@ -34,6 +35,7 @@ export const chat = {
   picker: { on: false, sel: 0, /** @type {any[]} */ rows: [] },
   /** @type {((paper: string, r: any, items: any[], first: boolean) => void) | null} */ onPoll: null,
   /** @type {((paper: string | null) => void) | null} */ onPaperChange: null,
+  /** @type {((file: string, line?: number) => void) | null} */ onOpenFile: null,
 };
 
 const VIEW = { stepsOpen: sideStore("steps-open") === true };
@@ -61,21 +63,54 @@ function closeSteps() {
   if (last && last.classList.contains("m-steps") && !last._g.touched && !VIEW.stepsOpen) last.open = false;
 }
 
+const RETRY_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/>' +
+  '<path d="M3 3v5h5"/></svg>';
+
+/** @param {number} ms */
+function fmtDuration(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return "";
+  if (ms < 1000) return Math.round(ms) + " ms";
+  if (ms < 60000) return (ms / 1000).toFixed(1) + " s";
+  return fmtElapsed(ms);
+}
+
 /** @param {any} it */
 function answerActs(it) {
   const copy = h("button", { type: "button", title: "Copy", "aria-label": "Copy",
     onclick: () => copyWithTick(copy, it.text, "The answer") });
   copy.innerHTML = COPY_SVG;  // constant SVG
   const exact = it.t ? new Date(it.t).toLocaleString() : "";
+  const who = [
+    it.agent ? agentLabel(it.agent) : "",
+    it.model ? modelLabel(it.model) : "",
+  ].filter(Boolean).join(" · ");
   return h("div", { class: "m-acts" }, copy,
+    who ? h("span", { class: "ago", title: who }, who) : null,
     it.t ? h("span", { class: "ago", "data-t": it.t, title: exact }, ago(it.t)) : null);
 }
-/** Under each of your messages, on hover as on claude.ai: copy it. @param {any} it */
+/** Put text into the message box ready to edit and send. @param {string} text */
+function loadIntoInput(text) {
+  const box = $("#c-input");
+  box.value = text;
+  growInput();
+  updateSendBtn();
+  pickerUpdate();
+  saveDraft();
+  box.focus();
+  try { box.setSelectionRange(text.length, text.length); } catch { /* not selectable */ }
+}
+/** Under each of your messages, on hover as on claude.ai: copy, edit & resend, or retry. @param {any} it */
 function userActs(it) {
   const copy = h("button", { type: "button", title: "Copy", "aria-label": "Copy",
     onclick: () => copyWithTick(copy, it.text, "The message") });
   copy.innerHTML = COPY_SVG;  // constant SVG
-  return h("div", { class: "m-acts m-uacts" }, copy);
+  const edit = h("button", { type: "button", title: "Edit & resend", "aria-label": "Edit & resend",
+    onclick: () => loadIntoInput(it.text) });
+  edit.innerHTML = ICONS.pen;  // constant SVG
+  const retry = h("button", { type: "button", title: "Retry", "aria-label": "Retry",
+    onclick: () => { void chatSay(it.text).catch((e) => flash(/** @type {Error} */ (e).message, 8000)); } });
+  retry.innerHTML = RETRY_SVG;  // constant SVG
+  return h("div", { class: "m-acts m-uacts" }, edit, retry, copy);
 }
 setInterval(() => {
   if (document.hidden) return;
@@ -123,7 +158,18 @@ function addItem(it) {
     log.append(el);
     return;
   }
-  if (it.k === "tool" || it.k === "thinking") {
+  const parentTool = it.parentToolUseId ? chat.tools.get(it.parentToolUseId) : null;
+  if (parentTool) {
+    if (!parentTool.nested) {
+      parentTool.nested = h("div", { class: "nested-steps" });
+      Object.assign(parentTool.nested.style, {
+        marginLeft: "10px", paddingLeft: "10px", borderLeft: "2px solid var(--line)",
+        display: "flex", flexDirection: "column", gap: "6px",
+      });
+      parentTool.body.append(parentTool.nested);
+    }
+    log = parentTool.nested;
+  } else if (it.k === "tool" || it.k === "thinking") {
     const g = stepsGroup();
     g.n++;
     if (it.k === "tool") g.names.set(it.name, (g.names.get(it.name) || 0) + 1);
@@ -142,16 +188,25 @@ function addItem(it) {
     log.append(h("details", { class: "m-think" }, h("summary", {}, "Thinking"),
       h("div", { class: "tbody" }, h("pre", {}, it.text))));
   } else if (it.k === "tool") {
+    const dur = typeof it.durationMs === "number"
+      ? h("span", { class: "tsum", style: "flex:none" }, fmtDuration(it.durationMs)) : null;
     const state = h("span", { class: "tstate run" }, "…");
     const body = h("div", { class: "tbody" }, toolInput(it));
     const el = h("details", { class: "m-tool" },
-      h("summary", {}, h("span", { class: "tname" }, it.name), h("span", { class: "tsum" }, it.summary), state), body);
-    if (it.id) chat.tools.set(it.id, { el, state, body, it });
+      h("summary", {}, h("span", { class: "tname" }, it.name), h("span", { class: "tsum" }, it.summary), dur, state), body);
+    if (it.id) chat.tools.set(it.id, { el, state, body, dur, it });
     log.append(el);
   } else if (it.k === "result") {
     const t = chat.tools.get(it.id);
     if (!t) return;
     t.done = true;
+    if (typeof it.durationMs === "number") {
+      if (t.dur) t.dur.textContent = fmtDuration(it.durationMs);
+      else {
+        t.dur = h("span", { class: "tsum", style: "flex:none" }, fmtDuration(it.durationMs));
+        t.state.before(t.dur);
+      }
+    }
     if (t.plan) {
       const text = it.text || "", ok = !it.error;
       t.state.className = "tstate " + (ok ? "ok" : "bad");
@@ -164,7 +219,7 @@ function addItem(it) {
     }
     t.state.className = "tstate " + (it.error ? "bad" : "ok");
     const g = t.el.closest(".m-steps");
-    if (it.error && g) { g._g.errors++; stepsLabel(g._g); }
+    if (it.error && g && !t.it?.parentToolUseId) { g._g.errors++; stepsLabel(g._g); }
     t.state.textContent = it.error ? "✗ error" : "✓";
     t.body.append(h("div", { class: "lbl" }, it.error ? "Error" : "Result"),
       h("pre", { class: it.error ? "err" : "" }, it.text ? linkNodes(it.text) : "(no output)"));
@@ -177,10 +232,122 @@ function addItem(it) {
   }
 }
 
-/** A diff of two texts, line by line: what goes (−) and what comes (+). @param {any} pre */
+/** CodeMirror module, loaded lazily for unified diffs. @type {any} */
+let cmDiffMod = null;
+/** @type {Promise<any> | null} */
+let cmDiffLoading = null;
+function ensureCmDiff() {
+  if (cmDiffMod) return Promise.resolve(cmDiffMod);
+  if (!cmDiffLoading) {
+    cmDiffLoading = import(/** @type {string} */ ("/static/vendor/codemirror.js"))
+      .then((m) => { cmDiffMod = m; return m; })
+      .catch(() => { cmDiffLoading = null; return null; });
+  }
+  return cmDiffLoading;
+}
+
+/** @param {string} s @returns {number[]} */
+function lineStarts(s) {
+  const out = [0];
+  for (let i = 0; i < s.length; i++) if (s.charCodeAt(i) === 10) out.push(i + 1);
+  return out;
+}
+/** @param {number[]} starts @param {number} pos @returns {number} */
+function lineAt(starts, pos) {
+  let lo = 0, hi = starts.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (starts[mid] <= pos) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo;
+}
+
+/** @param {any} pre @param {string} a @param {string} b @param {any} cm */
+function renderUnifiedDiff(pre, a, b, cm) {
+  const CTX = 2;
+  const changes = cm.diff(a, b, { scanLimit: 500, timeout: 300 });
+  if (!changes || !changes.length) {
+    pre.append(h("span", { class: "ctx" }, "  (no changes)\n"));
+    return;
+  }
+  const aLines = a.split("\n"), bLines = b.split("\n");
+  const aStarts = lineStarts(a), bStarts = lineStarts(b);
+  /** @type {Array<{ sA: number, eA: number, sB: number, eB: number }>} */
+  const raw = changes.map((/** @type {any} */ d) => ({
+    sA: lineAt(aStarts, d.fromA),
+    eA: Math.min(aLines.length, lineAt(aStarts, d.toA) + 1),
+    sB: lineAt(bStarts, d.fromB),
+    eB: Math.min(bLines.length, lineAt(bStarts, d.toB) + 1),
+  }));
+  /** @type {Array<{ sA: number, eA: number, sB: number, eB: number }>} */
+  const merged = [];
+  for (const r of raw) {
+    const prev = merged[merged.length - 1];
+    if (prev && (r.sA <= prev.eA || r.sB <= prev.eB)) {
+      prev.eA = Math.max(prev.eA, r.eA);
+      prev.eB = Math.max(prev.eB, r.eB);
+    } else merged.push({ ...r });
+  }
+  // Trim unchanged boundary lines from each merged span so pure inserts/deletes stay crisp.
+  const trimmed = [];
+  for (const r of merged) {
+    while (r.sA < r.eA && r.sB < r.eB && aLines[r.sA] === bLines[r.sB]) { r.sA++; r.sB++; }
+    while (r.eA > r.sA && r.eB > r.sB && aLines[r.eA - 1] === bLines[r.eB - 1]) { r.eA--; r.eB--; }
+    if (r.sA < r.eA || r.sB < r.eB) trimmed.push(r);
+  }
+  if (!trimmed.length) {
+    pre.append(h("span", { class: "ctx" }, "  (no changes)\n"));
+    return;
+  }
+  // Group changed spans separated by at most 2*CTX unchanged lines into unified hunks.
+  /** @type {Array<Array<{ sA: number, eA: number, sB: number, eB: number }>>} */
+  const hunks = [[trimmed[0]]];
+  for (let i = 1; i < trimmed.length; i++) {
+    const cur = trimmed[i], group = hunks[hunks.length - 1], prev = group[group.length - 1];
+    if (cur.sA - prev.eA <= CTX * 2 && cur.sB - prev.eB <= CTX * 2) group.push(cur);
+    else hunks.push([cur]);
+  }
+  for (const group of hunks) {
+    const first = group[0], last = group[group.length - 1];
+    const startA = Math.max(0, first.sA - CTX), endA = Math.min(aLines.length, last.eA + CTX);
+    const startB = Math.max(0, first.sB - CTX), endB = Math.min(bLines.length, last.eB + CTX);
+    pre.append(h("span", { class: "hunk" },
+      "@@ -" + (startA + 1) + "," + (endA - startA) + " +" + (startB + 1) + "," + (endB - startB) + " @@\n"));
+    let posA = startA;
+    for (const r of group) {
+      while (posA < r.sA) {
+        pre.append(h("span", { class: "ctx" }, "  " + aLines[posA] + "\n"));
+        posA++;
+      }
+      for (let i = r.sA; i < r.eA; i++) pre.append(h("span", { class: "del" }, "- " + aLines[i] + "\n"));
+      for (let i = r.sB; i < r.eB; i++) pre.append(h("span", { class: "add" }, "+ " + bLines[i] + "\n"));
+      posA = r.eA;
+    }
+    while (posA < endA) {
+      pre.append(h("span", { class: "ctx" }, "  " + aLines[posA] + "\n"));
+      posA++;
+    }
+  }
+}
+
+/** A diff of two texts, as unified hunks via CodeMirror diff (with a simple fallback until loaded). @param {any} pre */
 function diffLines(pre, oldS, newS) {
-  for (const l of String(oldS ?? "").split("\n")) pre.append(h("span", { class: "del" }, "- " + l + "\n"));
-  for (const l of String(newS ?? "").split("\n")) pre.append(h("span", { class: "add" }, "+ " + l + "\n"));
+  const a = String(oldS ?? ""), b = String(newS ?? "");
+  if (cmDiffMod && typeof cmDiffMod.diff === "function") {
+    renderUnifiedDiff(pre, a, b, cmDiffMod);
+    return;
+  }
+  const chunk = h("span", {});
+  for (const l of a.split("\n")) chunk.append(h("span", { class: "del" }, "- " + l + "\n"));
+  for (const l of b.split("\n")) chunk.append(h("span", { class: "add" }, "+ " + l + "\n"));
+  pre.append(chunk);
+  void ensureCmDiff().then((cm) => {
+    if (!cm || typeof cm.diff !== "function" || !chunk.isConnected) return;
+    const next = h("span", {});
+    renderUnifiedDiff(next, a, b, cm);
+    chunk.replaceWith(next);
+  });
 }
 
 /** What a call was asked to do, readable: a command, a diff, a file. @param {any} it */
@@ -215,9 +382,17 @@ function toolInput(it) {
 }
 
 // ---- the cards: Claude's questions, its plan, and the calls it asks to make
-const ASK_VERB = { Bash: "run a command", Edit: "edit a file", MultiEdit: "edit a file", Write: "write a file",
+const ASK_VERB = {
+  Bash: "run a command", Edit: "edit a file", MultiEdit: "edit a file", Write: "write a file",
   NotebookEdit: "edit a notebook", WebFetch: "fetch a page", WebSearch: "search the web", Read: "read a file",
-  Glob: "list files", Grep: "search files" };
+  Glob: "list files", Grep: "search files",
+  write_file: "write a file", edit_file: "edit a file", delete_file: "delete a file", add_asset: "add an asset",
+  compile: "compile the paper", commit: "commit changes", push: "push to remote", discard: "discard changes",
+  revert: "revert a commit", reset_to_remote: "reset to remote", project_sync: "sync with remote",
+  add_citation: "add a citation", shelve: "shelve changes", unshelve: "unshelve changes",
+  set_rewrite_mode: "change rewrite mode", set_compile_defaults: "change compile defaults",
+  register_project: "register a project", unregister_project: "unregister a project",
+};
 
 /** @param {string} id @param {any} body @returns {Promise<void>} */
 export async function answerAsk(id, body) {
@@ -262,7 +437,7 @@ function askQuestions(a, more) {
   const nav = h("span", { class: "qnav", hidden: !steps }, prev, count, nextArrow);
   const main = h("button", { type: "button", class: "primary" }, h("span", { class: "lbl" }),
     h("kbd", {}, "Ctrl", h("span", {}, "⏎")));
-  const skip = h("button", { type: "button", class: "skip", title: "Answer none of them: Claude goes on",
+  const skip = h("button", { type: "button", class: "skip", title: "Answer none of them: " + agentLabel(curAgent(chat.last)) + " goes on",
     onclick: () => sendAnswer(a.id, { decision: "deny" }) }, "Skip");
   const left = h("span", { class: "qleft" });
   const tick = (/** @type {any} */ row, /** @type {boolean} */ on) => row.classList.toggle("on", on);
@@ -324,9 +499,10 @@ function askQuestions(a, more) {
     main.querySelector(".lbl").textContent = sending ? "Sending…" : last ? "Send" : "Next";
     main.disabled = sending || (last && todo > 0);
     skip.disabled = sending;
-    main.title = sending ? "Claude is given your answers"
+    const who = agentLabel(curAgent(chat.last));
+    main.title = sending ? who + " is given your answers"
       : main.disabled ? (n > 1 ? "Answer every question first (" + todo + " left)" : "Pick an answer first")
-        : last ? "Send your answers to Claude" : "The next question";
+        : last ? "Send your answers to " + who : "The next question";
     left.textContent = last && todo > 0 && n > 1 ? todo + (todo > 1 ? " questions" : " question") + " not answered" : "";
   }
   main.onclick = () => {
@@ -358,7 +534,7 @@ const PLAN_MODES = [["acceptEdits", "Approve, accept edits"], ["default", "Appro
 function planCard(a, more) {
   const body = h("div", { class: "m-text plan-md" });
   body.innerHTML = md(String((a.input && a.input.plan) || ""));
-  const note = h("textarea", { placeholder: "What should change in the plan? (Keep planning sends it to Claude)" });
+  const note = h("textarea", { placeholder: "What should change in the plan? (Keep planning sends it to " + agentLabel(curAgent(chat.last)) + ")" });
   return [h("div", { class: "ah" }, agentLabel(curAgent(chat.last)) + "'s plan", more), body,
     h("div", { class: "btns" }, ...PLAN_MODES.map(([mode, label], i) => h("button", { type: "button",
       class: i === 0 ? "primary" : "", onclick: () => sendAnswer(a.id, { decision: "allow", mode }) }, label))),
@@ -367,15 +543,45 @@ function planCard(a, more) {
       sendAnswer(a.id, { decision: "deny", message: note.value.trim() || undefined }) }, "Keep planning"))];
 }
 
+const CLIPPED_RE = /… \(\d+ more characters not shown\)/;
+/** @param {any} v @param {number} [depth] @returns {boolean} */
+function inputLooksClipped(v, depth = 0) {
+  if (depth > 4 || v == null) return false;
+  if (typeof v === "string") return CLIPPED_RE.test(v);
+  if (Array.isArray(v)) return v.some((x) => inputLooksClipped(x, depth + 1));
+  if (typeof v === "object") return Object.values(v).some((x) => inputLooksClipped(x, depth + 1));
+  return false;
+}
+
 /** @param {any} a @param {any} more */
 function permCard(a, more) {
   const inp = a.input || {};
   const verb = ASK_VERB[/** @type {keyof typeof ASK_VERB} */ (a.tool)] || "use " + a.tool;
-  const details = a.tool === "Bash" || a.tool === "Edit" || a.tool === "MultiEdit" || a.tool === "Write" ||
+  const renderDetails = (/** @type {any} */ inputObj) =>
+    a.tool === "Bash" || a.tool === "Edit" || a.tool === "MultiEdit" || a.tool === "Write" ||
     a.tool === "edit_file" || a.tool === "write_file"
-    ? toolInput({ name: a.tool, input: inp })
-    : a.tool === "WebFetch" ? [h("div", { class: "path" }, String(inp.url || "")), inp.prompt ? h("div", { class: "desc" }, String(inp.prompt)) : null]
-      : toolInput({ name: a.tool, input: inp });
+      ? toolInput({ name: a.tool, input: inputObj })
+      : a.tool === "WebFetch"
+        ? [h("div", { class: "path" }, String(inputObj.url || "")), inputObj.prompt ? h("div", { class: "desc" }, String(inputObj.prompt)) : null]
+        : toolInput({ name: a.tool, input: inputObj });
+  const detailsWrap = h("div", { class: "perm-details" }, ...renderDetails(inp).filter(Boolean));
+  const fullBtn = inputLooksClipped(inp) && a.id && chat.paper
+    ? h("button", { type: "button", class: "ghost small", onclick: async () => {
+        fullBtn.disabled = true;
+        fullBtn.textContent = "Loading…";
+        try {
+          const res = await api("GET", "/api/chat/ask-full?paper=" + encodeURIComponent(String(chat.paper)) +
+            "&id=" + encodeURIComponent(String(a.id)));
+          const fullInp = res && typeof res === "object" && "input" in res ? res.input : res;
+          detailsWrap.replaceChildren(...renderDetails(fullInp || {}).filter(Boolean));
+          fullBtn.remove();
+        } catch (e) {
+          flash(/** @type {Error} */ (e).message, 6000);
+          fullBtn.disabled = false;
+          fullBtn.textContent = "Show full input";
+        }
+      } }, "Show full input")
+    : null;
   const text = h("textarea", { placeholder: "Tell " + agentLabel(curAgent(chat.last)) + " what to do instead (optional)", "aria-label": "What to do instead" });
   const deny = h("div", { hidden: true }, text);
   text.addEventListener("keydown", (/** @type {KeyboardEvent} */ e) => {
@@ -387,7 +593,7 @@ function permCard(a, more) {
   return [h("div", { class: "ah" }, agentLabel(curAgent(chat.last)) + " wants to " + verb, h("span", { class: "tool" }, a.tool), more),
     a.reason ? h("div", { class: "desc" }, a.reason) : null,
     a.blockedPath ? h("div", { class: "path" }, "Outside the allowed folders: " + a.blockedPath) : null,
-    ...details, deny,
+    detailsWrap, fullBtn, deny,
     h("div", { class: "btns" },
       h("button", { type: "button", class: "primary", onclick: () => sendAnswer(a.id, { decision: "allow" }) }, "Allow"),
       always ? h("button", { type: "button", title: "And allow from now on: " + always,
@@ -481,9 +687,23 @@ function cancelLiveRaf() {
 function renderLive() {
   cancelLiveRaf();
   const log = $("#c-log");
-  let el = $("#c-log .m-text.live");
+  let thinkEl = /** @type {HTMLDetailsElement | null} */ (log.querySelector(".m-think.live"));
+  if (!chat.liveThinking) {
+    if (thinkEl) thinkEl.remove();
+  } else {
+    if (!thinkEl) {
+      thinkEl = h("details", { class: "m-think live" },
+        h("summary", {}, "Thinking…"),
+        h("div", { class: "tbody" }, h("pre", {})));
+      log.append(thinkEl);
+    }
+    const pre = thinkEl.querySelector("pre");
+    if (pre) pre.textContent = chat.liveThinking;
+  }
+  let el = log.querySelector(".m-text.live");
   if (!chat.liveText) {
     if (el) el.remove();
+    if (chat.liveThinking) toEnd();
     return;
   }
   if (!el) {
@@ -522,14 +742,19 @@ function applyChatItems(r, first) {
   if (r.restart && (chat.offset > 0 || $("#c-log").children.length > 0)) {
     $("#c-log").replaceChildren();
     chat.tools.clear();
-    if (first) chat.liveText = "";
+    if (first) { chat.liveText = ""; chat.liveThinking = ""; }
   }
   if (r.epoch) chat.epoch = r.epoch;
-  const live = $("#c-log .m-text.live");
+  const log = $("#c-log");
+  const live = log.querySelector(".m-text.live");
   if (live) live.remove();
-  for (const it of r.items || []) addItem(it);
+  const liveThink = log.querySelector(".m-think.live");
+  if (liveThink) liveThink.remove();
+  const items = r.items || [];
+  if (items.some((/** @type {any} */ it) => it.k === "thinking")) chat.liveThinking = "";
+  for (const it of items) addItem(it);
   if (typeof r.next === "number") chat.offset = r.next;
-  if (chat.liveText) renderLive();
+  if (chat.liveText || chat.liveThinking) renderLive();
   if (first) {
     const sc = $("#c-scroll");
     $("#c-log").scrollTop = 0;
@@ -557,10 +782,12 @@ function handleStreamEvent(eventName, dataStr, paper, gen) {
   try { data = JSON.parse(dataStr); } catch { return; }
   if (eventName === "snapshot") {
     chat.liveText = data.live || "";
+    if (typeof data.liveThinking === "string") chat.liveThinking = data.liveThinking;
+    else if (data.status !== "working" && data.status !== "starting") chat.liveThinking = "";
     cancelLiveRaf();
     applyChatItems(data, false);
     applyChatState(data);
-    if (!chat.liveText) renderLive();
+    if (!chat.liveText && !chat.liveThinking) renderLive();
     if (chat.onPoll && chat.last) chat.onPoll(paper, chat.last, data.items || [], false);
     if (!data.items?.length && !chat.liveText) showIntro(data);
   } else if (eventName === "live-delta") {
@@ -569,8 +796,14 @@ function handleStreamEvent(eventName, dataStr, paper, gen) {
     if (chat.last) chat.last.live = chat.liveText;
     scheduleLiveRender();
     if (chat.last) renderStatus(chat.last);
+  } else if (eventName === "thinking-delta") {
+    if (typeof data.delta !== "string" || !data.delta) return;
+    chat.liveThinking += data.delta;
+    scheduleLiveRender();
+    if (chat.last) renderStatus(chat.last);
   } else if (eventName === "live-reset") {
     chat.liveText = "";
+    chat.liveThinking = "";
     if (chat.last) chat.last.live = "";
     renderLive();
     if (chat.last) renderStatus(chat.last);
@@ -579,7 +812,9 @@ function handleStreamEvent(eventName, dataStr, paper, gen) {
     toEnd();
     if (chat.onPoll && chat.last) chat.onPoll(paper, chat.last, data.items || [], false);
   } else if (eventName === "state") {
+    if (data.status !== "working" && data.status !== "starting") chat.liveThinking = "";
     applyChatState(data);
+    if (!chat.liveThinking) renderLive();
     if (chat.onPoll && chat.last) chat.onPoll(paper, chat.last, [], false);
   }
 }
@@ -693,9 +928,11 @@ export async function pollChat(first) {
   if (gen !== chat.gen || from !== chat.offset || (!first && chat.streamActive)) return;
   cancelLiveRaf();
   chat.liveText = r.live || "";
+  if (typeof r.liveThinking === "string") chat.liveThinking = r.liveThinking;
+  else if (r.status !== "working" && r.status !== "starting") chat.liveThinking = "";
   applyChatItems(r, first);
   applyChatState(r);
-  if (!chat.liveText) renderLive();
+  if (!chat.liveText && !chat.liveThinking) renderLive();
   if (chat.onPoll) chat.onPoll(paper, r, r.items || [], Boolean(first));
   if ((first || r.restart) && !r.items.length && !r.live) showIntro(r);
   const working = r.status === "working" || r.status === "starting" || r.status === "waiting";
@@ -798,7 +1035,9 @@ function renderStatus(r) {
   if (!chat.spin || now - chat.spinAt > chat.spinFor) nextSpin(now);
   const parts = [];
   if (r.busySince) parts.push(fmtElapsed(now - r.busySince));
-  parts.push(r.status === "starting" ? "Starting " + agentLabel(curAgent(r)) : r.live ? "Writing" : "Working");
+  parts.push(r.status === "starting" ? "Starting " + agentLabel(curAgent(r))
+    : r.activeTool ? (r.live ? "Writing" : "Working") + " · " + r.activeTool + "…"
+      : r.live ? "Writing" : chat.liveThinking ? "Thinking…" : "Working");
   $("#c-status-txt").textContent = parts.join("  ·  ");
 }
 
@@ -815,12 +1054,33 @@ function updateBox(r) {
   box.setAttribute("aria-label", "Message to " + who);
 }
 
+/** @param {string} uuid */
+async function removeQueued(uuid) {
+  if (!chat.paper || !uuid) return;
+  try {
+    await api("POST", "/api/chat", { paper: chat.paper, queueOp: "remove", uuid });
+    pollSoon();
+  } catch (e) { flash(/** @type {Error} */ (e).message, 6000); }
+}
+
 /** @param {any} r */
 function renderQueue(r) {
   const ul = $("#c-queue"), q = r.queued || [];
   ul.hidden = !q.length;
-  ul.replaceChildren(...q.map((/** @type {string} */ t) => h("li", {}, h("span", { class: "q" }, "next step"),
-    h("span", { class: "txt", title: t }, t))));
+  ul.replaceChildren(...q.map((/** @type {any} */ item) => {
+    const text = typeof item === "string" ? item : String(item.text || "");
+    const uuid = typeof item === "object" && item && typeof item.uuid === "string" ? item.uuid : null;
+    const editBtn = h("button", { type: "button", title: "Edit queued message", "aria-label": "Edit queued message",
+      onclick: () => {
+        loadIntoInput(text);
+        if (uuid) void removeQueued(uuid);
+      } });
+    editBtn.innerHTML = ICONS.pen;  // constant SVG
+    const removeBtn = uuid ? h("button", { type: "button", title: "Remove from queue", "aria-label": "Remove from queue",
+      onclick: () => { void removeQueued(uuid); } }, "×") : null;
+    return h("li", {}, h("span", { class: "q" }, "next step"),
+      h("span", { class: "txt", title: text }, text), editBtn, removeBtn);
+  }));
 }
 
 // ---- sending
@@ -851,7 +1111,8 @@ export async function chatSay(text) {
 async function postText(text, working) {
   const isCmd = /^\/[\w:-]+(\s|$)/.test(text.trim());
   if (!isCmd) {
-    const pending = userBubble(text, working ? "Claude reads it at its next step" : "", true);
+    const who = agentLabel(curAgent(chat.last));
+    const pending = userBubble(text, working ? who + " reads it at its next step" : "", true);
     pending.classList.add("arrive");
     pending._t0 = performance.now();
     pending.addEventListener("animationend", () => pending.classList.remove("arrive"), { once: true });
@@ -909,8 +1170,9 @@ export function updateSendBtn() {
   // while Claude works, a screen reader waits: its answer is read once done, not every piece of it as it comes
   $("#c-log").setAttribute("aria-busy", String(!!r && r.status === "working"));
   const queues = !!r && r.status === "working";
-  b.title = stop ? "Interrupt: stops what Claude is doing"
-    : queues ? "Send (Enter): Claude reads it at its next step" : "Send (Enter)";
+  const who = agentLabel(curAgent(r));
+  b.title = stop ? "Interrupt: stops what " + who + " is doing"
+    : queues ? "Send (Enter): " + who + " reads it at its next step" : "Send (Enter)";
   b.setAttribute("aria-label", stop ? "Interrupt" : "Send");
   const icon = stop ? "stop" : "enter";
   if (b.dataset.icon !== icon) { b.dataset.icon = icon; b.innerHTML = ICONS[icon]; }
@@ -1248,6 +1510,7 @@ export function openChat(paper) {
   cancelLiveRaf();
   chat.streamBackoff = 0;
   chat.liveText = "";
+  chat.liveThinking = "";
   chat.paper = paper;
   chat.offset = 0;
   chat.epoch = null;
@@ -1269,6 +1532,20 @@ export function openChat(paper) {
   pollChat(true);
 }
 
+/** Reopen a paper's conversation cleanly (e.g. after switching modes or recovering from an error).
+ *  @param {string | null} [paper] */
+export function reopenChat(paper = chat.paper) {
+  if (!paper) return;
+  openChat(paper);
+}
+
+/** Return lightweight status context for sibling UI modules (e.g. error-fix prompts).
+ *  @returns {{ openError?: string }} */
+export function getChatContext() {
+  const err = chat.last && typeof chat.last.error === "string" && chat.last.error.trim();
+  return err ? { openError: err } : {};
+}
+
 /**
  * Reset a paper's conversation: a new one starts, the old one is set aside on disk. Any paper (the
  * side bar's ⋯ too), not only the open one; that one is reopened on its new conversation.
@@ -1276,8 +1553,9 @@ export function openChat(paper) {
  */
 export async function resetChat(paper = chat.paper, name) {
   if (!paper) return;
+  const who = agentLabel(curAgent(paper === chat.paper ? chat.last : null));
   if (!await uiConfirm("Reset the conversation" + (name ? " on " + name : " on this paper") +
-    "?\n\nClaude starts afresh; the current conversation is set aside (kept on disk).")) return;
+    "?\n\n" + who + " starts afresh; the current conversation is set aside (kept on disk).")) return;
   try { await api("POST", "/api/chat", { paper, reset: true }); } catch (e) {
     flash(/** @type {Error} */ (e).message, 6000); return;
   }
@@ -1361,9 +1639,24 @@ export function wireChat() {
     };
   });
   document.addEventListener("keydown", popKeys);
-  $("#c-log").addEventListener("click", (/** @type {any} */ e) => {  // a code block's copy button
+  $("#c-log").addEventListener("click", (/** @type {any} */ e) => {  // code copy, file chips, math blocks
     const b = e.target.closest(".code > .cp");
-    if (!b) return;
-    copyWithTick(b, b.parentElement.querySelector("pre").textContent, "The code");
+    if (b) {
+      copyWithTick(b, b.parentElement.querySelector("pre").textContent, "The code");
+      return;
+    }
+    const fc = e.target.closest(".file-chip");
+    if (fc) {
+      const file = fc.dataset.file;
+      const lineNum = fc.dataset.line ? Number(fc.dataset.line) : NaN;
+      const line = Number.isInteger(lineNum) && lineNum > 0 ? lineNum : undefined;
+      if (file) chat.onOpenFile?.(file, line);
+      return;
+    }
+    const mb = e.target.closest(".math-block");
+    if (mb && mb.dataset.tex) {
+      const tex = mb.dataset.tex;
+      void toClipboard(tex).then(() => flash("LaTeX copied.", 1800), () => uiShowCopy("LaTeX", tex));
+    }
   });
 }

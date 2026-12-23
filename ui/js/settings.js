@@ -22,8 +22,15 @@ const SIZES = [13, 14, 15, 16, 17, 18];
 /** @param {string} t */
 function applyTheme(t) {
   if (t) document.documentElement.dataset.theme = t; else delete document.documentElement.dataset.theme;
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) {
+    const bg = getComputedStyle(document.documentElement).getPropertyValue("--bg").trim();
+    if (bg) meta.setAttribute("content", bg);
+  }
   sendTheme();  // the framed viewer follows
 }
+export function getThemes() { return THEMES.map(([id, label]) => ({ id, label })); }
+export { setTheme };
 /** @param {string} t */
 function setTheme(t) {
   if (t && !THEMES.some((x) => x[0] === t)) t = "";
@@ -148,6 +155,20 @@ export function wireSettings() {
     el.addEventListener("lostpointercapture", up);
   });
   el.addEventListener("dblclick", () => { sideStore("side-w", null); setWidth(null); });
+  el.addEventListener("keydown", (/** @type {KeyboardEvent} */ e) => {
+    const delta = e.key === "ArrowLeft" ? -24 : e.key === "ArrowRight" ? 24 : 0;
+    if (!delta) return;
+    e.preventDefault();
+    const next = Math.max(200, Math.min(560, Math.round(bar.getBoundingClientRect().width) + delta));
+    setWidth(next);
+    sideStore("side-w", next);
+  });
+  window.addEventListener("storage", (e) => {
+    if (e.key === "wlm-side-theme") setTheme(sideStore("theme") || "");
+    else if (e.key === "wlm-side-font") setFont(sideStore("font") || "");
+    else if (e.key === "wlm-side-size") setSize(sideStore("size") || 16);
+    else if (e.key === "wlm-side-side-w") setWidth(sideStore("side-w"));
+  });
 
   wireApiKeys();
   wireCredentials();

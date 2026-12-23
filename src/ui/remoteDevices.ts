@@ -165,6 +165,14 @@ export class DeviceStore {
     await this.save();
   }
 
+  /** Unpair every phone: all issued tokens stop working. Returns how many were removed. */
+  async revokeAll(): Promise<number> {
+    const count = this.devices.length;
+    this.devices = [];
+    await this.save();
+    return count;
+  }
+
   /** Every write asked for so far is on disk (or has failed). */
   settled(): Promise<void> {
     return this.chain;

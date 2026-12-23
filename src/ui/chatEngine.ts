@@ -93,7 +93,9 @@ export interface ChatSnapshot {
   canCompact?: boolean;
   costUsd?: number;
   /** Messages sent during the current turn, that the agent has not taken in yet. */
-  queued: string[];
+  queued: Array<{ uuid: string; text: string }>;
+  /** Name of the currently executing top-level tool, when known. */
+  activeTool?: string;
   error?: string;
   /** The agent this paper chats through (`claude` unless chosen otherwise). */
   agent: string;
@@ -103,6 +105,7 @@ export interface ChatSnapshot {
 export type ChatStreamEvent =
   | { type: 'live-delta'; delta: string }
   | { type: 'live-reset' }
+  | { type: 'thinking-delta'; delta: string }
   | { type: 'items'; next: number }
   | { type: 'state'; snapshot: Omit<ChatSnapshot, 'live'> };
 
@@ -151,6 +154,20 @@ export class InputQueue implements AsyncIterable<UserInput> {
       this.waiting = undefined;
       w({ value: item, done: false });
     } else this.items.push(item);
+  }
+
+  remove(uuid: string): boolean {
+    const idx = this.items.findIndex((item) => item.uuid === uuid);
+    if (idx < 0) return false;
+    this.items.splice(idx, 1);
+    return true;
+  }
+
+  edit(uuid: string, content: string): boolean {
+    const item = this.items.find((x) => x.uuid === uuid);
+    if (!item) return false;
+    item.message.content = content;
+    return true;
   }
 
   close(): void {
@@ -267,6 +284,10 @@ class PaperChat {
   status: ChatStatus = 'off';
   live = '';
   liveBlock = -1;
+  thinkingBlock = -1;
+  activeTool: string | undefined;
+  private activeToolId: string | undefined;
+  private toolStarted = new Map<string, number>();
   asks: Ask[] = [];
   busySince: number | undefined;
   context: ContextUsage | undefined;
@@ -306,7 +327,8 @@ class PaperChat {
       ...(effort ? { effort } : {}),
       ...(this.context ? { context: this.context } : {}),
       ...(this.costUsd ? { costUsd: this.costUsd } : {}),
-      queued: this.queued.map((q) => q.text),
+      queued: this.queued.map((q) => ({ uuid: q.uuid, text: q.text })),
+      ...(this.activeTool ? { activeTool: this.activeTool } : {}),
       ...(this.error ? { error: this.error } : {}),
       agent,
     };
@@ -481,6 +503,29 @@ class PaperChat {
     });
   }
 
+  getAskFull(id: string): Record<string, unknown> | undefined {
+    return this.asks.find((x) => x.id === id)?.full;
+  }
+
+  removeQueued(uuid: string): boolean {
+    const before = this.queued.length;
+    this.queued = this.queued.filter((q) => q.uuid !== uuid);
+    if (this.queued.length === before) return false;
+    this.input?.remove(uuid);
+    this.mgr.notifyState(this.paper);
+    return true;
+  }
+
+  editQueued(uuid: string, text: string): boolean {
+    if (!text.trim()) return false;
+    const entry = this.queued.find((q) => q.uuid === uuid);
+    if (!entry) return false;
+    entry.text = text;
+    this.input?.edit(uuid, text);
+    this.mgr.notifyState(this.paper);
+    return true;
+  }
+
   /** The user's answer to a card. */
   async answer(id: string, a: AskAnswer): Promise<void> {
     const ask = this.asks.find((x) => x.id === id);
@@ -549,6 +594,10 @@ class PaperChat {
         this.input = undefined;
         this.status = 'off';
         this.resetLive();
+        this.thinkingBlock = -1;
+        this.activeTool = undefined;
+        this.activeToolId = undefined;
+        this.toolStarted.clear();
         this.busySince = undefined;
         this.queued = [];
         this.denyAll('The session ended.');
@@ -609,6 +658,7 @@ class PaperChat {
     if (msg.type === 'assistant' && !msg.parent_tool_use_id) {
       this.resetLive();
       this.liveBlock = -1;
+      this.thinkingBlock = -1;
       if (this.status === 'starting') {
         this.status = 'working';
         stateChanged = true;
@@ -634,11 +684,58 @@ class PaperChat {
         this.queued = this.queued.filter((q) => !consumed.includes(q.uuid));
       }
       if (!this.sawStateEvents) this.turnOver();
+      this.activeTool = undefined;
+      this.activeToolId = undefined;
       stateChanged = true;
     }
+    const now = new Date();
+    const nowMs = now.getTime();
+    const msgModel =
+      msg.type === 'assistant' &&
+      typeof (msg.message as { model?: unknown } | undefined)?.model === 'string' &&
+      (msg.message as { model: string }).model
+        ? (msg.message as { model: string }).model
+        : undefined;
+    let itemModel = msgModel ?? this.mgr.models.get(this.paper);
+    if (!itemModel && msg.type === 'assistant') {
+      const meta = await this.mgr.store.meta(this.paper);
+      const knownAgent = !meta.agent || this.mgr.hasAgent(meta.agent);
+      itemModel =
+        (knownAgent && (meta.agent ?? this.mgr.defaultAgent()) === agent ? meta.model : undefined) ||
+        (agent === 'antigravity' ? DEFAULT_ANTIGRAVITY_MODEL : undefined);
+    }
+    const items: ChatItem[] = itemsFromMessage(msg, now, this.mgr.agentLabel(agent), {
+      agent,
+      ...(itemModel ? { model: itemModel } : {}),
+    });
+    const stamped: ChatItem[] = items.map((item) => {
+      if (item.k === 'tool') {
+        this.toolStarted.set(item.id, nowMs);
+        if (!item.parentToolUseId) {
+          this.activeTool = item.name;
+          this.activeToolId = item.id;
+          stateChanged = true;
+        }
+        return item;
+      }
+      if (item.k === 'result') {
+        const started = this.toolStarted.get(item.id);
+        if (!item.parentToolUseId && (item.id === this.activeToolId || !this.activeToolId)) {
+          if (this.activeTool !== undefined) {
+            this.activeTool = undefined;
+            this.activeToolId = undefined;
+            stateChanged = true;
+          }
+        }
+        if (started !== undefined) {
+          this.toolStarted.delete(item.id);
+          return { ...item, durationMs: Math.max(0, nowMs - started) };
+        }
+      }
+      return item;
+    });
     if (stateChanged) this.mgr.notifyState(this.paper);
-    const items: ChatItem[] = itemsFromMessage(msg, undefined, this.mgr.agentLabel(agent));
-    await this.mgr.appendItems(this.paper, items);
+    await this.mgr.appendItems(this.paper, stamped);
   }
 
   /** A message of ours echoed back: the agent has taken it in. */
@@ -667,16 +764,31 @@ class PaperChat {
     if (event.type === 'message_start') {
       this.resetLive();
       this.liveBlock = -1;
+      this.thinkingBlock = -1;
     } else if (event.type === 'content_block_start') {
-      const block = event.content_block as { type?: string } | undefined;
+      const block = event.content_block as { type?: string; id?: string; name?: string } | undefined;
+      const idx = typeof event.index === 'number' ? event.index : -1;
       if (block?.type === 'text') {
-        this.liveBlock = typeof event.index === 'number' ? event.index : -1;
+        this.liveBlock = idx;
         this.resetLive();
+      } else if (block?.type === 'thinking') {
+        this.thinkingBlock = idx;
+      } else if (block?.type === 'tool_use' && typeof block.name === 'string' && block.name) {
+        this.activeTool = displayToolName(block.name);
+        this.activeToolId = typeof block.id === 'string' ? block.id : undefined;
+        this.mgr.notifyState(this.paper);
       }
     } else if (event.type === 'content_block_delta') {
-      const d = event.delta as { type?: string; text?: string } | undefined;
+      const d = event.delta as { type?: string; text?: string; thinking?: string } | undefined;
       if (d?.type === 'text_delta' && typeof d.text === 'string' && event.index === this.liveBlock) {
         this.appendLive(d.text);
+      } else if (
+        d?.type === 'thinking_delta' &&
+        typeof d.thinking === 'string' &&
+        d.thinking &&
+        event.index === this.thinkingBlock
+      ) {
+        this.mgr.emit(this.paper, { type: 'thinking-delta', delta: d.thinking });
       }
     }
   }
@@ -684,6 +796,10 @@ class PaperChat {
   private turnOver(): void {
     this.status = this.q ? 'idle' : 'off';
     this.resetLive();
+    this.thinkingBlock = -1;
+    this.activeTool = undefined;
+    this.activeToolId = undefined;
+    this.toolStarted.clear();
     this.busySince = undefined;
     this.queued = [];
     this.mgr.notifyState(this.paper);
@@ -732,6 +848,10 @@ class PaperChat {
     }
     this.status = 'off';
     this.resetLive();
+    this.thinkingBlock = -1;
+    this.activeTool = undefined;
+    this.activeToolId = undefined;
+    this.toolStarted.clear();
     this.context = undefined;
     this.window = 0;
     this.busySince = undefined;
@@ -1036,6 +1156,18 @@ export class ChatManager {
 
   async interrupt(paper: string): Promise<void> {
     await this.chats.get(paper)?.interrupt();
+  }
+
+  getAskFull(paper: string, id: string): Record<string, unknown> | undefined {
+    return this.chats.get(paper)?.getAskFull(id);
+  }
+
+  removeQueued(paper: string, uuid: string): boolean {
+    return this.chats.get(paper)?.removeQueued(uuid) ?? false;
+  }
+
+  editQueued(paper: string, uuid: string, text: string): boolean {
+    return this.chats.get(paper)?.editQueued(uuid, text) ?? false;
   }
 
   async answer(paper: string, id: string, a: AskAnswer): Promise<void> {

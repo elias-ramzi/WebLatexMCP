@@ -9,7 +9,27 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
 
 ## [Unreleased]
 
+### Added
+
+- **Tier 1 & Tier 2 Web UI overhaul (PDF, LaTeX, Chat, Voice, Git, References, Command Palette, Mobile & Accessibility):**
+  - **Command Palette (`Ctrl/Cmd+K`) & shortcut cheat sheet (`?`)** (`ui/js/palette.js`) across papers, workspace actions, tools, dialogs, and themes.
+  - **Vendored KaTeX 0.19.1 math rendering** (`ui/vendor/katex/`, streaming-safe cache, click-to-copy TeX) and **clickable `file.tex:line` chips** in chat (`ui/js/md.js`, `ui/js/chat.js`).
+  - **Full compile diagnostics & inline warning markers** (`src/ui/sourceFiles.ts`, `ui/js/source.js`): forwards structured `warningItems[]` (categorized), `warningsOmitted`, `missingPackages`, and `note`; keeps `#cx-out` open on warnings with collapsible list, missing-packages callout, CodeMirror warning diagnostics, and one-click "Ask agent to fix".
+  - **Two-way PDF comment ↔ source navigation, in-PDF Find (`Ctrl/Cmd+F`), page jump input, and lazy PDF Outline (TOC)** (`src/services/viewer.ts`, `ui/js/viewer.js`, `ui/js/source.js`), plus inline PDF comment markers in the LaTeX editor.
+  - **Project-wide source search (`search_files` with `%`-comment exclusion) & active-file LaTeX document outline (`Ctrl+Shift+O`)** (`ui/js/projectSearch.js`, `POST /api/search`).
+  - **Git status, inline diff, commit, discard & shelves drawer + live peer/conflict header pills** (`ui/js/git.js`, `GET/POST /api/git`).
+  - **References & citation health panel + `\cite`/`\ref` go-to-definition** (`ui/js/refs.js`, `GET /api/references`, `POST /api/references/search`, `POST /api/references/add`, click-to-insert `\cite{key}`).
+  - **Per-paper Project settings sheet** (`rewriteMode`, `compileDefaults`, `branch`, `tokenEnv`, `username`) and **archived conversation browser with reversible restore** (`ui/js/projectSettings.js`, `src/ui/chatStore.ts`, `GET/POST /api/project-settings`, `GET /api/chat/history`, `POST /api/chat/restore`).
+  - **Upgraded `+ Add paper` & legacy workspace banner**: reuses the `#repo-dlg` folder explorer (`Browse…`), adds optional `Branch`, and surfaces `legacyWorkspaceRoot` migration guidance.
+  - **Chat steering & visibility** (`src/ui/chatItems.ts`, `src/ui/chatEngine.ts`, `ui/js/chat.js`): real unified diffs via vendored `cm.diff`, extended `ASK_VERB` for WebLatexMCP tools, `"Show full input"` on clipped permission cards (`GET /api/chat/ask-full`), streaming `thinking-delta` support, `activeTool` status, nested `parentToolUseId` subagent steps, per-message agent/model badge, tool `durationMs`, editable/removable queue items, and `"Edit & resend"` / `"Retry"` actions.
+  - **Voice Mode ergonomics** (`src/ui/voice.ts`, `ui/js/voice.js`): LaTeX-to-speech normalization for Mistral TTS, extended `answer_permission` schema (`answers` and `mode` for `AskUserQuestion`/`ExitPlanMode`), live `editorContext` (`rootFile`, `openFile`, `compileErrors`), push-to-talk (`Hold Space to talk`), and VAD sensitivity control in `#v-pop`.
+  - **Mobile/iOS PWA polish, narrow-viewport tabbed mode (`Chat | PDF | LaTeX` ≤768px), single-pane maximize ("Zen"), per-paper layouts, connection resilience (request timeouts, backoff, offline banner, cross-tab `storage` sync), and Remote/iPhone diagnostics** (`hostDetails` LAN/Tailscale/Bonjour tags, bind `problems`, `Revoke all`).
+  - **Accessibility & polish**: `<main>` landmark, skip link, keyboard-resizable `#side-rs` (`role="separator"`), global `:focus-visible` ring, `prefers-contrast: more`, CodeMirror `--chat-size` scaling, and `side-w` pre-paint.
+  - Deferred Tier 3 (multimodal composer, PDF-region capture & `@file` mentions) to issue #318.
+
 ### Fixed
+
+- **Redaction, dead fields, hardcoded copy & dev streaming polish:** redacted errors in `handleRemote` (`src/ui/uiServer.ts`), forwarded `path` in `UiServer.state()` for `removePaper`, replaced hardcoded `"Claude"` labels in `ui/js/chat.js` and `ui/js/side.js`, hydrated `src.files` lazily in `openDefault()` so Ctrl+click `\input` works on restored tabs, switched `ui/js/dev.js` mini-chat to `/api/chat/stream` SSE with polling fallback, and fixed the newly-paired device detection in `ui/js/phone.js`.
 
 - **Added a persisted Voice Mode Language selector (`English` / `Français`, default `English`).**
   Stopped using `navigator.language` for Gemini Live `speech_config.language` and browser

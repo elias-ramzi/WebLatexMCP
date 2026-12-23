@@ -4,6 +4,7 @@ import path from 'node:path';
 import { mkdtemp, mkdir, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import {
   SourceFiles,
+  classifyWarning,
   hasDocumentClass,
   textRev,
   type SaveRequest,
@@ -230,8 +231,135 @@ describe('SourceFiles', () => {
       errors: [{ message: 'Undefined', file: 'main.tex', line: 3 }, { message: 'm' }],
       errorsOmitted: 0,
       warnings: 1,
+      warningItems: [{ message: 'w', kind: 'other' }],
+      warningsOmitted: 0,
       durationSec: 2,
     });
     expect(calls[0]?.opts).toMatchObject({ retry: false });
+  });
+
+  it('classifies warnings, caps warningItems, and forwards omissions, missingPackages, and note', async () => {
+    expect(classifyWarning("Citation `foo' on page 1 undefined on input line 3.")).toBe(
+      'undefined-cite',
+    );
+    expect(classifyWarning("Reference `fig:a' on page 2 undefined on input line 7.")).toBe(
+      'undefined-ref',
+    );
+    expect(classifyWarning('Overfull \\hbox (5pt too wide)')).toBe('overfull');
+    expect(classifyWarning('Underfull \\vbox (badness 10000)')).toBe('underfull');
+    expect(classifyWarning('Label(s) may have changed. Rerun to get cross-references right.')).toBe(
+      'rerun',
+    );
+    expect(classifyWarning('Package hyperref Warning: Token not allowed')).toBe('package');
+    expect(classifyWarning('Token not allowed in a PDF string', 'hyperref')).toBe('package');
+    expect(classifyWarning('Token not allowed in a PDF string', 'LaTeX')).toBe('other');
+    expect(classifyWarning('Something else')).toBe('other');
+
+    const warnings = [
+      {
+        message: "Citation `doe20' undefined",
+        file: 'main.tex',
+        line: 5,
+        rule: 'natbib',
+      },
+      {
+        message: "Reference `sec:1' undefined",
+        file: 'sec.tex',
+        line: 12,
+        rule: 'LaTeX',
+      },
+      {
+        message: 'Overfull \\hbox (12.3pt too wide)',
+        file: 'main.tex',
+        line: 20,
+        rule: 'Overfull \\hbox',
+      },
+      {
+        message: 'Token not allowed in a PDF string',
+        rule: 'hyperref',
+      },
+      ...Array.from({ length: 61 }, (_, i) => ({
+        message: `Extra warning ${i}`,
+        file: 'main.tex',
+      })),
+    ];
+    const files = new SourceFiles({
+      dir: async () => undefined,
+      backend: () => ({
+        close: async () => undefined,
+        async call() {
+          return {
+            isError: false,
+            text: '',
+            structured: {
+              success: true,
+              errors: [],
+              errorsOmittedByCap: 2,
+              warnings,
+              warningsOmittedByCap: 4,
+              warningsOmitted: 9,
+              missingPackages: ['fontawesome', '', 123],
+              note: 'warnings: showing 65 of 69',
+              durationSec: 1.5,
+              pageCount: 4,
+              hint: 'ok',
+            },
+          };
+        },
+      }),
+    });
+
+    const out = await files.compile('p');
+    expect(out.success).toBe(true);
+    expect(out.errors).toEqual([]);
+    expect(out.errorsOmitted).toBe(2);
+    expect(out.warnings).toBe(69);
+    expect(out.warningItems).toHaveLength(60);
+    expect(out.warningsOmitted).toBe(9);
+    expect(out.warningItems.slice(0, 4)).toEqual([
+      { message: "Citation `doe20' undefined", file: 'main.tex', line: 5, kind: 'undefined-cite' },
+      { message: "Reference `sec:1' undefined", file: 'sec.tex', line: 12, kind: 'undefined-ref' },
+      {
+        message: 'Overfull \\hbox (12.3pt too wide)',
+        file: 'main.tex',
+        line: 20,
+        kind: 'overfull',
+      },
+      { message: 'Token not allowed in a PDF string', kind: 'package' },
+    ]);
+    expect(out.missingPackages).toEqual(['fontawesome']);
+    expect(out.note).toBe('warnings: showing 65 of 69');
+    expect(out.durationSec).toBe(1.5);
+    expect(out.pages).toBe(4);
+    expect(out.hint).toBe('ok');
+  });
+
+  it('omits empty missingPackages and empty note', async () => {
+    const files = new SourceFiles({
+      dir: async () => undefined,
+      backend: () => ({
+        close: async () => undefined,
+        async call() {
+          return {
+            isError: false,
+            text: '',
+            structured: {
+              success: true,
+              missingPackages: [],
+              note: '',
+            },
+          };
+        },
+      }),
+    });
+
+    expect(await files.compile('p')).toEqual({
+      success: true,
+      errors: [],
+      errorsOmitted: 0,
+      warnings: 0,
+      warningItems: [],
+      warningsOmitted: 0,
+    });
   });
 });

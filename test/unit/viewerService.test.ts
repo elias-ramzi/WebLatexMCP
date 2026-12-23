@@ -190,6 +190,53 @@ describe('ViewerService', () => {
     expect(html).toContain('downloadPdf.hidden = !r.ok;');
   });
 
+  it('wires comment-to-source jump, in-PDF find, page jump, and lazy outline drawer', async () => {
+    const html = await (await fetch(`${base}/p/demo?embed=1`)).text();
+    const script = /<script type="module">([\s\S]*?)<\/script>/.exec(html)?.[1] ?? '';
+
+    // 1. Two-way PDF comment -> source jump (only when embedded with source: true)
+    expect(html).toContain('button.wlm-open-src { display: none; }');
+    expect(html).toContain(':root[data-source] button.wlm-open-src');
+    expect(script).toContain("document.documentElement.dataset.source = '';");
+    expect(script).toContain(
+      "window.parent.postMessage({ type: 'wlm-open-source', file: c.file, line: c.line }, sourceHost);",
+    );
+    expect(script).toContain("srcBtn.className = 'wlm-open-src';");
+
+    // 2. In-PDF Find (PDFFindController + find bar + Ctrl/Cmd+F)
+    expect(html).toContain('id="findtoggle"');
+    expect(html).toContain('id="findbar"');
+    expect(html).toContain('id="findinput"');
+    expect(html).toContain('id="findcount"');
+    expect(html).toContain('id="findcase"');
+    expect(html).toContain('id="findprev"');
+    expect(html).toContain('id="findnext"');
+    expect(html).toContain('id="findclose"');
+    expect(script).toContain('new pdfjsViewer.PDFFindController({ eventBus, linkService })');
+    expect(script).toContain('findController,');
+    expect(script).toContain("e.key.toLowerCase() === 'f'");
+    expect(script).toContain("eventBus.dispatch('find',");
+    expect(script).toContain("eventBus.dispatch('findbarclose',");
+    expect(script).toContain('pdfjsViewer.FindState.NOT_FOUND');
+
+    // 3. Page counter / jump input
+    expect(html).toContain('id="pageinput"');
+    expect(html).toContain('id="pagetotal"');
+    expect(script).toContain("eventBus.on('pagechanging',");
+    expect(script).toContain('refreshPageCounter();');
+    expect(script).toContain('pdfViewer.currentPageNumber = clamped;');
+
+    // 4. Lazy collapsible PDF outline drawer (textContent only, goToDestination)
+    expect(html).toContain('id="outlinetoggle"');
+    expect(html).toContain('id="outline"');
+    expect(html).toContain('id="outlinelist"');
+    expect(script).toContain('doc.getOutline()');
+    expect(script).toContain('linkService.goToDestination(item.dest)');
+    expect(script).toContain("btn.textContent = String(item.title || '');");
+    expect(script).toContain("setOutlineEmpty('No outline');");
+    expect(script).not.toMatch(/outlineList\.innerHTML/);
+  });
+
   it('finds the start of a tightly spaced citation below its raised PDF destination', async () => {
     const html = await (await fetch(`${base}/p/demo`)).text();
     const helper = /function citationStart\(items, dest\) \{[\s\S]*?\n\}/.exec(html)?.[0];
