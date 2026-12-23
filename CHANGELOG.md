@@ -19,6 +19,11 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
 
 ### Changed
 
+- **Shortened all 9 bundled skills (~60–70% smaller)** by removing repetitive prose and boilerplate
+  while keeping every repo-specific contract, safety gate, `allowed-tools` list, and `/review-paper`
+  ledger schema intact. Also fixed two stale notes: `summarize-paper` no longer claims `commit`
+  uses `git add -A`, and `session-feedback` no longer references the removed `workspaceLocal` field.
+
 - Softened the citation verification claim in `README.md` to say citations can be checked across
   arXiv, Crossref, and OpenAlex to help reduce hallucinations (instead of "never hallucinated").
 
