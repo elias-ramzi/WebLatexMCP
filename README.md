@@ -20,7 +20,7 @@
 
 <br/>
 
-<img src="assets/ui-workspace.svg" alt="WebLatexMCP Web UI — Papers sidebar, multi-agent chat, and live PDF viewer" width="100%" />
+<img src="assets/ui-workspace.png" alt="WebLatexMCP Web UI — Papers sidebar with Argus and Reins, agent chat, and live Argus PDF viewer" width="100%" />
 
 </div>
 
@@ -33,7 +33,11 @@ with the [iPhone app](docs/iphone.md), and push only when you approve the diff.
 ## Co-edit LaTeX & run built-in skills
 
 <p align="center">
-  <img src="assets/ui-editor-and-skills.svg" alt="Live multi-tab LaTeX editor and one-click built-in academic skills" width="100%" />
+  <img src="assets/ui-reins-editor.png" alt="Live LaTeX editor and compiled Reins PDF side by side" width="100%" />
+</p>
+
+<p align="center">
+  <img src="assets/ui-reins-skills.png" alt="One-click built-in academic skills beside the live Reins PDF" width="100%" />
 </p>
 
 Edit source files in a multi-tab CodeMirror editor that stays live-merged with your agent's edits
@@ -46,7 +50,7 @@ citation audits, writing-guide review, proofreading, bibliography cleanup, and a
 <table>
   <tr>
     <td width="50%" valign="middle">
-      <img src="docs/slides/img/viewer-comment.jpg" alt="Annotating selected text in the live PDF viewer" width="100%" />
+      <img src="assets/ui-viewer-comment.png" alt="Annotating selected text in the live Argus PDF viewer" width="100%" />
     </td>
     <td width="50%" valign="middle">
       <p>
