@@ -68,9 +68,21 @@
                     stroke-linecap="round"
                     stroke-linejoin="round"
                   />
-                  <g transform="translate(9 9) scale(1.25)" fill="#7C5CFF" fill-rule="evenodd">
+                  <g transform="translate(0 1.8)">
+                    <line
+                      x1="24"
+                      y1="13.2"
+                      x2="24"
+                      y2="17.5"
+                      stroke="#7C5CFF"
+                      stroke-width="2.6"
+                      stroke-linecap="round"
+                    />
+                    <circle cx="24" cy="11.6" r="2.5" fill="#7C5CFF" />
                     <path
-                      d="M4.709 15.955l4.72-2.647.08-.23-.08-.128H9.2l-.79-.048-2.698-.073-2.339-.097-2.266-.122-.571-.121L0 11.784l.055-.352.48-.321.686.06 1.52.103 2.278.158 1.652.097 2.449.255h.389l.055-.157-.134-.098-.103-.097-2.358-1.596-2.552-1.688-1.336-.972-.724-.491-.364-.462-.158-1.008.656-.722.881.06.225.061.893.686 1.908 1.476 2.491 1.833.365.304.145-.103.019-.073-.164-.274-1.355-2.446-1.446-2.49-.644-1.032-.17-.619a2.97 2.97 0 01-.104-.729L6.283.134 6.696 0l.996.134.42.364.62 1.414 1.002 2.229 1.555 3.03.456.898.243.832.091.255h.158V9.01l.128-1.706.237-2.095.23-2.695.08-.76.376-.91.747-.492.584.28.48.685-.067.444-.286 1.851-.559 2.903-.364 1.942h.212l.243-.242.985-1.306 1.652-2.064.73-.82.85-.904.547-.431h1.033l.76 1.129-.34 1.166-1.064 1.347-.881 1.142-1.264 1.7-.79 1.36.073.11.188-.02 2.856-.606 1.543-.28 1.841-.315.833.388.091.395-.328.807-1.969.486-2.309.462-3.439.813-.042.03.049.061 1.549.146.662.036h1.622l3.02.225.79.522.474.638-.079.485-1.215.62-1.64-.389-3.829-.91-1.312-.329h-.182v.11l1.093 1.068 2.006 1.81 2.509 2.33.127.578-.322.455-.34-.049-2.205-1.657-.851-.747-1.926-1.62h-.128v.17l.444.649 2.345 3.521.122 1.08-.17.353-.608.213-.668-.122-1.374-1.925-1.415-2.167-1.143-1.943-.14.08-.674 7.254-.316.37-.729.28-.607-.461-.322-.747.322-1.476.389-1.924.315-1.53.286-1.9.17-.632-.012-.042-.14.018-1.434 1.967-2.18 2.945-1.726 1.845-.414.164-.717-.37.067-.662.401-.589 2.388-3.036 1.44-1.882.93-1.086-.006-.158h-.055L4.132 18.56l-1.13.146-.487-.456.061-.746.231-.243 1.908-1.312-.006.006z"
+                      fill="#7C5CFF"
+                      fill-rule="evenodd"
+                      d="M19 17.5 H29 A6 6 0 0 1 35 23.5 V26.5 A6 6 0 0 1 29 32.5 H19 A6 6 0 0 1 13 26.5 V23.5 A6 6 0 0 1 19 17.5 Z M19.75 22.1 A1.55 1.55 0 0 1 21.3 23.65 V26.35 A1.55 1.55 0 0 1 18.2 26.35 V23.65 A1.55 1.55 0 0 1 19.75 22.1 Z M28.25 22.1 A1.55 1.55 0 0 1 29.8 23.65 V26.35 A1.55 1.55 0 0 1 26.7 26.35 V23.65 A1.55 1.55 0 0 1 28.25 22.1 Z"
                     />
                   </g>
                 </g>
@@ -82,7 +94,7 @@
               <!-- prettier-ignore -->
               <text class="mono" x="233" y="102" font-size="13" font-weight="500" fill="#6a6a82"><tspan fill="#7C5CFF">\begin</tspan>{automation}</text>
             </svg>
-            <h1>Claude for scientific writing</h1>
+            <h1>AI agents for scientific writing</h1>
             <p class="meta">
               public beta · v0.7.1 ·
               <a href="https://github.com/elias-ramzi/WebLatexMCP"
@@ -91,7 +103,7 @@
             </p>
           </div>
           <aside class="notes">
-            WebLatexMCP: an MCP server that lets Claude read, edit, compile and push your LaTeX
+            WebLatexMCP: an MCP server that lets AI agents read, edit, compile and push your LaTeX
             paper — Overleaf, GitHub, or a plain local folder. Public beta, MIT licensed.
           </aside>
         </section>
@@ -99,9 +111,9 @@
         <!-- ============================================================ 2. Motivation -->
         <section>
           <p class="kicker">Motivation</p>
-          <h2>Write papers straight from Claude</h2>
+          <h2>Write papers straight from your agent</h2>
           <p class="lede">
-            No more copy-pasting paragraphs between a chat tab and Overleaf. Claude works on the
+            No more copy-pasting paragraphs between a chat tab and Overleaf. Your agent works on the
             real project: it reads the <code>.tex</code>, edits it, compiles it, and looks at the
             typeset page.
           </p>
@@ -123,7 +135,7 @@
             <div class="card">
               <h3>Comment the draft</h3>
               <p>
-                Select text in the PDF, leave a note, and Claude edits the matching source line.
+                Select text in the PDF, leave a note, and your agent edits the matching source line.
               </p>
             </div>
             <div class="card">
@@ -139,9 +151,9 @@
             reaches Overleaf until you say so.
           </p>
           <aside class="notes">
-            The pitch: Claude as a co-author on the actual project, not a chat window you copy text
-            in and out of. Four things it does well: writing, citations, acting on review comments,
-            and proofreading.
+            The pitch: an AI agent as a co-author on the actual project, not a chat window you copy
+            text in and out of. Four things it does well: writing, citations, acting on review
+            comments, and proofreading.
           </aside>
         </section>
 
@@ -151,7 +163,7 @@
           <h2>How it fits together</h2>
           <div class="flow">
             <div class="node">
-              <h3>You + Claude</h3>
+              <h3>You + Agent</h3>
               <ul>
                 <li>Claude Code — CLI, VS Code</li>
                 <li>Claude Desktop</li>
@@ -196,8 +208,8 @@
             <div class="card">
               <h3>Parallel sessions</h3>
               <p>
-                Several Claude sessions can share one clone; each commit holds only its own
-                session's lines.
+                Several agent sessions can share one clone; each commit holds only its own session's
+                lines.
               </p>
             </div>
           </div>
@@ -215,7 +227,7 @@
           <div class="cols wide-left">
             <ol class="steps">
               <li>
-                Point Claude at the repo and ask it to set it up
+                Point your agent at the repo and ask it to set it up
                 <span class="bubble"
                   >Please set up the MCP server<br /><span class="nowrap"
                     >https://github.com/elias-ramzi/WebLatexMCP</span
@@ -249,7 +261,8 @@
                 Register your paper
                 <span class="bubble">Add https://git.overleaf.com/… as “thesis”</span>
                 <span class="sub"
-                  >Claude registers the project and clones it; it persists across sessions.</span
+                  >Your agent registers the project and clones it; it persists across
+                  sessions.</span
                 >
               </li>
             </ol>
@@ -278,10 +291,10 @@
             </div>
           </div>
           <aside class="notes">
-            Setup is conversational: Claude installs the server itself. Overleaf's Git integration
-            is a premium feature. The credential portal is a 127.0.0.1 page, so the token goes
-            straight to the keychain. Tested surfaces are listed at the bottom; Gemini, Copilot and
-            Mistral guides exist but are unverified.
+            Setup is conversational: the agent installs the server itself. Overleaf's Git
+            integration is a premium feature. The credential portal is a 127.0.0.1 page, so the
+            token goes straight to the keychain. Tested surfaces are listed at the bottom; Gemini,
+            Copilot and Mistral guides exist but are unverified.
           </aside>
         </section>
 
@@ -324,7 +337,7 @@
             </div>
           </div>
           <p class="footer-line">
-            Not sure what is installed? Ask Claude to run <code>doctor</code>. A missing
+            Not sure what is installed? Ask your agent to run <code>doctor</code>. A missing
             <em>default</em> backend falls back to the other one — and says so; a backend you chose
             never does.
           </p>
@@ -384,12 +397,12 @@
             </div>
           </div>
           <p class="footer-line">
-            <strong>Instead of copy-pasting in the browser:</strong> Claude edits the file itself,
-            and you read the diff.
+            <strong>Instead of copy-pasting in the browser:</strong> the agent edits the file
+            itself, and you read the diff.
           </p>
           <aside class="notes">
-            The basic use case: help writing without the copy-paste round trip. Claude syncs, edits,
-            compiles to find out what actually broke, and only commits and pushes when asked.
+            The basic use case: help writing without the copy-paste round trip. The agent syncs,
+            edits, compiles to find out what actually broke, and only commits and pushes when asked.
           </aside>
         </section>
 
@@ -410,7 +423,7 @@
                 <li>You review the diff, and it pushes to Overleaf.</li>
               </ol>
               <p class="tip">
-                💡 Draw figures in TikZ: Claude can redesign them, and collaborators can edit them
+                💡 Draw figures in TikZ: an agent can redesign them, and collaborators can edit them
                 in Overleaf.
               </p>
             </div>
@@ -432,8 +445,8 @@
             <strong>No numbers copied by hand</strong> — from the run to the paper in one session.
           </p>
           <aside class="notes">
-            Create tables after fetching the results on Jean Zay, straight from Claude. The prompt
-            in the screenshot is literally "please update draft.tex with a new table for knn
+            Create tables after fetching the results on Jean Zay, straight from your agent. The
+            prompt in the screenshot is literally "please update draft.tex with a new table for knn
             evaluation". Below it: the tables and training curves that ended up in the paper.
           </aside>
         </section>
@@ -457,11 +470,11 @@
               <li>Select text in the PDF and leave a note.</li>
               <li>SyncTeX maps the selection back to its source <code>file:line</code>.</li>
               <li>
-                Ask Claude to act on them
+                Ask your agent to act on them
                 <span class="bubble">please resolve comments</span>
                 <span class="sub"
-                  ><span class="tool">list_comments</span> hands Claude each note, the quoted text
-                  and the 5 source lines around it; it edits, then
+                  ><span class="tool">list_comments</span> hands your agent each note, the quoted
+                  text and the 5 source lines around it; it edits, then
                   <span class="tool">resolve_comments</span> clears the markers.</span
                 >
               </li>
@@ -495,7 +508,7 @@
         <!-- ============================================================ 9. Figures -->
         <section>
           <p class="kicker">Figures</p>
-          <h2>Figures in TikZ, drawn by Claude</h2>
+          <h2>Figures in TikZ, drawn by your agent</h2>
           <div class="cols figures">
             <ol class="steps">
               <li>
@@ -503,7 +516,7 @@
                 <span class="bubble">draw the architecture as a TikZ figure</span>
               </li>
               <li>
-                Claude writes the TikZ into the paper and compiles it
+                The agent writes the TikZ into the paper and compiles it
                 <span class="sub"
                   >The figure is LaTeX source: fonts and colours match the paper.</span
                 >
@@ -511,7 +524,7 @@
               <li>
                 <span class="tool">render_pages</span> lets it see the result
                 <span class="sub"
-                  >The page as a picture, found by the figure's label — Claude looks at it as you
+                  >The page as a picture, found by the figure's label — the agent looks at it as you
                   would.</span
                 >
               </li>
@@ -541,10 +554,10 @@
             review.
           </p>
           <aside class="notes">
-            No more exporting from a drawing tool and re-uploading a PDF. Claude writes the figure
-            in TikZ, compiles, then renders the page to look at it — overlaps, arrows crossing
-            labels, text too small. pdf_geometry gives the exact boxes when looking is not precise
-            enough.
+            No more exporting from a drawing tool and re-uploading a PDF. The agent writes the
+            figure in TikZ, compiles, then renders the page to look at it — overlaps, arrows
+            crossing labels, text too small. pdf_geometry gives the exact boxes when looking is not
+            precise enough.
           </aside>
         </section>
 
@@ -597,8 +610,8 @@
           <p class="kicker">Ongoing work</p>
           <h2>A peer review before the real one</h2>
           <p class="lede" style="margin-top: 0">
-            An independent panel of Claude models reviews the paper; a triage agent checks every
-            finding against the paper and writes one review.
+            An independent panel of AI models reviews the paper; a triage agent checks every finding
+            against the paper and writes one review.
             <span class="bubble">/review-paper my-paper NeurIPS</span>
           </p>
           <div class="flow four">
@@ -758,12 +771,13 @@
         <!-- ============================================================ 14. Take home message -->
         <section data-background-color="#1A1A2E" class="closing">
           <p class="kicker">Take home message</p>
-          <h2>Claude as a co-author, on your real paper</h2>
+          <h2>An AI agent as a co-author, on your real paper</h2>
           <div class="grid two">
             <div class="card">
               <h3>No more copy-paste</h3>
               <p>
-                Claude reads, edits and compiles the project itself, and looks at the typeset page.
+                Your agent reads, edits and compiles the project itself, and looks at the typeset
+                page.
               </p>
             </div>
             <div class="card">
@@ -772,12 +786,15 @@
             </div>
             <div class="card">
               <h3>Review in the PDF</h3>
-              <p>Comment on the page like a reviewer; Claude finds the source line and fixes it.</p>
+              <p>
+                Comment on the page like a reviewer; your agent finds the source line and fixes it.
+              </p>
             </div>
             <div class="card">
               <h3>Other features are hidden!</h3>
               <p>
-                Ask Claude what web-latex-mcp can do — skills, peer review, arXiv cleanup, and more.
+                Ask your agent what web-latex-mcp can do — skills, peer review, arXiv cleanup, and
+                more.
               </p>
             </div>
           </div>

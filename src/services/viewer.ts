@@ -516,7 +516,7 @@ ${COMMENT_CSS}
 </div>
 <div id="viewerContainer"><div id="viewer" class="pdfViewer"></div></div>
 <div id="citation-preview" role="tooltip" hidden></div>
-<div id="empty">No compiled PDF yet. Run <code>compile</code> in Claude — this updates automatically.</div>
+<div id="empty">No compiled PDF yet. Run <code>compile</code> in your agent — this updates automatically.</div>
 <button class="wlm-fab" id="fab">💬 Comment</button>
 <div class="wlm-pop" id="pop">
   <div class="q" id="popq"></div>
@@ -745,7 +745,7 @@ function showEmpty(info) {
     }
     const cmd = document.createElement('code');
     cmd.textContent = 'compile';
-    empty.append('Run ', cmd, ' in Claude \u2014 this updates automatically.');
+    empty.append('Run ', cmd, ' in your agent \u2014 this updates automatically.');
   }
   empty.setAttribute('data-show', '');
 }

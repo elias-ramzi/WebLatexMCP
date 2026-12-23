@@ -19,6 +19,14 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
 
 ### Changed
 
+- **Replaced the Claude starburst logo with a minimalist `#7C5CFF` robot/agent mark** in
+  `assets/weblatexmcp-lockup.svg`, `assets/weblatexmcp-lockup-beta.svg`, `ui/icon.svg` (with
+  regenerated `ui/icons/*`), `docs/slides/index.html`, and the rebuilt
+  `docs/slides/WebLatexMCP.pdf` (using a transparent `fill-rule="evenodd"` eye cutout). Generalized
+  generic "Claude" wording to "AI agent" / "your agent" across `manifest.json`, the viewer empty
+  state, `credential_portal` text, docs, slides, and the bundled bibliography skills
+  (`% verified-by-agent:` / `% formatted-by-agent:`, still skipping legacy `*-by-claude:` markers).
+
 - **Batch git staging and link checks; cache agent readiness and pause hidden chat polls.**
   `GitService.commitContents` now batches `ls-files -s -z` mode probes and `--force-remove` calls with
   `chunkPathspecs` and hashes objects in bounded batches of 8; `unopenablePaths` runs

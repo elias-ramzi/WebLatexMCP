@@ -1,7 +1,7 @@
 # Writing Academic Articles in LaTeX
 
 A style and conventions guide for drafting research papers in this repository.
-These are the rules Claude should follow when writing or editing `.tex` files
+These are the rules an AI agent should follow when writing or editing `.tex` files
 through the WebLatexMCP server, and that human contributors should follow too.
 
 ---
@@ -158,18 +158,18 @@ where $\hat{x}_i$ is the reconstruction.
 
 ---
 
-## Working with Claude through the MCP server
+## Working with an AI agent through the MCP server
 
-This repository lets Claude read, edit, compile, and commit `.tex` files
+This repository lets your agent read, edit, compile, and commit `.tex` files
 directly. To get clean, reviewable results:
 
 - Write **one sentence per line** in the source. LaTeX flows them into normal
-  paragraphs, but it keeps `git diff`s small and lets Claude edit surgically
+  paragraphs, but it keeps `git diff`s small and lets the agent edit surgically
   instead of rewriting whole blocks.
 - Ask for **targeted changes** ("tighten the second paragraph of the intro",
   "fix the punctuation on the loss equations") rather than "rewrite this
   section" — the diffs stay reviewable.
-- Have Claude **compile after editing** and report errors; LaTeX failures are
+- Have your agent **compile after editing** and report errors; LaTeX failures are
   usually localized and the log points to the offending line.
 - **Review the diff before pushing.** Treat edits like a collaborator's pull
   request: read `git diff`, then commit and push deliberately.

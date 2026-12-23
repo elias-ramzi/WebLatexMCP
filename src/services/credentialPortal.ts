@@ -7,7 +7,7 @@ import { OVERLEAF_TOKEN_URL } from './auth.js';
 /**
  * A one-shot loopback web page for entering a git token **without it passing through the chat**.
  *
- * `set_credential` works, but it needs the user to paste the secret to Claude — and with a
+ * `set_credential` works, but it needs the user to paste the secret to the agent — and with a
  * cloud-synced transcript, some users would rather the token never appear there at all. This portal
  * closes that gap: the tool hands back a `http://127.0.0.1:<port>/<nonce>` URL, the user types the
  * token into a local form, and it is POSTed **straight to this process** and handed to the user's
@@ -331,7 +331,7 @@ export class CredentialPortal {
 <body>
 <h1>Store your git credential</h1>
 <p>Enter the token for this host. It is sent only to the local web-latex-mcp server on your machine
-and stored in ${storage} — it never goes through Claude or the chat.</p>
+and stored in ${storage} — it never goes through the agent or the chat.</p>
 <div class="meta">Host: <code>${host}</code><br>Username: <code>${username}</code></div>
 <form method="POST" action="${action}" autocomplete="off">
   <label for="token">Token / password</label>

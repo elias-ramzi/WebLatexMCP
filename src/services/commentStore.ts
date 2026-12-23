@@ -4,7 +4,7 @@
  * selection): it carries the selected text (`quote`), the anchor, and — when resolved — the source
  * `file`/`line`. Each project has several **surfaces**: the PDF (surface `''`) and every document
  * comments were made on (surface = its `document` path); numbering is per surface. The
- * `list_comments` tool feeds these to Claude; `resolve_comments` marks them handled so the viewer
+ * `list_comments` tool feeds these to the agent; `resolve_comments` marks them handled so the viewer
  * dims their markers. Ephemeral by design: working notes for one editing session, not persisted.
  */
 

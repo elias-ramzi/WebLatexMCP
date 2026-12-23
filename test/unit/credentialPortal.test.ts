@@ -22,7 +22,7 @@ describe('CredentialPortal', () => {
     expect(form.status).toBe(200);
     const html = await form.text();
     expect(html).toContain('git.overleaf.com');
-    expect(html).toContain('never goes through Claude');
+    expect(html).toContain('never goes through the agent');
     // Points the user at where an Overleaf token is created, so they don't have to hunt for it.
     expect(html).toContain('href="https://www.overleaf.com/user/settings"');
 

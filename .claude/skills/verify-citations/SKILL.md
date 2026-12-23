@@ -27,7 +27,7 @@ Compare **title**, **complete author list** (surnames, order, count), **venue** 
 4. **Scope:** ask whether to check **only-cited** (recommended) or **all**.
    - Keyed bibliographies: run `check_citations` to get `undefinedCitations`, `uncitedEntries`, `duplicateKeys`, and `incompleteEntries`. For a shared bibliography in another project, pass `bibliographyProject` (note: empty `uncitedEntries` is expected there; read entries with `list_references { project: "<shared>", filter: "..." }`).
    - Prose lists: no cite keys, so check all entries.
-   - Skip entries already marked `% verified-by-claude:` unless asked to re-check.
+   - Skip entries already marked `% verified-by-agent:` (or legacy `% verified-by-claude:`) unless asked to re-check.
 5. **Query in batches:** build short queries (`<distinctive title words> <first author surname>`) and send ≤ 20 per `search_references_batch` call (leave `source` unset so Crossref → OpenAlex fallback runs; keep `maxResults` small, default 3). Retry any `notRun` items; re-check items with `resultsOmitted > 0` individually via `search_references`. Run `search_arxiv` on entries with an `arxivId`, a truncated/doubtful author list, or no clean Crossref/OpenAlex match.
 6. **Classify:**
    - **Confident match:** title, every author (count, order, surnames, `truncatedAuthors: false`), year, and normalized venue all match. Record `source`.
@@ -41,7 +41,7 @@ Compare **title**, **complete author list** (surnames, order, count), **venue** 
    - **Local project:** ask first before writing into their folder (if inside a git repo, offer to add the line to `$(git -C "$DIR" rev-parse --path-format=absolute --git-path info/exclude)`), or report inline only.
    - Include header marker, totals, **Cited but not defined** (omit for prose), **Needs attention** (`reference | field | as written | confirmed record | source | resolution`), **Not found**, **Could not check** (omit if empty), and **Verified**. Surface a clickable relative link if inside the workspace, else the absolute path.
 9. **Annotate (opt-in only, with explicit yes):**
-   - `.bib` (`confirmBibEdit: true`) / `.tex` `\bibitem`: insert `% verified-by-claude: <source:id> on <YYYY-MM-DD>` (plus arXiv id if checked) immediately above each confident/accepted entry. Idempotent; never annotate doubts or couldn't-check entries.
+   - `.bib` (`confirmBibEdit: true`) / `.tex` `\bibitem`: insert `% verified-by-agent: <source:id> on <YYYY-MM-DD>` (plus arXiv id if checked) immediately above each confident/accepted entry. Idempotent; never annotate doubts or couldn't-check entries.
    - Prose markdown: skip annotation (no invisible comment syntax).
 
 Report totals by status and source, flagged discrepancies, local report link, any annotated files, and remind the user nothing is committed or pushed until asked.

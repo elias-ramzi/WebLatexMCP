@@ -51,7 +51,7 @@ the form `https://git.overleaf.com/<project-id>`. For GitHub (or any git host), 
 clone URL, e.g. `https://github.com/me/paper`.
 
 > [!TIP]
-> You don't have to set this variable at all. You can hand Claude the git URL **straight from the chat**
+> You don't have to set this variable at all. You can hand your agent the git URL **straight from the chat**
 > and it will register the project for you — see [Registering a project without env
 > config](#registering-a-project-without-env-config). Setting `WEB_LATEX_MCP_PROJECTS` is just the way to
 > have projects present the moment the server boots.
@@ -59,7 +59,7 @@ clone URL, e.g. `https://github.com/me/paper`.
 ## Registering a project without env config
 
 Editing a client's `env` block is fiddly — especially in **Claude Desktop**, which needs a JSON edit and
-a restart. So the server also lets you register a project **at runtime, from the chat**: give Claude the
+a restart. So the server also lets you register a project **at runtime, from the chat**: give your agent the
 project id and its git URL and it calls the `register_project` tool, which:
 
 - **persists** the project to a `registry.json` under the [workspace root](#one-workspace), so
@@ -552,18 +552,18 @@ from the sources above. On Desktop, where hand-editing the config is awkward, yo
 it in place:
 
 - **Local portal — `credential_portal` (most private).** For when you'd rather the token never appear in
-  the chat at all (e.g. a cloud-synced transcript): ask Claude to open the credential portal. It calls
+  the chat at all (e.g. a cloud-synced transcript): ask your agent to open the credential portal. It calls
   `credential_portal`, which starts a tiny page on `127.0.0.1`, opens your browser, and lets you type the
   token into a **local form**. The token is POSTed straight to the server on your machine and handed to
   git's credential helper — the OS keychain on most machines; the page and the result name where it
   really goes (git's `store` helper, for instance, writes a plain-text `~/.git-credentials`) — and it
-  never reaches Claude, the tool result, or the conversation. After you submit, ask Claude to check and
+  never reaches the agent, the tool result, or the conversation. After you submit, ask your agent to check and
   it reports whether it landed. Give a `host` or a `project` to target. If git has **no** credential
   helper (common on a bare Linux box or under WSL), the portal opens nothing and lists the ways to
   configure one — under WSL, including Git for Windows' Credential Manager — since a token typed in
   then would be thrown away. Under WSL the page opens in the Windows browser (`wslview`, else
   `cmd.exe /c start`).
-- **From the chat — `set_credential`.** If you're fine pasting the token to Claude once, this is the
+- **From the chat — `set_credential`.** If you're fine pasting the token to your agent once, this is the
   one-step path: it hands the token to your **OS keychain** via `git credential approve` (with
   `confirm: true`) — it lands there encrypted, not in any config file or our registry, and the server
   picks it up on the next git operation. Give a `host` or a `project`. It reports whether a credential
@@ -587,7 +587,7 @@ fast instead of hanging.
 ## Guides surfaced to the client
 
 At startup the server reads two guides and serves each as a fetchable **resource**. The MCP
-`instructions` hint, which a client like Claude keeps in context for the whole session, carries a short
+`instructions` hint, which a compatible MCP client keeps in context for the whole session, carries a short
 block of the rules every session needs (references only through `add_citation`, surgical edits, never
 force-push and how to resolve a conflict, the PDF-comment loop), then the **writing guide** in full.
 The concurrency guide is not inlined — the tools enforce its rules and their refusals name the remedy —
