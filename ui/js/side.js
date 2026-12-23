@@ -87,6 +87,8 @@ function paperCard(p, /** @type {string} */ kind, /** @type {string[]} */ words)
   });
   meta.push(h("span", { class: "sep" }, "·"), h("code", {}, p.id));
   return [h("div", { class: "hc-t" }, paperTitle(p)), h("div", { class: "hc-m" }, meta),
+    p.codeDir ? h("div", { class: "hc-l" }, "Code repo") : null,
+    p.codeDir ? h("div", { class: "hc-p" }, p.codeDir) : null,
     p.gitUrl ? h("div", { class: "hc-l" }, "Remote") : null,
     p.gitUrl ? h("div", { class: "hc-p" }, p.gitUrl) : null].filter(Boolean);
 }
@@ -290,6 +292,9 @@ export function paperMenu(p, anchor) {
       rows.push(input);
       setTimeout(() => input.focus(), 0);
     }
+    rows.push(
+      item(p.codeDir ? "Code repo…" : "Link code repo…", () => { closeMenu(); linkCodeRepo(p); }, "", "L"),
+    );
     rows.push(h("hr", {}));
     if (side.resetPaper) {
       rows.push(item("Reset conversation…", () => { closeMenu(); side.resetPaper?.(p.id, paperTitle(p)); }, "", "N"));
@@ -316,6 +321,7 @@ function paperDetails(p) {
   const g = S.state.groups.find((/** @type {any} */ x) => x.id === p.group);
   add("Name", copied(p.id, "The paper's name"));
   add("Kind", p.mode === "local" ? "a folder of this machine" : "a git project");
+  if (p.codeDir) add("Code repo", copied(p.codeDir, "Its code repo"));
   if (p.gitUrl) add("Remote", copied(p.gitUrl, "Its remote"));
   if (!p.cloned) add("On disk", paperPlace(p));
   add("Group", g && g.name);
@@ -355,6 +361,23 @@ export async function renamePaper(p) {
     ". Empty: the name is shown.", p.title || "", { ok: "Rename", placeholder: p.id });
   if (t === null) return;
   papersOp({ op: "set", paper: p.id, title: t.trim() || null });
+}
+
+/** @param {any} p */
+export async function linkCodeRepo(p) {
+  const v = await uiPrompt(
+    "Link code repo for " + paperTitle(p) +
+      "\n\nClaude and Codex run in this folder to read code, scripts, and experiment results while editing the paper via WebLatexMCP. Leave empty to unlink.",
+    p.codeDir || "",
+    { ok: "Save", placeholder: "~/code/my-experiment-repo" },
+  );
+  if (v === null) return;
+  const trimmed = v.trim();
+  if ((trimmed || null) === (p.codeDir || null)) return;
+  papersOp(
+    { op: "set", paper: p.id, codeDir: trimmed || null },
+    trimmed ? "Linked code repo (next turn starts in it)" : "Unlinked code repo",
+  );
 }
 
 /** @param {any} g @param {Element} anchor */

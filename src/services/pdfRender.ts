@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { readFile, writeFile } from 'node:fs/promises';
+import { readFile, stat, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { mkdirUnderBuildRoot } from './compiler.js';
@@ -698,9 +698,24 @@ function probePdf(): Uint8Array {
   return new Uint8Array(Buffer.from(out, 'latin1'));
 }
 
+interface CachedPdfDoc {
+  key: string;
+  ino: bigint;
+  size: bigint;
+  mtimeNs: bigint;
+  ctimeNs: bigint;
+  doc: PdfjsDocument;
+  destroy: () => Promise<void>;
+  refs: number;
+  retired: boolean;
+}
+
+const MAX_CACHED_PDF_DOCS = 2;
+
 export class PdfRenderer implements PdfRenderService {
   private readonly loadPdfjs: PdfjsLoader;
   private readonly canvasAvailable: () => boolean;
+  private readonly docCache = new Map<string, CachedPdfDoc>();
 
   /**
    * @param canvasAvailable Whether the native canvas backend loads — asked by `render` before it
@@ -1080,9 +1095,51 @@ export class PdfRenderer implements PdfRenderService {
     }
   }
 
+  private retireCachedDoc(entry: CachedPdfDoc): void {
+    entry.retired = true;
+    if (this.docCache.get(entry.key) === entry) this.docCache.delete(entry.key);
+    if (entry.refs === 0) void entry.destroy().catch(() => undefined);
+  }
+
   private async openDocument(
     pdfPath: string,
   ): Promise<{ doc: PdfjsDocument; destroy: () => Promise<void> }> {
+    let st;
+    try {
+      st = await stat(pdfPath, { bigint: true });
+    } catch (err) {
+      const existing = this.docCache.get(pdfPath);
+      if (existing) this.retireCachedDoc(existing);
+      throw new PdfRenderError(`Could not read PDF at ${pdfPath}: ${(err as Error).message}`, {
+        cause: err,
+      });
+    }
+    const cached = this.docCache.get(pdfPath);
+    if (
+      cached &&
+      !cached.retired &&
+      cached.ino === st.ino &&
+      cached.size === st.size &&
+      cached.mtimeNs === st.mtimeNs &&
+      cached.ctimeNs === st.ctimeNs
+    ) {
+      // Refresh LRU position.
+      this.docCache.delete(pdfPath);
+      this.docCache.set(pdfPath, cached);
+      cached.refs += 1;
+      let released = false;
+      return {
+        doc: cached.doc,
+        destroy: async () => {
+          if (released) return;
+          released = true;
+          cached.refs -= 1;
+          if (cached.retired && cached.refs === 0) await cached.destroy().catch(() => undefined);
+        },
+      };
+    }
+    if (cached) this.retireCachedDoc(cached);
+
     let data: Uint8Array;
     try {
       data = new Uint8Array(await readFile(pdfPath));
@@ -1091,7 +1148,36 @@ export class PdfRenderer implements PdfRenderService {
         cause: err,
       });
     }
-    return this.openBytes(data, pdfPath);
+    const opened = await this.openBytes(data, pdfPath);
+    const entry: CachedPdfDoc = {
+      key: pdfPath,
+      ino: st.ino,
+      size: st.size,
+      mtimeNs: st.mtimeNs,
+      ctimeNs: st.ctimeNs,
+      doc: opened.doc,
+      destroy: opened.destroy,
+      refs: 1,
+      retired: false,
+    };
+    const prior = this.docCache.get(pdfPath);
+    if (prior) this.retireCachedDoc(prior);
+    this.docCache.set(pdfPath, entry);
+    while (this.docCache.size > MAX_CACHED_PDF_DOCS) {
+      const oldest = this.docCache.values().next().value;
+      if (!oldest) break;
+      this.retireCachedDoc(oldest);
+    }
+    let released = false;
+    return {
+      doc: entry.doc,
+      destroy: async () => {
+        if (released) return;
+        released = true;
+        entry.refs -= 1;
+        if (entry.retired && entry.refs === 0) await entry.destroy().catch(() => undefined);
+      },
+    };
   }
 
   /** Open already-read bytes. Split out so the probe document never needs a file on disk. */

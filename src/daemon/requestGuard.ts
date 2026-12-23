@@ -28,12 +28,18 @@ export interface GuardRefusal {
   message: string;
 }
 
+let cachedExpected: string | undefined;
+let cachedExpectedHash: Buffer | undefined;
+
 /** Constant-time equality of two strings, whatever their lengths. */
 export function sameSecret(given: string, expected: string): boolean {
   // Hashing first gives equal-length inputs, so the comparison leaks neither content nor length.
+  if (expected !== cachedExpected || !cachedExpectedHash) {
+    cachedExpected = expected;
+    cachedExpectedHash = createHash('sha256').update(expected, 'utf8').digest();
+  }
   const a = createHash('sha256').update(given, 'utf8').digest();
-  const b = createHash('sha256').update(expected, 'utf8').digest();
-  return timingSafeEqual(a, b);
+  return timingSafeEqual(a, cachedExpectedHash);
 }
 
 /** `null` when the request may proceed; otherwise the status and a message that names no secret. */

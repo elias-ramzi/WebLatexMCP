@@ -147,23 +147,24 @@ export async function loadSkills(env: NodeJS.ProcessEnv = process.env): Promise<
     return [];
   }
 
-  const skills: Skill[] = [];
-  for (const entry of entries.sort()) {
-    const file = join(dir, entry, 'SKILL.md');
-    let text: string;
-    try {
-      text = await readFile(file, 'utf8');
-    } catch {
-      continue; // a directory without a SKILL.md simply isn't a skill
-    }
-    const skill = parseSkill(text, (message) =>
-      console.error(`[web-latex-mcp] ${file}: ${message}`),
-    );
-    if (!skill) {
-      console.error(`[web-latex-mcp] skipped ${file}: missing name/description frontmatter`);
-      continue;
-    }
-    skills.push(skill);
-  }
-  return skills;
+  const loaded = await Promise.all(
+    entries.sort().map(async (entry) => {
+      const file = join(dir, entry, 'SKILL.md');
+      let text: string;
+      try {
+        text = await readFile(file, 'utf8');
+      } catch {
+        return undefined; // a directory without a SKILL.md simply isn't a skill
+      }
+      const skill = parseSkill(text, (message) =>
+        console.error(`[web-latex-mcp] ${file}: ${message}`),
+      );
+      if (!skill) {
+        console.error(`[web-latex-mcp] skipped ${file}: missing name/description frontmatter`);
+        return undefined;
+      }
+      return skill;
+    }),
+  );
+  return loaded.filter((s): s is Skill => s !== undefined);
 }

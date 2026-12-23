@@ -2,7 +2,7 @@
 // The page: the papers at the left, the conversation in the middle, the live PDF at the right.
 // Routes: #paper/<id> opens a paper; no hash, the last one opened.
 import { $, h, api, fillIcons, flash, sideStore, S } from "./dom.js";
-import { side, renderSide, toggleSide, openAdd, newGroup, paperMenu, papersOp, paperTitle } from "./side.js";
+import { side, renderSide, toggleSide, openAdd, newGroup, paperMenu, papersOp, paperTitle, linkCodeRepo } from "./side.js";
 import { chat, openChat, wireChat, resetChat } from "./chat.js";
 import { showViewer, wireViewer } from "./viewer.js";
 import { showSource, wireSource, flushAll } from "./source.js";
@@ -71,10 +71,21 @@ function updateHead() {
     $("#c-title").textContent = "Improve WebLatexMCP";
     $("#c-meta").textContent = (S.state && S.state.dev && S.state.dev.repo) || "";
     document.title = "Improve WebLatexMCP";
-    $("#c-pull").hidden = $("#c-push").hidden = true;
+    $("#c-repo").hidden = $("#c-pull").hidden = $("#c-push").hidden = true;
     return;
   }
   const p = current();
+  const repoBtn = $("#c-repo"), repoLabel = $("#c-repo-label");
+  repoBtn.hidden = !p;
+  if (p) {
+    const dir = p.codeDir || "";
+    const base = dir ? dir.replace(/[/\\]+$/, "").split(/[/\\]/).pop() || dir : "";
+    repoBtn.classList.toggle("linked", !!dir);
+    repoLabel.textContent = dir ? base : "Link repo";
+    repoBtn.title = dir
+      ? "Linked code repo\n" + dir + "\nClick to change or unlink."
+      : "Link code repo\nRun Claude/Codex in your experiment repo for this paper.";
+  }
   // a local folder has no remote to pull from
   $("#c-pull").hidden = !p || p.mode === "local";
   $("#c-push").hidden = !p || p.mode === "local" || !p.cloned;
@@ -176,13 +187,18 @@ $("#c-more").onclick = (/** @type {MouseEvent} */ e) => {
   const p = current();
   if (p) paperMenu(p, /** @type {Element} */ (e.currentTarget));
 };
+$("#c-repo").onclick = () => {
+  const p = current();
+  if (p) linkCodeRepo(p);
+};
 $("#c-pull").onclick = () => syncPaper("pull");
 $("#c-push").onclick = () => syncPaper("push");
 document.addEventListener("keydown", (e) => {
   if (e.altKey && (e.key === "s" || e.key === "S")) { e.preventDefault(); toggleSide(); }
 });
 window.addEventListener("hashchange", route);
-// the side bar's dots and the papers: every 4 s (the conversation polls on its own)
-setInterval(refresh, 4000);
+// the side bar's dots and the papers: every 4 s while visible (the conversation polls on its own)
+setInterval(() => { if (!document.hidden) refresh(); }, 4000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
 refresh().then(route);
 void chat;

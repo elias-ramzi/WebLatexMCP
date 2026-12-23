@@ -139,8 +139,8 @@ const LUATEX_CALL_RECORD = /^(?:system|pipe)\((.*)\) (executed|disabled)\./gm;
  * read from the header alone, never anywhere in the log, because there a forged banner in the
  * body would SUPPRESS the hint.
  */
-function luatexRefusedCommands(log: string, source: LogSource): string[] {
-  const text = unwrapLines(log).join('\n');
+function luatexRefusedCommands(log: string, source: LogSource, unwrappedText?: string): string[] {
+  const text = unwrappedText ?? unwrapLines(log).join('\n');
   const banner = engineShellEscapeBanner(log, source);
   const executedCounts = banner !== 'full' && banner !== 'restricted';
   const cmds: string[] = [];
@@ -187,7 +187,7 @@ export function refusedShellCommands(
   const text = unwrapLines(log).join('\n');
   const cmds = [
     ...[...text.matchAll(SHELL_COMMAND_REFUSED_ALL)].map((m) => m[1] ?? ''),
-    ...luatexRefusedCommands(log, source),
+    ...luatexRefusedCommands(log, source, text),
   ];
   const engine = cmds.filter((c) => ENGINE_COMMAND.test(c)).length;
   return { engine, other: cmds.length - engine };

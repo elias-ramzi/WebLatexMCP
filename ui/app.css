@@ -409,6 +409,9 @@ button.chev:hover:not(:disabled) { color: var(--fg); background: var(--soft); }
 #c-meta { font-size: .75rem; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .c-head a { color: var(--accent); text-decoration: none; font-size: .8125rem; white-space: nowrap; }
 .c-head a:hover { text-decoration: underline; }
+#c-repo { display: inline-flex; align-items: center; gap: 5px; max-width: 190px; font-size: .8125rem; white-space: nowrap; }
+#c-repo #c-repo-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#c-repo.linked { color: var(--fg); border-color: var(--line); background: var(--soft); }
 #c-scroll { flex: 1; overflow-y: auto; overscroll-behavior: contain; }
 #c-log { max-width: 860px; margin: 0 auto; padding: 18px 20px 30px; display: flex; flex-direction: column; gap: 10px;
   font-size: var(--chat-size, 1rem); line-height: 1.6; }  /* the conversation: claude.ai/code's 16 px by default */

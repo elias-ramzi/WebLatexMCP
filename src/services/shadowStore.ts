@@ -517,6 +517,12 @@ export class ShadowStore {
     });
   }
 
+  /** Paths this session owns from the index alone, without reading shadow or base files. */
+  async changedPaths(projectId: string): Promise<string[]> {
+    const index = await this.readIndex(projectId);
+    return Object.keys(index.entries).sort((a, b) => a.localeCompare(b));
+  }
+
   /** Every change this session currently owns, resolved to content. */
   async changes(projectId: string): Promise<ShadowChange[]> {
     const index = await this.readIndex(projectId);

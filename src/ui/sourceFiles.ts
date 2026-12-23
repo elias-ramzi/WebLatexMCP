@@ -225,9 +225,19 @@ export class SourceFiles {
     const sent = this.textsOf(req);
     if (!sent) return { needBase: true };
     const { base, text } = sent;
+    const baseRev = textRev(base);
     let lastError = '';
     for (let round = 0; round < MAX_SAVE_ROUNDS; round++) {
-      const now = await this.looked(paper, req.path);
+      let now: string | undefined;
+      if (round === 0) {
+        // Skip the extra full-file `read_file` when the followed stat matches the known base revision.
+        const f = this.followed.get(`${paper}\0${req.path}`);
+        if (f && f.rev === baseRev) {
+          const st = await stat(f.abs).catch(() => undefined);
+          if (st && st.mtimeMs === f.mtimeMs && st.size === f.size) now = base;
+        }
+      }
+      now ??= await this.looked(paper, req.path);
       const readOnly = readOnlyReason(req.path, now);
       if (readOnly) throw new UiInputError(readOnly);
       let next = text;

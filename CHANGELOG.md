@@ -30,6 +30,13 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
 
 ### Added
 
+- **Linked experiment repository per paper in the web UI.** Store a local code/experiments folder
+  (`codeDir`) per paper in `.ui/papers.json` from the chat header's **Link repo** button or the
+  paper `⋯` menu (**Code repo…**, `L`). Claude and Codex sessions start directly in that folder so
+  they read code, scripts, and experiment results natively while keeping paper reads, edits, compiles,
+  and commits on `web-latex-mcp` tools. Changing the repo restarts the session with a note (once
+  idle if a turn is running), and a missing folder falls back to the paper folder with a note.
+
 - **Web UI skills for every agent.** Bundled skills are loaded immediately in `/api/commands`
   (before any agent turn), displayed as clickable **Skills** quick-action chips on empty paper
   chats and badged in the `/` picker, and expanded uniformly for Claude, Gemini, Mistral, and
@@ -514,6 +521,19 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
   rebinding, and refuses a POST from another site, so a page cannot submit a token.
 
 ### Changed
+
+- **Lower polling, I/O, PDF-parse, and cold-start overhead across the UI, daemon, and core tools.**
+  Coalesce concurrent `list_projects` calls in `UiServer`, raise its cache TTL from 2 s to 15 s, and
+  pause `/api/state` polling while the browser tab is hidden; cache `registry.json` reads by
+  `(ino, size, mtimeNs, ctimeNs)` and cache the daemon token SHA-256 digest in `requestGuard`; use a
+  keep-alive `http.Agent` in `ViewerProxy` and skip reading bodies on `GET`/`HEAD`; memoize
+  `ChatStore.ensureDir()` (with `ENOENT` retry) and skip redundant `read_file` calls in
+  `SourceFiles.saveNow()` when the followed stat matches the base revision; run `agentsState()` after
+  opening the browser in `web-latex-mcp ui`; add index-only `ShadowStore.changedPaths()` for peer
+  refusal guards; cache up to 2 parsed `PdfjsDocument` handles per `PdfRenderer` instance (refcount
+  and stat-keyed); unwrap `.log` text once in `refusedShellCommands`; parallelize `SKILL.md` reads
+  in `loadSkills`; add an ASCII fast path in `quoteLocate.sourceWords`; and skip reading full chat
+  history when a backend resumes by `sessionId`.
 
 - **CI runs the test suite on macOS in three shards instead of two.** macOS runners for this repo
   are capped at roughly 2-3 concurrent, so when two PRs push at once the fourth macOS job queued

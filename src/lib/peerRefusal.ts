@@ -167,7 +167,7 @@ export async function guardPeerWork(deps: PeerRefusalDeps, id: string, dir: stri
   );
   if (dirty.length === 0) return;
 
-  const mine = new Set((await deps.shadows.changes(id)).map((c) => fold(c.path)));
+  const mine = new Set((await deps.shadows.changedPaths(id)).map((p) => fold(p)));
   const entries = await collectPeerShadows(deps.shadows, id, peers);
   const { disputed, shared, sharedUnconfirmed } = disputedPaths(dirty, mine, peers, entries, fold);
   if (disputed.length === 0) return;
@@ -261,7 +261,7 @@ export async function enrichPullRefusal(
     if (peers.length === 0) return fallback;
 
     const fold = (await deps.git.isCaseInsensitive(dir)) ? foldCase : (p: string) => p;
-    const mine = new Set((await deps.shadows.changes(id)).map((c) => fold(c.path)));
+    const mine = new Set((await deps.shadows.changedPaths(id)).map((p) => fold(p)));
     const entries = await collectPeerShadows(deps.shadows, id, peers);
     const { disputed, shared, sharedUnconfirmed } = disputedPaths(
       typed.paths,

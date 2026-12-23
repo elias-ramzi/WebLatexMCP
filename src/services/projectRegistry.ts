@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { readFileSync, writeFileSync, renameSync } from 'node:fs';
+import { readFileSync, writeFileSync, renameSync, statSync } from 'node:fs';
 import { z } from 'zod';
 import { withFileLock } from '../lib/fileLock.js';
 import { isLocalProject } from '../lib/projectMode.js';
@@ -158,13 +158,46 @@ function readRawRegistry(filePath: string): RawRead {
  * goes through `readProjectRegistry` (which strips `default`), `readProjectRegistryDefault` (which
  * reports only the flag) or `readProjectRegistrySkipped`.
  */
+interface CachedRegistry {
+  ino: bigint;
+  size: bigint;
+  mtimeNs: bigint;
+  ctimeNs: bigint;
+  entries: RegistryFile;
+  skipped: SkippedProject[];
+}
+
+const registryCache = new Map<string, CachedRegistry>();
+
 function readRegistryFile(workspaceRoot: string): {
   entries: RegistryFile;
   skipped: SkippedProject[];
 } {
   const filePath = registryPath(workspaceRoot);
+  let st;
+  try {
+    st = statSync(filePath, { bigint: true });
+  } catch (err) {
+    registryCache.delete(filePath);
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+      return { entries: nullProtoRecord(), skipped: [] };
+    }
+    reportOnce(`[web-latex-mcp] ignoring invalid ${filePath}: ${(err as Error).message}`);
+    return { entries: nullProtoRecord(), skipped: [] };
+  }
+  const cached = registryCache.get(filePath);
+  if (
+    cached &&
+    cached.ino === st.ino &&
+    cached.size === st.size &&
+    cached.mtimeNs === st.mtimeNs &&
+    cached.ctimeNs === st.ctimeNs
+  ) {
+    return { entries: cached.entries, skipped: cached.skipped };
+  }
   const read = readRawRegistry(filePath);
   if (!read.ok) {
+    registryCache.delete(filePath);
     reportOnce(`[web-latex-mcp] ignoring invalid ${filePath}: ${read.reason}`);
     return { entries: nullProtoRecord(), skipped: [] };
   }
@@ -195,6 +228,14 @@ function readRegistryFile(workspaceRoot: string): {
         ? parsed.data
         : readStoredGitUrl(parsed.data, (u) => stripGitUrlCredentials(u).url);
   }
+  registryCache.set(filePath, {
+    ino: st.ino,
+    size: st.size,
+    mtimeNs: st.mtimeNs,
+    ctimeNs: st.ctimeNs,
+    entries,
+    skipped,
+  });
   return { entries, skipped };
 }
 
@@ -203,7 +244,7 @@ function readRegistryFile(workspaceRoot: string): {
  * one can be told the reason rather than "Unknown project". `[]` for an absent or unparseable file.
  */
 export function readProjectRegistrySkipped(workspaceRoot: string): SkippedProject[] {
-  return readRegistryFile(workspaceRoot).skipped;
+  return [...readRegistryFile(workspaceRoot).skipped];
 }
 
 /**

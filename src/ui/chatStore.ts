@@ -46,8 +46,15 @@ interface Loaded {
 
 export class ChatStore {
   private readonly chats = new Map<string, Promise<Loaded>>();
+  private dirEnsured = false;
 
   constructor(private readonly workspaceRoot: string) {}
+
+  private async ensureDir(): Promise<void> {
+    if (this.dirEnsured) return;
+    await ensureUiDir(this.workspaceRoot, 'chats');
+    this.dirEnsured = true;
+  }
 
   private dir(): string {
     return path.join(uiDir(this.workspaceRoot), 'chats');
@@ -126,8 +133,15 @@ export class ChatStore {
     const { log } = this.paths(paper);
     c.chain = c.chain.then(async () => {
       try {
-        await ensureUiDir(this.workspaceRoot, 'chats');
-        await appendFile(log, text, { encoding: 'utf8', mode: 0o600 });
+        await this.ensureDir();
+        try {
+          await appendFile(log, text, { encoding: 'utf8', mode: 0o600 });
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+          this.dirEnsured = false;
+          await this.ensureDir();
+          await appendFile(log, text, { encoding: 'utf8', mode: 0o600 });
+        }
       } catch (err) {
         console.error(`[web-latex-mcp ui] could not save the conversation: ${(err as Error).message}`);
       }
@@ -154,8 +168,15 @@ export class ChatStore {
       else (c.meta as unknown as Record<string, string>)[k] = v;
     }
     c.meta.paper = paper;
-    await ensureUiDir(this.workspaceRoot, 'chats');
-    await writeFileAtomic(this.paths(paper).meta, `${JSON.stringify(c.meta, null, 2)}\n`);
+    await this.ensureDir();
+    try {
+      await writeFileAtomic(this.paths(paper).meta, `${JSON.stringify(c.meta, null, 2)}\n`);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+      this.dirEnsured = false;
+      await this.ensureDir();
+      await writeFileAtomic(this.paths(paper).meta, `${JSON.stringify(c.meta, null, 2)}\n`);
+    }
     return { ...c.meta };
   }
 

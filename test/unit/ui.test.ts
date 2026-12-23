@@ -1877,3 +1877,187 @@ describe('UI skills: commands and expansion', () => {
     mgr.stopAll();
   });
 });
+
+describe('linked code repository per paper', () => {
+  it('persists, normalizes and clears codeDir in PaperMetaStore', async () => {
+    const ws = await tmp();
+    const repo = await tmp();
+    const store = new PaperMetaStore(ws);
+    await expect(store.setPaper('p', { codeDir: 'relative/path' })).rejects.toBeInstanceOf(
+      UiInputError,
+    );
+    await expect(store.setPaper('p', { codeDir: '/tmp/bad\npath' })).rejects.toThrow(/control/);
+    const set = await store.setPaper('p', { codeDir: repo });
+    expect(set.codeDir).toBe(path.resolve(repo));
+    const again = await new PaperMetaStore(ws).read();
+    expect(again.papers.p?.codeDir).toBe(path.resolve(repo));
+    const cleared = await store.setPaper('p', { codeDir: null });
+    expect(cleared.codeDir).toBeUndefined();
+    expect((await new PaperMetaStore(ws).read()).papers.p?.codeDir).toBeUndefined();
+  });
+
+  it('augments uiSystemPrompt only when codeDir is provided', () => {
+    const base = uiSystemPrompt('thesis');
+    expect(base).not.toContain('linked to the code and experiments repository');
+    const linked = uiSystemPrompt('thesis', '/home/user/code/exp');
+    expect(linked).toContain(base);
+    expect(linked).toContain('"/home/user/code/exp"');
+    expect(linked).toContain('current working directory');
+  });
+
+  it('starts the agent in codeDir, resets session on change, and falls back if missing', async () => {
+    const ws = await tmp();
+    const paperDir = await tmp();
+    const repoA = await tmp();
+    const repoB = await tmp();
+    let activeCodeDir: string | undefined = repoA;
+    const starts: Array<{ cwd: string; prompt: string }> = [];
+    const fakeBackend: AgentBackend = {
+      id: 'fake',
+      label: 'Fake',
+      models: [],
+      unavailable: async () => undefined,
+      async start(ctx: AgentStartContext): Promise<AgentSession> {
+        starts.push({ cwd: ctx.cwd, prompt: ctx.systemPrompt });
+        const sid = `sid-${starts.length}`;
+        const it = ctx.input[Symbol.asyncIterator]();
+        let sentInit = false;
+        let closed = false;
+        return {
+          interrupt: async () => undefined,
+          close() {
+            closed = true;
+          },
+          [Symbol.asyncIterator]() {
+            return {
+              async next() {
+                if (closed) return { value: undefined, done: true as const };
+                if (!sentInit) {
+                  sentInit = true;
+                  return {
+                    value: { type: 'system', subtype: 'init', session_id: sid },
+                    done: false as const,
+                  };
+                }
+                const next = await it.next();
+                if (next.done || closed) return { value: undefined, done: true as const };
+                return {
+                  value: { type: 'system', subtype: 'session_state_changed', state: 'idle' },
+                  done: false as const,
+                };
+              },
+            };
+          },
+        };
+      },
+    };
+    const mgr = new ChatManager({
+      workspaceRoot: ws,
+      store: new ChatStore(ws),
+      endpoint: async () => ({ url: 'http://127.0.0.1:1/mcp', token: 't' }),
+      paperDir: async () => paperDir,
+      paperCodeDir: async () => activeCodeDir,
+      backends: [fakeBackend],
+    });
+    await mgr.store.setMeta('thesis', { agent: 'fake' });
+    await mgr.send('thesis', 'hello');
+    await new Promise((r) => setTimeout(r, 20));
+    expect(starts[0]?.cwd).toBe(repoA);
+    expect(starts[0]?.prompt).toContain(repoA);
+
+    // Switching linked repo restarts session and records a note.
+    activeCodeDir = repoB;
+    mgr.codeDirChanged('thesis');
+    await mgr.send('thesis', 'second');
+    await new Promise((r) => setTimeout(r, 20));
+    expect(starts[1]?.cwd).toBe(repoB);
+    expect(starts[1]?.prompt).toContain(repoB);
+    const items = (await mgr.store.read('thesis')).items;
+    expect(items.some((i) => i.k === 'note' && String(i.text).includes(repoB))).toBe(true);
+
+    // Missing repo falls back to paperDir with a clear note.
+    activeCodeDir = path.join(ws, 'does-not-exist');
+    mgr.codeDirChanged('thesis');
+    await mgr.send('thesis', 'third');
+    await new Promise((r) => setTimeout(r, 20));
+    expect(starts[2]?.cwd).toBe(paperDir);
+    expect(starts[2]?.prompt).not.toContain('does-not-exist');
+    mgr.stopAll();
+  });
+
+  it('validates codeDir in POST /api/papers and exposes it in GET /api/state', async () => {
+    const ws = await tmp();
+    const repo = await tmp();
+    const filePath = path.join(ws, 'not-a-dir.txt');
+    await writeFile(filePath, 'hi');
+    const paperMeta = new PaperMetaStore(ws);
+    const chats = new ChatManager({
+      workspaceRoot: ws,
+      store: new ChatStore(ws),
+      endpoint: async () => ({ url: 'http://127.0.0.1:1/mcp', token: 't' }),
+      paperCodeDir: async (p) => (await paperMeta.read()).papers[p]?.codeDir,
+    });
+    const server = new UiServer({
+      token: 'secret',
+      staticDir: path.resolve('ui'),
+      workspaceRoot: ws,
+      papers: paperMeta,
+      chats,
+      backend: {
+        call: async (name) =>
+          name === 'list_projects'
+            ? {
+                isError: false,
+                text: '',
+                structured: {
+                  projects: [{ project: 'thesis', mode: 'git', cloned: true, path: ws }],
+                },
+              }
+            : { isError: false, text: '', structured: {} },
+      },
+    } satisfies UiServerOptions);
+    const port = await server.start(0);
+    const base = `http://127.0.0.1:${port}`;
+    const headers = { 'x-wlm-token': 'secret', 'content-type': 'application/json' };
+    try {
+      const missing = await fetch(`${base}/api/papers`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ op: 'set', paper: 'thesis', codeDir: path.join(ws, 'missing') }),
+      });
+      expect(missing.status).toBe(400);
+
+      const notDir = await fetch(`${base}/api/papers`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ op: 'set', paper: 'thesis', codeDir: filePath }),
+      });
+      expect(notDir.status).toBe(400);
+
+      const ok = await fetch(`${base}/api/papers`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ op: 'set', paper: 'thesis', codeDir: repo }),
+      });
+      expect(ok.status).toBe(200);
+      const okData = (await ok.json()) as { paper: { codeDir?: string } };
+      expect(okData.paper.codeDir).toBe(path.resolve(repo));
+
+      const st = await fetch(`${base}/api/state`, { headers: { 'x-wlm-token': 'secret' } });
+      const data = (await st.json()) as { papers: Array<{ id: string; codeDir?: string }> };
+      expect(data.papers.find((p) => p.id === 'thesis')?.codeDir).toBe(path.resolve(repo));
+      expect(await server.paperCodeDir('thesis')).toBe(path.resolve(repo));
+
+      const clr = await fetch(`${base}/api/papers`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ op: 'set', paper: 'thesis', codeDir: null }),
+      });
+      expect(clr.status).toBe(200);
+      expect(await server.paperCodeDir('thesis')).toBeUndefined();
+    } finally {
+      chats.stopAll();
+      await server.close();
+    }
+  });
+});

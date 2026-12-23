@@ -141,17 +141,20 @@ export class ViewerProxy {
     url: URL,
     remote = false,
   ): Promise<void> {
-    const chunks: Buffer[] = [];
-    let size = 0;
-    for await (const chunk of req) {
-      size += (chunk as Buffer).length;
-      if (size > MAX_BODY) {
-        fail(res, 413, 'The request is too large.');
-        return;
+    let body: Buffer = Buffer.alloc(0);
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      const chunks: Buffer[] = [];
+      let size = 0;
+      for await (const chunk of req) {
+        size += (chunk as Buffer).length;
+        if (size > MAX_BODY) {
+          fail(res, 413, 'The request is too large.');
+          return;
+        }
+        chunks.push(chunk as Buffer);
       }
-      chunks.push(chunk as Buffer);
+      body = Buffer.concat(chunks);
     }
-    const body = Buffer.concat(chunks);
     const paper = paperOf(url.pathname);
     const target = url.pathname + url.search;
     try {
@@ -179,7 +182,9 @@ export class ViewerProxy {
   }
 }
 
-function request(
+const VIEWER_AGENT = new http.Agent({ keepAlive: true, maxSockets: 16 });
+
+function sendOnce(
   port: number,
   method: string | undefined,
   target: string,
@@ -194,13 +199,31 @@ function request(
         method,
         path: target,
         headers,
-        agent: false, // a kept socket the viewer just closed would fail a request
+        agent: VIEWER_AGENT,
       },
       resolve,
     );
     out.on('error', reject);
     out.end(body.length ? body : undefined);
   });
+}
+
+async function request(
+  port: number,
+  method: string | undefined,
+  target: string,
+  headers: http.OutgoingHttpHeaders,
+  body: Buffer,
+): Promise<http.IncomingMessage> {
+  try {
+    return await sendOnce(port, method, target, headers, body);
+  } catch (err) {
+    // A kept-alive socket the viewer closed right as we reused it: retry once on a fresh socket.
+    if ((err as NodeJS.ErrnoException).code === 'ECONNRESET') {
+      return sendOnce(port, method, target, headers, body);
+    }
+    throw err;
+  }
 }
 
 function fail(res: http.ServerResponse, status: number, message: string): void {

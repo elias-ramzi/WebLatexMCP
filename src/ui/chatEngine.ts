@@ -1,4 +1,4 @@
-import { mkdir } from 'node:fs/promises';
+import { mkdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import {
@@ -195,8 +195,8 @@ export function uiSessionId(paper: string): string {
 }
 
 /** The instructions a UI agent gets on top of its own. */
-export function uiSystemPrompt(paper: string): string {
-  return (
+export function uiSystemPrompt(paper: string, codeDir?: string): string {
+  const base =
     `You are helping the user with the LaTeX paper ${JSON.stringify(paper)}, in the WebLatexMCP ` +
     'web UI. It is the default project of your web-latex-mcp tools: leave `project` out unless ' +
     'the user names another paper. The user sees the compiled PDF beside this chat (the live ' +
@@ -205,14 +205,22 @@ export function uiSystemPrompt(paper: string): string {
     'or when the user asks for a separate browser tab. Prefer the ' +
     'web-latex-mcp tools for the paper (read_file, edit_file, compile, commit…): they keep ' +
     "parallel sessions' work apart and the viewer in step. Search and read the paper with " +
-      'search_files and read_file, not a shell (grep, cat, sed): search_files takes a regex, ' +
-      'case folding, a set of `paths` and `excludeComments`, which skips text the authors left in ' +
-      '`%` comments. This holds in auto mode too, even where a reminder suggests the shell for ' +
-      'reading and searching. The user can edit the sources in this ' +
+    'search_files and read_file, not a shell (grep, cat, sed): search_files takes a regex, ' +
+    'case folding, a set of `paths` and `excludeComments`, which skips text the authors left in ' +
+    '`%` comments. This holds in auto mode too, even where a reminder suggests the shell for ' +
+    'reading and searching. The user can edit the sources in this ' +
     'UI too (the Source tab): those edits count as this session’s, so your commit carries them ' +
     'with yours. When a tool says a file changed on disk since you read it, that is usually the ' +
     'user typing: read it again, and keep what they wrote. Never commit or push unless the user ' +
-    'asks.'
+    'asks.';
+  if (!codeDir) return base;
+  return (
+    base +
+    `\n\nThis paper is linked to the code and experiments repository ${JSON.stringify(codeDir)}, ` +
+    'which is your current working directory. Use your local file and shell tools there to read ' +
+    'code, scripts, configs, and experiment results, and keep all paper reads, searches, edits, ' +
+    'compiles, and commits on the web-latex-mcp tools (leaving `project` out). Do not modify the ' +
+    'linked repository unless the user asks.'
   );
 }
 
@@ -223,6 +231,8 @@ export interface ChatManagerOptions {
   endpoint: () => Promise<DaemonEndpoint>;
   /** The paper's folder (its clone, or a local project's directory), where the agent works. */
   paperDir?: (paper: string) => Promise<string | undefined>;
+  /** Optional linked code/experiments repository for this paper (overrides agent `cwd`). */
+  paperCodeDir?: (paper: string) => Promise<string | undefined>;
   /**
    * Dev mode (`ui --dev`): the dev chat (`DEV_CHAT`) runs in this WebLatexMCP checkout, with these
    * instructions, in Auto mode unless the user picks another.
@@ -329,7 +339,31 @@ class PaperChat {
     let meta = await this.mgr.store.meta(this.paper);
     const dev = this.paper === DEV_CHAT ? this.mgr.dev : undefined;
     if (this.paper === DEV_CHAT && !dev) throw new ChatError('The dev chat runs in dev mode only.');
-    let cwd = dev ? dev.repo : await this.mgr.paperDir(this.paper);
+    const linkedCodeDir = dev ? undefined : await this.mgr.paperCodeDir(this.paper);
+    let activeCodeDir: string | undefined;
+    if (linkedCodeDir) {
+      try {
+        if ((await stat(linkedCodeDir)).isDirectory()) activeCodeDir = linkedCodeDir;
+        else {
+          await this.mgr.store.append(this.paper, [
+            {
+              k: 'note',
+              text: `The linked code repository (${linkedCodeDir}) is not a directory: starting in the paper folder instead.`,
+              t: new Date().toISOString(),
+            },
+          ]);
+        }
+      } catch {
+        await this.mgr.store.append(this.paper, [
+          {
+            k: 'note',
+            text: `The linked code repository (${linkedCodeDir}) could not be accessed: starting in the paper folder instead.`,
+            t: new Date().toISOString(),
+          },
+        ]);
+      }
+    }
+    let cwd = dev ? dev.repo : (activeCodeDir ?? (await this.mgr.paperDir(this.paper)));
     if (dev && !meta.mode) meta = await this.mgr.store.setMeta(this.paper, { mode: 'auto' });
     if (!cwd) {
       cwd = path.join(uiDir(this.mgr.workspaceRoot), 'agent');
@@ -342,7 +376,9 @@ class PaperChat {
           k: 'note',
           text: dev
             ? 'The dev chat works in another folder now: a new conversation starts (this one stays above).'
-            : "The paper's folder moved: a new conversation starts (this one stays above).",
+            : activeCodeDir
+              ? `Now working in the linked code repository (${activeCodeDir}): a new conversation starts (this one stays above).`
+              : "The paper's folder changed: a new conversation starts (this one stays above).",
           t: new Date().toISOString(),
         },
       ]);
@@ -355,14 +391,15 @@ class PaperChat {
     this.status = 'starting';
     this.busySince = Date.now();
     this.sawStateEvents = false;
-    const history = (await this.mgr.store.read(this.paper)).items;
+    const history =
+      backend.compaction && meta.sessionId ? [] : (await this.mgr.store.read(this.paper)).items;
     const session = await backend.start({
       paper: this.paper,
       cwd,
       endpoint,
       meta,
       sessionId: uiSessionId(this.paper),
-      systemPrompt: dev ? dev.prompt : uiSystemPrompt(this.paper),
+      systemPrompt: dev ? dev.prompt : uiSystemPrompt(this.paper, activeCodeDir),
       ...(dev ? { dev: true } : {}),
       input: this.input,
       abort: this.abort,
@@ -731,6 +768,19 @@ export class ChatManager {
     } catch {
       return undefined;
     }
+  }
+
+  async paperCodeDir(paper: string): Promise<string | undefined> {
+    try {
+      return (await this.opts.paperCodeDir?.(paper)) ?? undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Restart a paper's agent session when its linked code repo changes (once idle if working). */
+  codeDirChanged(paper: string): void {
+    this.chats.get(paper)?.settingsChanged();
   }
 
   private chat(paper: string): PaperChat {

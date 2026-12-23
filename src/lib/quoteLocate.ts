@@ -84,6 +84,21 @@ export function sourceWords(content: string): Word[] {
       continue;
     }
     if (ch === '{' || ch === '}') continue; // part of the word around it
+    const code = ch.charCodeAt(0);
+    if ((code >= 97 && code <= 122) || (code >= 48 && code <= 57)) {
+      if (!cur) curLine = line;
+      cur += ch;
+      continue;
+    }
+    if (code >= 65 && code <= 90) {
+      if (!cur) curLine = line;
+      cur += ch.toLowerCase();
+      continue;
+    }
+    if (code < 128) {
+      flush();
+      continue;
+    }
     const f = fold(ch);
     if (/^[\p{L}\p{N}]+$/u.test(f)) {
       if (!cur) curLine = line;

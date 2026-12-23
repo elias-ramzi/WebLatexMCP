@@ -1,3 +1,4 @@
+import os from 'node:os';
 import path from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
@@ -20,6 +21,8 @@ export interface PaperMeta {
   title?: string;
   /** A group's id; absent: the paper is in no group. */
   group?: string;
+  /** Linked code/experiments repository directory on this machine. */
+  codeDir?: string;
   labels: string[];
 }
 
@@ -49,11 +52,26 @@ export const MAX_NAME_CHARS = 80;
 export const MAX_LABEL_CHARS = 40;
 export const MAX_LABELS = 20;
 export const MAX_GROUPS = 200;
+export const MAX_PATH_CHARS = 512;
 
 // Control characters, line/paragraph separators and bidi overrides: a name is one plain line.
 // eslint-disable-next-line no-control-regex
 const UNSAFE_TEXT = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
 
+/** Normalize a linked code repository path (expanding leading `~/`) or reject invalid input. */
+export function cleanCodeDir(value: unknown): string {
+  const s = cleanName(value, 'The code repository path', MAX_PATH_CHARS);
+  const expanded =
+    s === '~'
+      ? os.homedir()
+      : s.startsWith('~/') || (process.platform === 'win32' && s.startsWith('~\\'))
+        ? path.join(os.homedir(), s.slice(2))
+        : s;
+  if (!path.isAbsolute(expanded)) {
+    throw new UiInputError('Enter an absolute folder path (or one starting with ~/).');
+  }
+  return path.resolve(expanded);
+}
 /** `value` as a one-line name of at most `max` characters, or a `UiInputError` saying why not. */
 export function cleanName(value: unknown, what: string, max: number): string {
   if (typeof value !== 'string') throw new UiInputError(`${what} must be text.`);
@@ -100,6 +118,7 @@ export function parsePapersFile(text: string): PapersState {
       };
       if (typeof p.title === 'string' && p.title) meta.title = p.title;
       if (typeof p.group === 'string' && seenGroups.has(p.group)) meta.group = p.group;
+      if (typeof p.codeDir === 'string' && p.codeDir) meta.codeDir = p.codeDir;
       out.papers[id] = meta;
     }
   }
@@ -118,12 +137,13 @@ function serialize(state: PapersState): string {
   const papers: Record<string, PaperMeta> = {};
   for (const id of Object.keys(state.papers).sort()) {
     const m = state.papers[id] as PaperMeta;
-    if (!m.title && !m.group && m.labels.length === 0) continue;
+    if (!m.title && !m.group && !m.codeDir && m.labels.length === 0) continue;
     // defineProperty, not assignment: an id named `__proto__` must stay a key.
     Object.defineProperty(papers, id, {
       value: {
         ...(m.title ? { title: m.title } : {}),
         ...(m.group ? { group: m.group } : {}),
+        ...(m.codeDir ? { codeDir: m.codeDir } : {}),
         ...(m.labels.length ? { labels: m.labels } : {}),
       },
       enumerable: true,
@@ -173,12 +193,16 @@ export class PaperMetaStore {
 
   async setPaper(
     id: string,
-    patch: { title?: string | null; group?: string | null; labels?: unknown },
+    patch: { title?: string | null; group?: string | null; codeDir?: string | null; labels?: unknown },
   ): Promise<PaperMeta> {
     // undefined: unchanged; null or '': back to the project id; else the new title.
     let title: string | null | undefined;
     if (patch.title === null || patch.title === '') title = null;
     else if (patch.title !== undefined) title = cleanName(patch.title, 'The title', MAX_NAME_CHARS);
+    // undefined: unchanged; null or '': unlink; else validate and normalize.
+    let codeDir: string | null | undefined;
+    if (patch.codeDir === null || patch.codeDir === '') codeDir = null;
+    else if (patch.codeDir !== undefined) codeDir = cleanCodeDir(patch.codeDir);
     let labels: string[] | undefined;
     if (patch.labels !== undefined) {
       if (!Array.isArray(patch.labels)) throw new UiInputError('labels must be a list.');
@@ -196,6 +220,8 @@ export class PaperMetaStore {
       else if (title !== undefined) meta.title = title;
       if (patch.group === null || patch.group === '') delete meta.group;
       else if (patch.group !== undefined) meta.group = patch.group;
+      if (codeDir === null) delete meta.codeDir;
+      else if (codeDir !== undefined) meta.codeDir = codeDir;
       if (labels) meta.labels = labels;
       state.papers[id] = meta;
       return { ...meta, labels: [...meta.labels] };

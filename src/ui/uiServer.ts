@@ -1,6 +1,6 @@
 import http from 'node:http';
 import path from 'node:path';
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { forwardedRequestRefusal } from '../lib/loopbackHost.js';
@@ -8,7 +8,7 @@ import { sendStaticFile } from '../lib/staticFiles.js';
 import { getServerVersion } from '../lib/version.js';
 import { ChatError, type AgentState, type ChatManager } from './chatEngine.js';
 import { DEFAULT_AGENT } from './agents.js';
-import { orderedIds, UiInputError, type PaperMetaStore } from './paperMeta.js';
+import { cleanCodeDir, orderedIds, UiInputError, type PaperMetaStore } from './paperMeta.js';
 import type { CallOptions, ToolAnswer } from './daemonClient.js';
 import { DEV_CHAT, type PageRev } from './devMode.js';
 import type { BuildState, LiveStatus } from './liveMode.js';
@@ -145,6 +145,7 @@ interface PaperRow {
   id: string;
   title?: string;
   group?: string;
+  codeDir?: string;
   labels: string[];
   mode: string;
   gitUrl?: string;
@@ -152,9 +153,12 @@ interface PaperRow {
   status: string;
 }
 
+const PROJECTS_CACHE_TTL_MS = 15_000;
+
 export class UiServer {
   private server: http.Server | undefined;
   private projectsCache: { at: number; rows: Array<Record<string, unknown>> } | undefined;
+  private projectsInflight: Promise<Array<Record<string, unknown>>> | undefined;
   private readonly viewer = new ViewerProxy(async (paper) => {
     // Any paper will do to find the port: an old tab on a removed one must not keep it from the rest.
     const rows = await this.projects();
@@ -309,20 +313,33 @@ export class UiServer {
   /** The registered projects (list_projects), kept 2 s: the page polls. */
   private async projects(fresh = false): Promise<Array<Record<string, unknown>>> {
     const c = this.projectsCache;
-    if (!fresh && c && Date.now() - c.at < 2000) return c.rows;
-    const r = await this.opts.backend.call('list_projects');
-    if (r.isError) throw new HttpError(502, r.text || 'list_projects failed.');
-    const rows = Array.isArray(r.structured?.projects)
-      ? (r.structured.projects as Array<Record<string, unknown>>)
-      : [];
-    this.projectsCache = { at: Date.now(), rows };
-    return rows;
+    if (!fresh && c && Date.now() - c.at < PROJECTS_CACHE_TTL_MS) return c.rows;
+    if (!fresh && this.projectsInflight) return this.projectsInflight;
+    const run = (async () => {
+      const r = await this.opts.backend.call('list_projects');
+      if (r.isError) throw new HttpError(502, r.text || 'list_projects failed.');
+      const rows = Array.isArray(r.structured?.projects)
+        ? (r.structured.projects as Array<Record<string, unknown>>)
+        : [];
+      this.projectsCache = { at: Date.now(), rows };
+      return rows;
+    })().finally(() => {
+      if (this.projectsInflight === run) this.projectsInflight = undefined;
+    });
+    this.projectsInflight = run;
+    return run;
   }
 
   /** A paper's folder, from list_projects: where its Claude works. */
   async paperDir(paper: string): Promise<string | undefined> {
     const row = (await this.projects()).find((p) => p.project === paper);
     return row && row.cloned === true && typeof row.path === 'string' ? row.path : undefined;
+  }
+
+  /** A paper's linked code/experiments repository, if configured in papers.json. */
+  async paperCodeDir(paper: string): Promise<string | undefined> {
+    const state = await this.opts.papers.read();
+    return Object.hasOwn(state.papers, paper) ? state.papers[paper]?.codeDir : undefined;
   }
 
   private async requirePaper(value: unknown): Promise<string> {
@@ -559,6 +576,7 @@ export class UiServer {
         id,
         ...(m?.title ? { title: m.title } : {}),
         ...(m?.group ? { group: m.group } : {}),
+        ...(m?.codeDir ? { codeDir: m.codeDir } : {}),
         labels: m?.labels ?? [],
         mode: String(r.mode ?? 'git'),
         ...(typeof r.gitUrl === 'string' ? { gitUrl: r.gitUrl } : {}),
@@ -597,13 +615,39 @@ export class UiServer {
     switch (body.op) {
       case 'set': {
         const paper = await this.requirePaper(body.paper);
-        return {
-          paper: await store.setPaper(paper, {
-            ...(body.title !== undefined ? { title: body.title as string | null } : {}),
-            ...(body.group !== undefined ? { group: body.group as string | null } : {}),
-            ...(body.labels !== undefined ? { labels: body.labels } : {}),
-          }),
-        };
+        let codeDir: string | null | undefined;
+        let prevCodeDir: string | undefined;
+        if (body.codeDir !== undefined) {
+          const currentState = await store.read();
+          prevCodeDir = Object.hasOwn(currentState.papers, paper)
+            ? currentState.papers[paper]?.codeDir
+            : undefined;
+          if (body.codeDir === null || body.codeDir === '') {
+            codeDir = null;
+          } else {
+            const normalized = cleanCodeDir(body.codeDir);
+            let info;
+            try {
+              info = await stat(normalized);
+            } catch {
+              throw new HttpError(400, `That folder does not exist on this machine: ${normalized}`);
+            }
+            if (!info.isDirectory()) {
+              throw new HttpError(400, `That path is not a directory: ${normalized}`);
+            }
+            codeDir = normalized;
+          }
+        }
+        const updated = await store.setPaper(paper, {
+          ...(body.title !== undefined ? { title: body.title as string | null } : {}),
+          ...(body.group !== undefined ? { group: body.group as string | null } : {}),
+          ...(codeDir !== undefined ? { codeDir } : {}),
+          ...(body.labels !== undefined ? { labels: body.labels } : {}),
+        });
+        if (codeDir !== undefined && prevCodeDir !== updated.codeDir) {
+          this.opts.chats.codeDirChanged(paper);
+        }
+        return { paper: updated };
       }
       case 'group-add':
         return { group: await store.addGroup(body.name) };
