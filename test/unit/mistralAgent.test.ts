@@ -408,6 +408,59 @@ describe('Mistral Vibe ACP backend', () => {
     session.close?.();
   });
 
+  it('resolves tool name and input from prior tool_call when request_permission only sends toolCallId', async () => {
+    const proc = new FakeVibeAcpProcess();
+    proc.onMethod('initialize', (m) => {
+      proc.send({ jsonrpc: '2.0', id: m.id!, result: { protocolVersion: 1 } });
+    });
+    proc.onMethod('session/new', (m) => {
+      proc.send({ jsonrpc: '2.0', id: m.id!, result: { sessionId: 'vibe-p' } });
+    });
+    proc.onMethod('session/set_config_option', (m) => {
+      proc.send({ jsonrpc: '2.0', id: m.id!, result: { configOptions: [] } });
+    });
+    proc.onMethod('session/prompt', (m) => {
+      proc.send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId: 'vibe-p',
+          update: {
+            sessionUpdate: 'tool_call',
+            toolCallId: 'call-42',
+            title: 'bash',
+            status: 'pending',
+            rawInput: { command: 'pdflatex main.tex' },
+          },
+        },
+      });
+      proc.send({
+        jsonrpc: '2.0',
+        id: 'perm-42',
+        method: 'session/request_permission',
+        params: {
+          sessionId: 'vibe-p',
+          toolCall: { toolCallId: 'call-42' },
+          options: [{ optionId: 'allow_once', name: 'Allow once', kind: 'allow_once' }],
+        },
+      });
+      setTimeout(() => {
+        proc.send({ jsonrpc: '2.0', id: m.id!, result: { stopReason: 'end_turn' } });
+      }, 15);
+    });
+
+    const backend = mistralBackend({
+      checkAvailable: async () => undefined,
+      launch: () => proc as unknown as ChildProcessWithoutNullStreams,
+    });
+    const { ctx, input, perms } = makeCtx();
+    const session = await backend.start(ctx);
+    input.push(userMsg('Compile'));
+    await until(session, idle);
+    expect(perms).toEqual([{ tool: 'bash', input: { command: 'pdflatex main.tex' } }]);
+    session.close?.();
+  });
+
   it('reports unavailable when vibe-acp CLI is missing', async () => {
     const backend = mistralBackend({
       checkAvailable: async () => 'Mistral Vibe CLI (`vibe-acp`) is not on PATH.',

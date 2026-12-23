@@ -1,7 +1,9 @@
-import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { constants as fsConstants } from 'node:fs';
+import { access } from 'node:fs/promises';
+import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { Readable } from 'node:stream';
-import { promisify } from 'node:util';
 import { getServerVersion } from '../../lib/version.js';
 import {
   HEADER_APPROVALS,
@@ -28,8 +30,6 @@ import type {
  * selection (`session/set_config_option`), permission cards (`session/request_permission`), and
  * session resume (`session/load`).
  */
-
-const exec = promisify(execFile);
 
 export const MISTRAL_MODELS: AgentModel[] = [
   { id: '', label: 'Default', desc: "Mistral Vibe's configured default" },
@@ -75,20 +75,42 @@ function defaultLaunch(ctx: AgentStartContext): ChildProcessWithoutNullStreams {
   });
 }
 
-async function defaultCheckAvailable(): Promise<string | undefined> {
-  try {
-    await exec('vibe-acp', ['--version'], { timeout: 5_000 });
-    return undefined;
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code;
-    if (code === 'ENOENT') {
-      return (
-        'Mistral Vibe CLI (`vibe-acp`) is not on PATH. Install Mistral Vibe and sign in with ' +
-        '`vibe-acp --setup`.'
-      );
+async function findExecutableOnPath(cmd: string, env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
+  const pathVal = env.PATH ?? env.Path ?? '';
+  if (!pathVal) return false;
+  const exts =
+    process.platform === 'win32'
+      ? (env.PATHEXT ?? '.EXE;.CMD;.BAT;.COM').split(';').filter(Boolean)
+      : [''];
+  for (const dir of pathVal.split(path.delimiter)) {
+    if (!dir) continue;
+    for (const ext of exts) {
+      const candidate = path.join(dir, ext ? `${cmd}${ext}` : cmd);
+      try {
+        await access(candidate, fsConstants.X_OK);
+        return true;
+      } catch {
+        // continue searching PATH
+      }
     }
-    return `Mistral Vibe CLI could not start: ${(err as Error).message}`;
   }
+  return false;
+}
+
+async function defaultCheckAvailable(): Promise<string | undefined> {
+  // Checking PATH directly avoids spawning Python (`vibe-acp --version` can take ~8–10s cold)
+  // on every `/api/state` readiness check while still verifying the executable is installed.
+  if (await findExecutableOnPath('vibe-acp')) return undefined;
+  return (
+    'Mistral Vibe CLI (`vibe-acp`) is not on PATH. Install Mistral Vibe and sign in with ' +
+    '`vibe-acp --setup`.'
+  );
+}
+
+function formatVibeError(raw: string): string {
+  return /sign in to mistral/i.test(raw)
+    ? `${raw} Run \`vibe-acp --setup\` in a terminal to sign into Mistral Vibe.`
+    : raw;
 }
 
 /** Parse dynamic model options returned by `vibe-acp` in `configOptions` (`id: "model"`). */
@@ -216,6 +238,7 @@ class MistralVibeSession implements AgentSession {
   private thoughtBuf = '';
   private readonly seenToolStarts = new Set<string>();
   private readonly reportedToolResults = new Set<string>();
+  private readonly toolCallsById = new Map<string, { name: string; input: JsonObject }>();
   private stderrTail: string[] = [];
 
   constructor(
@@ -228,7 +251,7 @@ class MistralVibeSession implements AgentSession {
     ctx.abort.signal.addEventListener('abort', () => this.close(), { once: true });
     void this.run().catch((err: unknown) => {
       if (!this.closed) {
-        const msg = (err as Error).message || String(err);
+        const msg = formatVibeError((err as Error).message || String(err));
         this.emit({
           type: 'result',
           subtype: 'error_during_execution',
@@ -452,15 +475,12 @@ class MistralVibeSession implements AgentSession {
       .catch((err: unknown) => {
         this.flushAssistantBuffers();
         if (!this.closed && !this.interrupted) {
-          const msg = (err as Error).message || String(err);
-          const actionable = /sign in to mistral/i.test(msg)
-            ? `${msg} Run \`vibe-acp --setup\` in a terminal to sign into Mistral Vibe.`
-            : msg;
+          const msg = formatVibeError((err as Error).message || String(err));
           this.emit({
             type: 'result',
             subtype: 'error_during_execution',
             session_id: this.sessionId,
-            errors: [actionable],
+            errors: [msg],
           });
         }
         this.emitState('idle');
@@ -477,6 +497,7 @@ class MistralVibeSession implements AgentSession {
     this.thoughtBuf = '';
     this.seenToolStarts.clear();
     this.reportedToolResults.clear();
+    this.toolCallsById.clear();
   }
 
   private flushAssistantBuffers(): void {
@@ -600,6 +621,12 @@ class MistralVibeSession implements AgentSession {
             ? update.kind.trim()
             : 'tool';
       const input = object(update.rawInput);
+      const prev = this.toolCallsById.get(toolId);
+      const mergedName =
+        rawName !== 'tool' ? rawName : (prev?.name ?? rawName);
+      const mergedInput =
+        Object.keys(input).length > 0 ? input : (prev?.input ?? input);
+      this.toolCallsById.set(toolId, { name: mergedName, input: mergedInput });
 
       if (!this.seenToolStarts.has(toolId)) {
         this.flushAssistantBuffers();
@@ -610,7 +637,7 @@ class MistralVibeSession implements AgentSession {
           parent_tool_use_id: null,
           message: {
             role: 'assistant',
-            content: [{ type: 'tool_use', id: toolId, name: rawName, input }],
+            content: [{ type: 'tool_use', id: toolId, name: mergedName, input: mergedInput }],
           },
         });
       }
@@ -657,13 +684,16 @@ class MistralVibeSession implements AgentSession {
   private async onServerRequest(id: RpcId, method: string, params: JsonObject): Promise<void> {
     if (method === 'session/request_permission') {
       const tc = object(params.toolCall);
+      const toolCallId = typeof tc.toolCallId === 'string' ? tc.toolCallId : '';
+      const remembered = toolCallId ? this.toolCallsById.get(toolCallId) : undefined;
       const toolName =
         typeof tc.title === 'string' && tc.title.trim()
           ? tc.title.trim()
           : typeof tc.kind === 'string' && tc.kind.trim()
             ? tc.kind.trim()
-            : 'Mistral Vibe tool';
-      const input = object(tc.rawInput);
+            : (remembered?.name ?? 'Mistral Vibe tool');
+      const rawInput = object(tc.rawInput);
+      const input = Object.keys(rawInput).length > 0 ? rawInput : (remembered?.input ?? {});
       const options = params.options;
       this.emitState('requires_action');
       try {
