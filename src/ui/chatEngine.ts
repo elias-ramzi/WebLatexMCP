@@ -706,6 +706,8 @@ export class ChatManager {
   private readonly opts: ChatManagerOptions;
   private knownCommands: string[] = [];
   private skillsPromise: Promise<Skill[]> | undefined;
+  private agentsCache: { at: number; value: Record<string, AgentState> } | undefined;
+  private agentsInflight: Promise<Record<string, AgentState>> | undefined;
 
   constructor(opts: ChatManagerOptions) {
     this.opts = opts;
@@ -741,21 +743,38 @@ export class ChatManager {
   }
 
   /** Every agent the page can offer, with why one cannot run when it cannot. */
-  async agentsState(): Promise<Record<string, AgentState>> {
-    const entries = await Promise.all([...this.backends.values()].map(async (b) => {
-      const error = await b.unavailable().catch((err: unknown) => (err as Error).message);
-      const models = !error && b.listModels
-        ? await b.listModels().catch(() => b.models)
-        : b.models;
-      return [b.id, {
-        ok: !error,
-        label: b.label,
-        models,
-        ...(b.efforts ? { efforts: b.efforts } : {}),
-        ...(error ? { error } : {}),
-      }] as const;
-    }));
-    return Object.fromEntries(entries);
+  async agentsState(fresh = false): Promise<Record<string, AgentState>> {
+    const AGENTS_STATE_TTL_MS = 30_000;
+    if (!fresh && this.agentsCache && Date.now() - this.agentsCache.at < AGENTS_STATE_TTL_MS) {
+      return this.agentsCache.value;
+    }
+    if (!fresh && this.agentsInflight) return this.agentsInflight;
+    const run = (async () => {
+      const entries = await Promise.all(
+        [...this.backends.values()].map(async (b) => {
+          const error = await b.unavailable().catch((err: unknown) => (err as Error).message);
+          const models =
+            !error && b.listModels ? await b.listModels().catch(() => b.models) : b.models;
+          return [
+            b.id,
+            {
+              ok: !error,
+              label: b.label,
+              models,
+              ...(b.efforts ? { efforts: b.efforts } : {}),
+              ...(error ? { error } : {}),
+            },
+          ] as const;
+        }),
+      );
+      const value = Object.fromEntries(entries);
+      this.agentsCache = { at: Date.now(), value };
+      return value;
+    })().finally(() => {
+      if (this.agentsInflight === run) this.agentsInflight = undefined;
+    });
+    this.agentsInflight = run;
+    return run;
   }
 
   endpointNow(): Promise<DaemonEndpoint> {

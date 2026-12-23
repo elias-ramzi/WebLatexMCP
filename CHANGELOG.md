@@ -19,6 +19,14 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
 
 ### Changed
 
+- **Batch git staging and link checks; cache agent readiness and pause hidden chat polls.**
+  `GitService.commitContents` now batches `ls-files -s -z` mode probes and `--force-remove` calls with
+  `chunkPathspecs` and hashes objects in bounded batches of 8; `unopenablePaths` runs
+  `leavesProjectThroughLink` checks concurrently (bounded at 8); `ChatManager.agentsState()` caches
+  results for 30 s with in-flight coalescing (`GET /api/doctor` still refreshes); `codex.ts` caches
+  `codex mcp list --json` per `cwd` for 30 s; and `ui/js/chat.js` pauses `/api/chat` polling while
+  the tab is hidden (resuming immediately on `visibilitychange`).
+
 - **Shortened all 9 bundled skills (~60–70% smaller)** by removing repetitive prose and boilerplate
   while keeping every repo-specific contract, safety gate, `allowed-tools` list, and `/review-paper`
   ledger schema intact. Also fixed two stale notes: `summarize-paper` no longer claims `commit`

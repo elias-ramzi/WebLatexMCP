@@ -452,6 +452,7 @@ export async function pollChat(first) {
   const paper = chat.paper, gen = chat.gen, from = chat.offset;
   if (!paper) return;
   clearTimeout(chat.timer);
+  if (!first && document.hidden) return;
   /** @type {any} */
   let r = null;
   try {
@@ -489,8 +490,9 @@ export async function pollChat(first) {
   toEnd();
   if (first && !r.items.length && !r.live) showIntro(r);
   const working = r.status === "working" || r.status === "starting" || r.status === "waiting";
-  chat.timer = setTimeout(() => pollChat(), working ? 500 : 1500);
+  if (!document.hidden) chat.timer = setTimeout(() => pollChat(), working ? 500 : 1500);
 }
+document.addEventListener("visibilitychange", () => { if (!document.hidden && chat.paper) pollChat(); });
 
 /** The agents /api/state offers: id → { ok, label, models, efforts?, error? }. */
 function agentsInfo() { return (S.state && S.state.agents) || {}; }

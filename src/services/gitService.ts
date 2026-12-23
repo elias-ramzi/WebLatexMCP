@@ -1093,6 +1093,14 @@ export class GitService {
     // `update-index`, the same way the two-spellings check above runs before touching the index:
     // refusing from inside the staging loop left every earlier file of this call staged, and
     // `scope: "all"` commits the index as it stands, so those blobs would ride into it.
+    const modePaths = opts.files
+      .filter((f) => f.content !== null)
+      .map((f) => {
+        const posixPath = toPosix(f.path);
+        return canonical ? canonical.resolve(posixPath) : posixPath;
+      });
+    const modes = await this.indexModes(git, modePaths);
+
     const plan: Array<{ rel: string; content: string | Buffer | null; mode: string }> = [];
     for (const file of opts.files) {
       const posixPath = toPosix(file.path);
@@ -1101,7 +1109,7 @@ export class GitService {
         plan.push({ rel, content: null, mode: '' });
         continue;
       }
-      let mode = (await this.indexMode(git, rel)) ?? '100644';
+      let mode = modes.get(rel) ?? '100644';
       // The index mode reflects HEAD (the index was just reset above), not the working tree, so
       // a session that `delete_file`d a link and then `write_file`d a regular file over the same
       // name still finds 120000 here. Judge the working tree before refusing: if the path is
@@ -1129,12 +1137,23 @@ export class GitService {
       }
       plan.push({ rel, content: file.content, mode });
     }
-    for (const { rel, content, mode } of plan) {
-      if (content === null) {
-        await git.raw(['update-index', '--force-remove', '--', rel]);
-        continue;
+    const removals = plan.filter((p) => p.content === null).map((p) => p.rel);
+    for (const chunk of chunkPathspecs(removals)) {
+      await git.raw(['--literal-pathspecs', 'update-index', '--force-remove', '--', ...chunk]);
+    }
+    const writes = plan.filter(
+      (p): p is { rel: string; content: string | Buffer; mode: string } => p.content !== null,
+    );
+    const HASH_CONCURRENCY = 8;
+    const hashed: Array<{ rel: string; mode: string; sha: string }> = [];
+    for (let i = 0; i < writes.length; i += HASH_CONCURRENCY) {
+      const batch = writes.slice(i, i + HASH_CONCURRENCY);
+      const shas = await Promise.all(batch.map((w) => this.hashObject(dir, w.rel, w.content)));
+      for (let j = 0; j < batch.length; j++) {
+        hashed.push({ rel: batch[j]!.rel, mode: batch[j]!.mode, sha: shas[j]! });
       }
-      const sha = await this.hashObject(dir, rel, content);
+    }
+    for (const { rel, mode, sha } of hashed) {
       await git.raw(['update-index', '--add', '--cacheinfo', `${mode},${sha},${rel}`]);
     }
 
@@ -1608,12 +1627,26 @@ export class GitService {
     return res.stdout.trim();
   }
 
-  /** A tracked path's index mode, so staging preserves it (e.g. an executable). */
-  private async indexMode(git: SimpleGit, relPath: string): Promise<string | null> {
-    // `--literal-pathspecs`: a pathspec is a glob by default, so `a[1].tex` would also match `a1.tex`
-    // and a backslash in a name escapes instead of matching. The path here is a literal name.
-    const out = await git.raw(['--literal-pathspecs', 'ls-files', '-s', '--', relPath]);
-    return out.trim().split(/\s+/)[0] || null;
+  /** Tracked paths' index modes in batched `ls-files -s -z` calls (preserves e.g. executables). */
+  private async indexModes(
+    git: SimpleGit,
+    relPaths: readonly string[],
+  ): Promise<Map<string, string>> {
+    const out = new Map<string, string>();
+    const unique = [...new Set(relPaths)];
+    for (const chunk of chunkPathspecs(unique)) {
+      // `--literal-pathspecs` + `-z`: literal names (no globbing) and NUL-delimited (no C-quoting).
+      const raw = await git.raw(['--literal-pathspecs', 'ls-files', '-s', '-z', '--', ...chunk]);
+      for (const entry of raw.split('\0')) {
+        if (!entry) continue;
+        const tab = entry.indexOf('\t');
+        if (tab === -1) continue;
+        const mode = entry.slice(0, tab).trim().split(/\s+/)[0];
+        const rel = entry.slice(tab + 1);
+        if (mode && rel && !out.has(rel)) out.set(rel, mode);
+      }
+    }
+    return out;
   }
 
   /**

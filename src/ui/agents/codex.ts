@@ -636,7 +636,12 @@ export function codexBackend(
   };
 }
 
+const standaloneCache = new Map<string, { at: number; value: boolean }>();
+const STANDALONE_CACHE_TTL_MS = 30_000;
+
 async function hasStandaloneRegistration(ctx: AgentStartContext): Promise<boolean> {
+  const cached = standaloneCache.get(ctx.cwd);
+  if (cached && Date.now() - cached.at < STANDALONE_CACHE_TTL_MS) return cached.value;
   try {
     const { stdout } = await exec('codex', ['mcp', 'list', '--json'], {
       cwd: ctx.cwd,
@@ -647,7 +652,9 @@ async function hasStandaloneRegistration(ctx: AgentStartContext): Promise<boolea
     });
     const servers: unknown = JSON.parse(stdout);
     if (Array.isArray(servers)) {
-      return servers.some((server: unknown) => object(server).name === TOOL_SERVER);
+      const value = servers.some((server: unknown) => object(server).name === TOOL_SERVER);
+      standaloneCache.set(ctx.cwd, { at: Date.now(), value });
+      return value;
     }
   } catch {
     // Codex diagnostics can include private MCP configuration.

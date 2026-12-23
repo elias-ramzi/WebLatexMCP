@@ -533,7 +533,7 @@ export class UiServer {
   private async doctorReport(): Promise<Record<string, unknown>> {
     const [r, agents] = await Promise.all([
       this.opts.backend.call('doctor', {}),
-      this.opts.chats.agentsState(),
+      this.opts.chats.agentsState(true),
     ]);
     if (r.isError) throw new HttpError(502, r.text || 'Could not run toolchain check.');
     return { ...(r.structured ?? {}), text: r.text, agents };
