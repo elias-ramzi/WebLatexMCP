@@ -386,7 +386,11 @@ describe.skipIf(!available)('label -> page against a real compile', () => {
     'resolves that deck by slide once the footline prints the slide number',
     async () => {
       const client = await compiled(
-        beamerPauseTex('\\setbeamertemplate{footline}{\\hfill\\insertpagenumber\\hspace{1em}}'),
+        // Use a beamercolorbox: in beamer 3.78 (TeX Live 2026) a bare footline drops its page
+        // number on \pause frames, leaving the neighbours without folios to corroborate the slide.
+        beamerPauseTex(
+          '\\setbeamertemplate{footline}{\\begin{beamercolorbox}[right,ht=2.5ex,dp=1ex]{footline}\\insertpagenumber\\hspace{1em}\\end{beamercolorbox}}',
+        ),
       );
       expect((await landed(client, 'fig:r')).page).toBe(4);
       expect((await landed(client, 'tab:t')).page).toBe(7);
