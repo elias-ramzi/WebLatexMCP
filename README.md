@@ -16,7 +16,7 @@
 &nbsp;
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](#license)
 
-**Works with** &nbsp; [![Claude](https://img.shields.io/badge/Claude-D97757?logo=anthropic&logoColor=white)](docs/install/desktop-extension.md) &nbsp; [![Antigravity](https://img.shields.io/badge/Antigravity-1C69FF?logo=googlegemini&logoColor=white)](docs/install/antigravity.md) &nbsp; [![Mistral Vibe](https://img.shields.io/badge/Mistral%20Vibe-FA520F?logo=mistralai&logoColor=white)](docs/install/mistral.md) &nbsp; [![Codex](assets/codex-badge.svg)](docs/install/codex.md)
+**Works with** &nbsp; [![Antigravity](https://img.shields.io/badge/Antigravity-1C69FF?logo=googlegemini&logoColor=white)](docs/install/antigravity.md) &nbsp; [![Mistral Vibe](https://img.shields.io/badge/Mistral%20Vibe-FA520F?logo=mistralai&logoColor=white)](docs/install/mistral.md) &nbsp; [![Codex](assets/codex-badge.svg)](docs/install/codex.md) &nbsp; [![Claude](https://img.shields.io/badge/Claude-D97757?logo=anthropic&logoColor=white)](docs/install/desktop-extension.md)
 
 </div>
 
@@ -24,7 +24,7 @@
 
 Organize every **Overleaf**, **GitHub**, or local paper in one local workspace:
 
-- **Chat beside your live PDF** with Claude, Antigravity, Mistral Vibe, or Codex.
+- **Chat beside your live PDF** with Antigravity, Mistral Vibe, Codex, or Claude.
 - **Co-edit LaTeX** in a multi-tab CodeMirror editor, live-merged with your agent's edits and synced both ways with **SyncTeX**.
 - **Choose your layout** — **Chat + PDF**, **LaTeX + PDF**, or all three panels together — and push only when you approve the diff.
 
@@ -79,7 +79,7 @@ Organize every **Overleaf**, **GitHub**, or local paper in one local workspace:
 
 ## Get started
 
-Copy and paste this into your agent (**Claude**, **Antigravity**, **Mistral Vibe**, or **Codex**):
+Copy and paste this into your agent (**Antigravity**, **Mistral Vibe**, **Codex**, or **Claude**):
 
 ```text
 Set up WebLatexMCP from https://github.com/elias-ramzi/WebLatexMCP
