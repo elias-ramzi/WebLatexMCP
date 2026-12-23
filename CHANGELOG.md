@@ -27,6 +27,16 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
   `codex mcp list --json` per `cwd` for 30 s; and `ui/js/chat.js` pauses `/api/chat` polling while
   the tab is hidden (resuming immediately on `visibilitychange`).
 
+- **Shrink `compile` lock scope, add per-host reference batch pacing, stream UI chat over SSE, and cache daemon guides.**
+  `compile` now releases `runExclusive` immediately after capturing build outputs, `.fls`/`.fdb_latexmk`
+  checks, surfaced PDF copy, and `pageCount`, running log parsing, snippet reads, link checks, and
+  formatting outside the lock; `search_references_batch` paces requests start-to-start per backend
+  host instead of sleeping 1 s unconditionally after every query (keeping failure backoff and all
+  safety caps); the web UI streams incremental `live-delta`, `live-reset`, `items`, and `state`
+  events over `GET /api/chat/stream` with automatic polling fallback; `loadSessionGuides` caches
+  guides and skills by `(dev, ino, size, mtimeNs, ctimeNs)`; and the proxy strips
+  `HEADER_CREDENTIALS`/`HEADER_CLIENT_ENV` from `GET /hold` and connection teardown `DELETE` requests.
+
 - **Shortened all 9 bundled skills (~60–70% smaller)** by removing repetitive prose and boilerplate
   while keeping every repo-specific contract, safety gate, `allowed-tools` list, and `/review-paper`
   ledger schema intact. Also fixed two stale notes: `summarize-paper` no longer claims `commit`

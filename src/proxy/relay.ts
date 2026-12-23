@@ -8,6 +8,7 @@ import {
   type JSONRPCMessage,
   type RequestId,
 } from '@modelcontextprotocol/server';
+import { HEADER_CLIENT_ENV, HEADER_CREDENTIALS } from '../daemon/sessionHeaders.js';
 
 /**
  * The stdio proxy's relay (docs/design/shared-server.md §9.1): JSON-RPC from the client's stdin to
@@ -126,16 +127,34 @@ async function holdConnection(
   }
 }
 
+/**
+ * Headers omitted from control requests (`GET /hold`, connection `DELETE`): neither endpoint calls
+ * `parseSessionHeaders`. `makeHttp` keeps the full header set because `initialize`,
+ * `server/discover`, `openModern` (including reopen after idle or restart), and replayed
+ * `initialize` all read them.
+ */
+const TRIMMED_CONTROL_HEADERS = new Set([HEADER_CREDENTIALS, HEADER_CLIENT_ENV]);
+
+function controlHeaders(headers: Record<string, string>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(headers)) {
+    if (TRIMMED_CONTROL_HEADERS.has(k.toLowerCase())) continue;
+    out[k] = v;
+  }
+  return out;
+}
+
 /** Relay until the client closes stdin (resolves) or the daemon is lost twice (rejects). */
 export async function runRelay(opts: RelayOptions): Promise<void> {
   const stdio = new StdioServerTransport(opts.stdin, opts.stdout);
+  const sessionControlHeaders = controlHeaders(opts.headers);
   let endpoint = opts.endpoint;
   /** Hold this connection on the current daemon until the returned controller aborts. */
   const startHold = (): AbortController => {
     const controller = new AbortController();
     void holdConnection(
       endpoint,
-      opts.headers,
+      sessionControlHeaders,
       controller.signal,
       opts.log,
       opts.isAlive,
@@ -278,7 +297,7 @@ export async function runRelay(opts: RelayOptions): Promise<void> {
       await http.terminateSession().catch(() => {});
       await fetch(endpoint.url, {
         method: 'DELETE',
-        headers: { ...opts.headers, authorization: `Bearer ${endpoint.token}` },
+        headers: { ...sessionControlHeaders, authorization: `Bearer ${endpoint.token}` },
         signal: AbortSignal.timeout(5_000),
       })
         .then((res) => res.body?.cancel())

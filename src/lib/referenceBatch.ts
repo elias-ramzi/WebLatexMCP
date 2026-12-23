@@ -13,9 +13,12 @@
  *
  * Three bounds, each with its reason:
  *
- *  1. **Spacing** ({@link BATCH_SPACING_MS}) between consecutive queries — the model's own think
- *     time used to space its calls out; a server loop has none, and back-to-back requests are what
- *     trips the limiters.
+ *  1. **Per-host spacing** ({@link BATCH_SPACING_MS}) between starts of requests to the same
+ *     backend host (`crossref`, `openalex`, `datacite`, …) — the model's own think time used to
+ *     space its calls out; a server loop has none, and back-to-back requests to one host are what
+ *     trips the limiters. Measuring start-to-start avoids sleeping after a slow response that
+ *     already spent the spacing window, and tracking per host avoids idle waits when switching
+ *     between distinct backends.
  *  2. **Backoff after a failure** ({@link BATCH_BACKOFF_MS}, 5 s → 10 s → 20 s, the figures the
  *     skill gives), and a stop after {@link BATCH_MAX_CONSECUTIVE_FAILURES} failures in a row:
  *     at that point the services are refusing us, and hammering on only lengthens the cooldown.
@@ -38,7 +41,7 @@ import type { ResolvedSearch } from '../services/referenceResolver.js';
 /** At most this many queries per call — the house figure for a capped list. */
 export const BATCH_MAX_QUERIES = 20;
 
-/** Pause between two queries when the previous one was answered. */
+/** Minimum start-to-start spacing between two requests to the same backend host. */
 export const BATCH_SPACING_MS = 1000;
 
 /**
@@ -99,6 +102,11 @@ export interface BatchDeps {
   redact(message: string): string;
   /** An error every query would meet identically, raised whole rather than reported per query. */
   isFatal(err: unknown): boolean;
+  /**
+   * Backend host the next query will try first (`crossref`, `openalex`, `datacite`, …).
+   * Optional: when omitted, spacing is measured against the last host observed in a response.
+   */
+  targetHost?(query: string, index: number): string | undefined;
 }
 
 /** Cuts `message` to {@link BATCH_MESSAGE_CAP} characters, marker included. */
@@ -116,6 +124,41 @@ export function pauseBefore(consecutiveFailures: number): number {
   return BATCH_BACKOFF_MS[index]!;
 }
 
+/**
+ * Remaining wait (ms) before starting a request to `host` so requests to the same host are spaced
+ * at least `spacingMs` apart start-to-start.
+ *
+ * Returns `spacingMs` when `host` is unknown (conservative fallback), `0` when `host` has not been
+ * queried yet in this batch, and `max(0, spacingMs - (now - last))` otherwise.
+ */
+export function remainingHostSpacing(
+  lastStartedByHost: ReadonlyMap<string, number>,
+  host: string | undefined,
+  now: number,
+  spacingMs: number = BATCH_SPACING_MS,
+): number {
+  if (host === undefined) return spacingMs;
+  const last = lastStartedByHost.get(host);
+  if (last === undefined) return 0;
+  return Math.max(0, spacingMs - (now - last));
+}
+
+function recordHostTimestamps(
+  lastStartedByHost: Map<string, number>,
+  found: ResolvedSearch,
+  requestStarted: number,
+  finishedAt: number,
+): void {
+  if (found.fallbackFrom) {
+    lastStartedByHost.set(found.fallbackFrom, requestStarted);
+    // The fallback backend started only after the first backend failed, so anchor at completion
+    // rather than `requestStarted` to avoid under-spacing a subsequent call to that host.
+    lastStartedByHost.set(found.source, Math.max(requestStarted, finishedAt));
+  } else {
+    lastStartedByHost.set(found.source, requestStarted);
+  }
+}
+
 /** Runs `queries` in order, one at a time, under the bounds described above. */
 export async function runReferenceBatch(
   queries: readonly string[],
@@ -123,26 +166,43 @@ export async function runReferenceBatch(
 ): Promise<BatchRun> {
   const started = deps.now();
   const items: BatchItem[] = [];
+  const lastStartedByHost = new Map<string, number>();
+  let lastObservedHost: string | undefined;
   let failuresInARow = 0;
   let stopped: BatchStop | undefined;
 
   for (const [index, query] of queries.entries()) {
+    let targetHost: string | undefined;
     if (index > 0) {
       if (failuresInARow >= BATCH_MAX_CONSECUTIVE_FAILURES) {
         stopped = 'failures';
         break;
       }
-      const pause = pauseBefore(failuresInARow);
+      targetHost = deps.targetHost?.(query, index);
+      const now = deps.now();
+      const pause =
+        failuresInARow > 0
+          ? pauseBefore(failuresInARow)
+          : remainingHostSpacing(lastStartedByHost, targetHost ?? lastObservedHost, now);
       // Judged before the pause, so a call never sleeps only to start nothing.
-      if (deps.now() - started + pause > BATCH_START_DEADLINE_MS) {
+      if (now - started + pause >= BATCH_START_DEADLINE_MS) {
         stopped = 'deadline';
         break;
       }
-      await deps.sleep(pause);
+      if (pause > 0) await deps.sleep(pause);
+    } else {
+      targetHost = deps.targetHost?.(query, index);
+    }
+
+    const requestStarted = deps.now();
+    if (targetHost !== undefined) {
+      lastStartedByHost.set(targetHost, requestStarted);
     }
 
     try {
       const found = await deps.search(query);
+      recordHostTimestamps(lastStartedByHost, found, requestStarted, deps.now());
+      lastObservedHost = found.source;
       items.push({
         query,
         status: 'ok',

@@ -724,6 +724,10 @@ async function serve(
       const handlerFor = (strip: boolean): ReturnType<typeof toNodeHandler> => {
         let node = handlers.get(strip);
         if (!node) {
+          // Intentionally construct a fresh `McpServer` per request (no pooling):
+          // `@modelcontextprotocol/server` v2's `createMcpHandler` calls `assertNotServing`, writes
+          // per-request protocol version / modern-only handlers / client identity from the envelope,
+          // replaces `server.onclose`, and closes the instance after the exchange.
           const mcp = createMcpHandler(
             () =>
               createServer(
