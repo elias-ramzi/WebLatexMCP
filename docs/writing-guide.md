@@ -71,8 +71,8 @@ where $\hat{x}_i$ is the reconstruction.
 
 - **Never hand-write or invent references.** Do not fabricate BibTeX entries or
   `\cite` keys for works you cannot verify. The only sanctioned way to add a
-  reference is the `add_citation` tool, which fetches the BibTeX from DBLP,
-  Crossref or OpenAlex server-side — use it when the author asks for a
+  reference is the `add_citation` tool, which fetches the BibTeX from Crossref
+  or OpenAlex server-side — use it when the author asks for a
   citation. If a passage seems to need a citation and you cannot find the work
   on any of these services, flag it for the author rather than guessing — a
   hallucinated reference is worse than a missing one.

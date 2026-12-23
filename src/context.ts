@@ -12,7 +12,7 @@ import { SyncTexService } from './services/synctex.js';
 import { locateQuoteInProject } from './lib/quoteLocate.js';
 import { CommentStore } from './services/commentStore.js';
 import { CredentialResolver } from './services/auth.js';
-import { DblpService } from './services/dblp.js';
+import { ArxivService } from './services/arxiv.js';
 import { CrossrefService } from './services/crossref.js';
 import { DataCiteService } from './services/datacite.js';
 import { OpenAlexService } from './services/openalex.js';
@@ -86,6 +86,8 @@ export interface AppContext {
    * substitution when one is unreachable) and must have exactly one home.
    */
   references: ReferenceResolver;
+  /** Direct arXiv preprint lookup for author-list verification — see `src/services/arxiv.ts`. */
+  arxiv: ArxivService;
   /** Local toolchain diagnostics — see `src/services/doctor.ts`. */
   doctor: DoctorService;
   /** Who else is working on a project right now — see `src/services/sessionRegistry.ts`. */
@@ -144,6 +146,7 @@ export interface SharedServices {
   synctex: SyncTexService;
   comments: CommentStore;
   references: ReferenceResolver;
+  arxiv: ArxivService;
   doctor: DoctorService;
   rewriteModes: RewriteModeStore;
   compileDefaults: CompileDefaultsStore;
@@ -363,7 +366,6 @@ export function createSharedServices(
     // OpenAlex offer a faster "polite pool" to identified clients; we never infer an address.
     references: new ReferenceResolver(
       {
-        dblp: new DblpService(),
         crossref: new CrossrefService(undefined, { contactEmail: config.contactEmail }),
         openalex: new OpenAlexService(undefined, { contactEmail: config.contactEmail }),
         // BibTeX by DOI for what DataCite registered (every arXiv DOI), which Crossref 404s.
@@ -378,6 +380,7 @@ export function createSharedServices(
         invalidSource: config.referenceSourceInvalid,
       },
     ),
+    arxiv: new ArxivService(undefined, { contactEmail: config.contactEmail }),
     doctor: new DoctorService(),
     rewriteModes: new RewriteModeStore(config.workspaceRoot),
     compileDefaults: new CompileDefaultsStore(config.workspaceRoot),
@@ -485,6 +488,7 @@ export function createSessionContext(
     comments: shared.comments,
     credentials,
     references: shared.references,
+    arxiv: shared.arxiv,
     doctor: shared.doctor,
     sessions,
     shadows,

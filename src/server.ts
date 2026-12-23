@@ -36,6 +36,7 @@ import { registerShelve, registerUnshelve, registerListShelves } from './tools/s
 import { registerResetToRemote } from './tools/resetToRemote.js';
 import { registerSearchReferences } from './tools/searchReferences.js';
 import { registerSearchReferencesBatch } from './tools/searchReferencesBatch.js';
+import { registerSearchArxiv } from './tools/searchArxiv.js';
 import { registerAddCitation } from './tools/addCitation.js';
 import { registerListReferences } from './tools/listReferences.js';
 import { registerCheckCitations } from './tools/checkCitations.js';
@@ -156,6 +157,7 @@ export function createServer(
   registerResetToRemote(server, ctx);
   registerSearchReferences(server, ctx);
   registerSearchReferencesBatch(server, ctx);
+  registerSearchArxiv(server, ctx);
   registerAddCitation(server, ctx);
   registerListReferences(server, ctx);
   registerCheckCitations(server, ctx);

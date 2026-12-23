@@ -1,17 +1,16 @@
 /**
  * Minimal client for the public Crossref REST API (https://api.crossref.org), used as a
- * bibliography backend alongside DBLP and OpenAlex.
+ * bibliography backend alongside OpenAlex.
  *
  * `search` queries the works endpoint; `fetchBibtex` pulls Crossref's own BibTeX
  * transform for a DOI. Keeping the fetch injectable lets unit tests feed canned
- * responses with no network. As with `DblpService`, `fetchBibtex` is a sanctioned path
+ * responses with no network. `fetchBibtex` is a sanctioned path
  * into a user's `.bib`, so the entry text it returns must always be the service's own
  * bytes, never something this client reformats or synthesizes.
  *
  * Crossref *asks* clients to identify themselves (https://api.crossref.org, "polite
  * pool") — this is an honest identification the service documents and rewards with
- * better service, not a spoofed User-Agent meant to defeat a bot wall the way DBLP's
- * anti-bot challenge would need defeating. Every request carries a `User-Agent` naming
+ * better service. Every request carries a `User-Agent` naming
  * this project and, when a contact email is configured, a `mailto` on both the header
  * and the query string.
  */
@@ -221,7 +220,7 @@ export class CrossrefService implements ReferenceBackend {
         hits.push({
           key,
           source: this.id,
-          // Crossref does not append a trailing "." the way DBLP does — nothing to strip here.
+          // Crossref does not append a trailing "." — nothing to strip here.
           title: item.title?.[0] ?? '',
           authors: authorNames(item.author),
           year: extractYear(item.issued),

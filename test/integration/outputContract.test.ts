@@ -64,7 +64,7 @@ import { GitService } from '../../src/services/gitService.js';
 import { ProjectRegistry } from '../../src/services/projectRegistry.js';
 import { CompilerResolver } from '../../src/services/compilerResolver.js';
 import { ReferenceResolver } from '../../src/services/referenceResolver.js';
-import { DblpService } from '../../src/services/dblp.js';
+import { ArxivService } from '../../src/services/arxiv.js';
 import { CrossrefService } from '../../src/services/crossref.js';
 import { OpenAlexService } from '../../src/services/openalex.js';
 import { DataCiteService } from '../../src/services/datacite.js';
@@ -732,43 +732,6 @@ const SHARED_BIB = [
   '',
 ].join('\n');
 
-const DBLP_SEARCH_JSON = JSON.stringify({
-  result: {
-    hits: {
-      hit: [
-        {
-          info: {
-            key: 'conf/cvpr/HeZRS16',
-            title: 'Deep Residual Learning for Image Recognition.',
-            year: '2016',
-            venue: 'CVPR',
-            type: 'Conference and Workshop Papers',
-            doi: '10.1109/CVPR.2016.90',
-            url: 'https://dblp.org/rec/conf/cvpr/HeZRS16',
-            authors: {
-              author: [
-                { '@pid': '1', text: 'Kaiming He' },
-                { '@pid': '2', text: 'Xiangyu Zhang' },
-              ],
-            },
-          },
-        },
-      ],
-    },
-  },
-});
-
-const DBLP_BIBTEX = [
-  '@inproceedings{DBLP:conf/cvpr/HeZRS16,',
-  '  author    = {Kaiming He and Xiangyu Zhang},',
-  '  title     = {Deep Residual Learning for Image Recognition},',
-  '  booktitle = {CVPR},',
-  '  year      = {2016},',
-  '  doi       = {10.1109/CVPR.2016.90}',
-  '}',
-  '',
-].join('\n');
-
 const CROSSREF_SEARCH_JSON = JSON.stringify({
   message: {
     items: [
@@ -845,7 +808,7 @@ function unreachable(): FetchResponse {
  * Each service gets its own stub, so nothing has to disambiguate one backend's `/works` from
  * another's, and an unexpected URL fails loudly rather than being answered by the wrong canned body.
  */
-function stubbedReferences(opts: { dblpDown?: boolean } = {}): ReferenceResolver {
+function stubbedReferences(opts: { crossrefDown?: boolean } = {}): ReferenceResolver {
   const route =
     (name: string, table: Array<[string, string]>): FetchLike =>
     async (url: string) => {
@@ -854,23 +817,20 @@ function stubbedReferences(opts: { dblpDown?: boolean } = {}): ReferenceResolver
       return okBody(match[1]);
     };
   return new ReferenceResolver({
-    dblp: new DblpService(
-      opts.dblpDown
-        ? async () => unreachable()
-        : route('DBLP', [
-            ['/search/publ/api', DBLP_SEARCH_JSON],
-            ['/rec/', DBLP_BIBTEX],
-          ]),
-    ),
     crossref: new CrossrefService(
-      route('Crossref', [
-        ['/transform', CROSSREF_BIBTEX],
-        ['/works?', CROSSREF_SEARCH_JSON],
-      ]),
+      opts.crossrefDown
+        ? async () => unreachable()
+        : route('Crossref', [
+            ['/transform', CROSSREF_BIBTEX],
+            ['/works?', CROSSREF_SEARCH_JSON],
+          ]),
     ),
     openalex: new OpenAlexService(
       route('OpenAlex', [
-        ['/works?search=', '{"results":[]}'],
+        [
+          '/works?search=',
+          '{"results":[{"id":"https://openalex.org/W2194775991","display_name":"Deep Residual Learning for Image Recognition","authorships":[{"author":{"display_name":"Kaiming He"}}],"publication_year":2016,"doi":"https://doi.org/10.1109/cvpr.2016.90"}]}',
+        ],
         ['/works/W', OPENALEX_WORK_JSON],
       ]),
     ),
@@ -969,55 +929,89 @@ describe('output contract: the bibliography tools', () => {
 
     const pinned = await auditCall(client, 'search_references', {
       query: 'deep residual learning',
-      source: 'dblp',
+      source: 'crossref',
     });
 
-    expect(pinned.source).toBe('dblp');
+    expect(pinned.source).toBe('crossref');
     const hits = pinned.results as Array<Record<string, unknown>>;
     expect(hits).toHaveLength(1);
-    // Every optional field of `hitSchema` populated by the canned record, so none of them is
-    // "declared but never seen" here.
     expect(hits[0]).toMatchObject({
-      key: 'dblp:conf/cvpr/HeZRS16',
-      source: 'dblp',
+      key: 'crossref:10.1109/cvpr.2016.90',
+      source: 'crossref',
       year: 2016,
-      venue: 'CVPR',
-      doi: '10.1109/CVPR.2016.90',
+      doi: '10.1109/cvpr.2016.90',
     });
     expect(pinned.fallbackFrom).toBeUndefined();
     expect(pinned.hint).toBeUndefined();
 
-    // Unpinned with DBLP unreachable: Crossref answers, and the two substitution-only keys
+    // Unpinned with Crossref unreachable: OpenAlex answers, and the two substitution-only keys
     // (`fallbackFrom`, `hint`) are the ones a pinned call never emits.
-    ctx.references = stubbedReferences({ dblpDown: true });
+    ctx.references = stubbedReferences({ crossrefDown: true });
     const swapped = await auditCall(client, 'search_references', {
       query: 'deep residual learning',
     });
 
-    expect(swapped.source).toBe('crossref');
-    expect(swapped.fallbackFrom).toBe('dblp');
+    expect(swapped.source).toBe('openalex');
+    expect(swapped.fallbackFrom).toBe('crossref');
     expect(swapped.hint).toBeTypeOf('string');
+  });
+
+  it('search_arxiv publishes every key it returns', async () => {
+    const { client, ctx } = await localHarness();
+    ctx.arxiv = new ArxivService(async () =>
+      okBody(`<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:arxiv="http://arxiv.org/schemas/atom">
+  <entry>
+    <id>http://arxiv.org/abs/1706.03762v7</id>
+    <updated>2023-08-02T00:41:18Z</updated>
+    <published>2017-06-12T17:57:34Z</published>
+    <title>Attention Is All You Need</title>
+    <author><name>Ashish Vaswani</name></author>
+    <arxiv:comment>NeurIPS 2017</arxiv:comment>
+    <arxiv:journal_ref>NeurIPS 2017</arxiv:journal_ref>
+    <arxiv:doi>10.48550/arXiv.1706.03762</arxiv:doi>
+    <arxiv:primary_category term="cs.CL"/>
+  </entry>
+</feed>`),
+    );
+    const out = await auditCall(client, 'search_arxiv', { query: '1706.03762' });
+    expect(out.count).toBe(1);
+    const results = out.results as Array<Record<string, unknown>>;
+    expect(results[0]).toMatchObject({
+      arxivId: '1706.03762',
+      version: 7,
+      title: 'Attention Is All You Need',
+      authors: ['Ashish Vaswani'],
+      year: 2017,
+      published: '2017-06-12',
+      updated: '2023-08-02',
+      primaryCategory: 'cs.CL',
+      journalRef: 'NeurIPS 2017',
+      comment: 'NeurIPS 2017',
+      doi: '10.48550/arXiv.1706.03762',
+      url: 'https://arxiv.org/abs/1706.03762v7',
+    });
   });
 
   it('search_references_batch publishes every key it returns, answered and failed', async () => {
     const { client, ctx } = await localHarness();
 
-    // Unpinned with DBLP unreachable: both queries answered by Crossref, so the per-item
+    // Unpinned with Crossref unreachable: both queries answered by OpenAlex, so the per-item
     // substitution keys (`fallbackFrom`, `hint`) are populated.
-    ctx.references = stubbedReferences({ dblpDown: true });
+    ctx.references = stubbedReferences({ crossrefDown: true });
     const swapped = await auditCall(client, 'search_references_batch', {
       queries: ['deep residual learning', 'residual networks he'],
     });
     expect(swapped).toMatchObject({ queries: 2, searched: 2, failed: 0, notRun: 0 });
     const items = swapped.items as Array<Record<string, unknown>>;
-    expect(items[0]).toMatchObject({ status: 'ok', source: 'crossref', fallbackFrom: 'dblp' });
+    expect(items[0]).toMatchObject({ status: 'ok', source: 'openalex', fallbackFrom: 'crossref' });
     expect(items[0]!.hint).toBeTypeOf('string');
     expect((items[0]!.results as unknown[]).length).toBeGreaterThan(0);
 
     // Pinned to the unreachable backend: the query fails on its own, reported in `error`.
     const failed = await auditCall(client, 'search_references_batch', {
       queries: ['deep residual learning'],
-      source: 'dblp',
+      source: 'crossref',
     });
     expect(failed).toMatchObject({ searched: 0, failed: 1 });
     const failedItems = failed.items as Array<Record<string, unknown>>;
@@ -1061,19 +1055,19 @@ describe('output contract: the bibliography tools', () => {
 
     const added = await auditCall(client, 'add_citation', {
       project: 'demo',
-      key: 'dblp:conf/cvpr/HeZRS16',
+      key: 'crossref:10.1109/cvpr.2016.90',
     });
 
     expect(added).toMatchObject({ path: 'refs.bib', added: true, alreadyPresent: false });
-    expect(added.source).toBe('dblp');
+    expect(added.source).toBe('crossref');
     expect(added.via).toBeUndefined();
-    expect(String(added.diff)).toContain('HeZRS16');
+    expect(String(added.diff)).toContain('He_2016');
     expect(added.line).toBeGreaterThan(1);
 
     // The already-present branch: same key set, different values, and a `diff` of ''.
     const again = await auditCall(client, 'add_citation', {
       project: 'demo',
-      key: 'dblp:conf/cvpr/HeZRS16',
+      key: 'crossref:10.1109/cvpr.2016.90',
     });
     expect(again).toMatchObject({ added: false, alreadyPresent: true, diff: '' });
 
@@ -1083,7 +1077,12 @@ describe('output contract: the bibliography tools', () => {
       project: 'demo',
       key: 'openalex:W2194775991',
     });
-    expect(bridged).toMatchObject({ added: true, source: 'openalex', via: 'crossref' });
+    expect(bridged).toMatchObject({
+      added: false,
+      alreadyPresent: true,
+      source: 'openalex',
+      via: 'crossref',
+    });
 
     // An arXiv DOI is fetched from DataCite, its registrar; its URL-shaped cite key is reported.
     const arxiv = await auditCall(client, 'add_citation', {
@@ -1113,7 +1112,7 @@ describe('output contract: the bibliography tools', () => {
     // add_citation's profileRemoved is emitted only when the profile removed something.
     const added = await auditCall(client, 'add_citation', {
       project: 'demo',
-      key: 'dblp:conf/cvpr/HeZRS16',
+      key: 'crossref:10.1109/cvpr.2016.90',
     });
     expect(added.profileRemoved).toEqual(['doi']);
     expect(String(added.bibtex)).not.toContain('doi');

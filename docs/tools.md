@@ -429,7 +429,7 @@ more — while Unicode letters, spaces and punctuation are fine: `thesis`, `pape
 [Configuration → Project ids](configuration.md#project-ids) for all of it), and both refuse a
 directory another project already uses.
 
-## Citations via DBLP, Crossref or OpenAlex
+## Citations via Crossref, OpenAlex, and arXiv
 
 References are added through a verified path, never hand-written. `.bib` files are **protected**:
 `write_file`, `edit_file`, and `delete_file` refuse a `.bib` target unless you pass `confirmBibEdit: true`
@@ -440,17 +440,21 @@ set the flag only after you approve a manual change (removing or fixing an entry
 
 To add a reference, use the two-step flow:
 
-1. `search_references` queries an external bibliography — [DBLP](https://dblp.org/faq/How+to+use+the+dblp+search+API.html),
-   [Crossref](https://api.crossref.org) or [OpenAlex](https://api.openalex.org) — and returns
-   candidates, each with a namespaced record `key` (`dblp:conf/cvpr/HeZRS16`,
-   `crossref:10.1109/CVPR.2016.90`, `openalex:W2194775991`). The result's `source` names the backend
-   that answered; pass `source:` to pin one.
+1. `search_references` queries an external bibliography — [Crossref](https://api.crossref.org) or
+   [OpenAlex](https://api.openalex.org) — and returns candidates, each with a namespaced record
+   `key` (`crossref:10.1109/CVPR.2016.90`, `openalex:W2194775991`). The result's `source` names the
+   backend that answered; pass `source:` to pin one.
    To check many papers at once — a whole bibliography — `search_references_batch` takes up to 20
    queries and runs them server-side, one at a time and paced, reporting each query's own outcome.
-2. `add_citation` takes that key, **re-fetches the canonical BibTeX from that service server-side**,
-   and appends it to the project's `.bib` (deduplicated by cite key — re-adding is a no-op). Because
-   the entry text comes from the service and not the model, citations are verifiable rather than
-   invented. With one `.bib` in the project it's chosen automatically; otherwise pass `bibFile`.
+2. `search_arxiv` queries [arXiv](https://export.arxiv.org/api/query) directly by title/keywords or
+   arXiv id as a separate stream for verifying **complete author lists** (plus submission dates,
+   comments, and any `journal_ref` or DOI recorded on arXiv). It is read-only and does not return
+   BibTeX or a record key for `add_citation`.
+3. `add_citation` takes a `search_references` key, **re-fetches the canonical BibTeX from that
+   service server-side**, and appends it to the project's `.bib` (deduplicated by cite key —
+   re-adding is a no-op). Because the entry text comes from the service and not the model, citations
+   are verifiable rather than invented. With one `.bib` in the project it's chosen automatically;
+   otherwise pass `bibFile`.
 
 The key decides which service is asked, so a key always goes back to whoever issued it. OpenAlex
 publishes no BibTeX of its own: an `openalex:` key is resolved to its DOI and the entry fetched from
@@ -460,8 +464,8 @@ covered in [Reference backend](configuration.md#reference-backend).
 
 ### Citation field profile
 
-DBLP and Crossref return the same kind of paper in different shapes: Crossref's entries carry
-`publisher`, `month`, `issn`, `url`; DBLP's carry `bibsource`, `timestamp`, `biburl`. A project can
+Crossref and DataCite return entries in different shapes: Crossref's entries carry `publisher`,
+`month`, `issn`, `url`; DataCite's use URL cite keys. A project can
 say once which fields its bibliography keeps, with `set_citation_profile`:
 
 ```json
@@ -666,7 +670,7 @@ back.
 
 Both are read-only and neither touches git, so they work on a [local project](#local-in-place-projects)
 with no remote at all. The [`/verify-citations` skill](skills.md) drives them, then checks each entry
-against DBLP, Crossref or OpenAlex.
+against Crossref, OpenAlex, and arXiv.
 
 ### A bibliography in another project
 

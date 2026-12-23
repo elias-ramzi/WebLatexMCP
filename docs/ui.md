@@ -220,7 +220,7 @@ You and Claude can work on the same file at once:
 - **One commit carries both.** What you type here counts as the changes of this paper's chat, so "commit
   and push" takes your edits with Claude's, whether Claude was running when you made them or not.
 
-Bibliographies are read-only here (ask Claude for a reference, so that it comes from DBLP or Crossref),
+Bibliographies are read-only here (ask Claude for a reference, so that it comes from Crossref or OpenAlex),
 and so is a file that is not UTF-8. The tab needs a shared server of this version or later: while an
 older one runs, it says so.
 

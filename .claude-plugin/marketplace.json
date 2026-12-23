@@ -19,7 +19,7 @@
       "homepage": "https://github.com/elias-ramzi/WebLatexMCP",
       "repository": "https://github.com/elias-ramzi/WebLatexMCP",
       "license": "MIT",
-      "keywords": ["latex", "overleaf", "mcp", "bibliography", "dblp", "arxiv"]
+      "keywords": ["latex", "overleaf", "mcp", "bibliography", "crossref", "openalex", "arxiv"]
     }
   ]
 }

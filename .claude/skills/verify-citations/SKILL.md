@@ -1,20 +1,24 @@
 ---
 name: verify-citations
-description: Verify the references of a document against DBLP, Crossref and OpenAlex — check each one's title, authors, venue (handling abbreviations like CVPR/NeurIPS), and publication year, flag anything doubtful for the user, write an audit report you can open (kept out of git through the repository's local .git/info/exclude, never committed), and optionally annotate the entries you confirmed. Works whatever shape the bibliography has — a BibTeX .bib, a LaTeX thebibliography, or a reference list written as prose in a markdown or plain-text document — and whether the document is on a git remote (Overleaf, GitHub) or is just a directory on this machine with no remote at all. Use when the user asks to "verify", "check", "audit", or "validate" the citations / bibliography / references of a paper, proposal, or draft. Read-only for the bibliography by default (the report is a separate local file, never pushed); never changes it without explicit permission. Operates on projects served by the web-latex-mcp MCP server.
+description: Verify a document's references across Crossref and OpenAlex (search_references: venues, years, DOIs, BibTeX) plus arXiv (search_arxiv: complete author lists), flag discrepancies, write a local audit report (git-excluded, never committed), and optionally annotate confirmed entries. Works for .bib, thebibliography, or prose lists, on git remotes or local directories. Use when asked to "verify", "check", "audit", or "validate" citations or references. Read-only for the bibliography by default; never changes it without explicit permission. Operates on projects served by web-latex-mcp.
 project: optional
 ---
 
-# Verify a document's references against DBLP, Crossref and OpenAlex
+# Verify a document's references across Crossref, OpenAlex, and arXiv
 
-Audit the references a document actually carries against a **bibliography service** — DBLP,
-Crossref or OpenAlex, reached through the `web-latex-mcp` MCP tools' `search_references` /
-`add_citation` — and surface anything that doesn't line up. Left unpinned, `search_references`
-tries DBLP first, then Crossref, then OpenAlex, substituting one that cannot be reached (dblp.org
-in particular currently sits behind an anti-bot proof-of-work wall, so a DBLP attempt may simply
-fail — this fallback exists for exactly that case). The result always says which backend actually
-answered (`source`), and, only on a substitution, which one it stood in for (`fallbackFrom`) and
-why (`hint`). For each reference you compare four fields against the canonical record the
-answering service returns:
+Audit the references a document actually carries using **two complementary streams**:
+
+- **Published venues, DOIs, and BibTeX** — Crossref or OpenAlex, reached through `search_references` /
+  `search_references_batch` / `add_citation`. Left unpinned, `search_references` tries Crossref
+  first, then OpenAlex, substituting one that cannot be reached. The result always says which
+  backend actually answered (`source`), and, only on a substitution, which one it stood in for
+  (`fallbackFrom`) and why (`hint`).
+- **Complete author lists** — arXiv, reached through `search_arxiv`. Preprints come straight from
+  the authors and are a strong cross-check for missing, misspelled, or truncated author names, even
+  when a venue is missing or outdated. `search_arxiv` does not return BibTeX or a record key for
+  `add_citation`; use `search_references` + `add_citation` for canonical `.bib` entries.
+
+For each reference you compare four fields against the confirming records:
 
 1. **Title** of the paper.
 2. **Authors** — the **complete** author list. A citation must name **every** author; a reference that
@@ -62,7 +66,7 @@ bibliography is not.
 Writing the **audit report** (see _The audit report_) is not a bibliography write and is exempt: it's
 a single file that never touches the document and is never pushed.
 
-**Verification comes from the bibliography service that answered — DBLP, Crossref or OpenAlex —
+**Verification comes from the services that answered — Crossref, OpenAlex, or arXiv —
 never from your own memory.** Do not "confirm" a reference from what you think you know about the
 paper — only an actual match from one of these services counts. If none of them can confirm it,
 it's unverified, and you say so. (An entry a service couldn't be _reached_ to check is a different
@@ -135,14 +139,17 @@ Run in order. Stop and report if a step fails.
    cut to keep the result deliverable; re-check that entry alone with `search_references` if the
    kept hits don't settle it. A single `search_references` call is still right for one entry or a
    re-check. Either way, leave `source` unset so the server tries
-   DBLP, then Crossref, then OpenAlex on its own, substituting one that can't be reached. For a
+   Crossref, then OpenAlex on its own, substituting one that can't be reached. For a
    `prose` or `bibitem` entry whose `title` came back empty, build the query from `raw` — pick the
    distinctive noun phrase and a surname yourself. Keep `maxResults` small (the batch defaults to 3;
    5–8 at most). Note which backend answered each query (`source` — you need it for the report) and,
-   if it substituted for one that was unreachable, `fallbackFrom`/`hint`. Classify each result (see
+   if it substituted for one that was unreachable, `fallbackFrom`/`hint`. Cross-check author lists
+   with `search_arxiv` (one paper at a time, leaving a brief pause between calls) whenever an entry
+   has an `arxivId`, a truncated/doubtful author list, or isn't matched cleanly by Crossref/OpenAlex.
+   Classify each result (see
    _Classifying a match_ and, for a zero-hit answer or a failed query, _Handling "not found" vs.
    "couldn't check"_). **Never run two batches, or a batch and other lookups, at the same time** (see
-   _Pace bibliography-service requests_ — all three services rate-limit hard): one batch, awaited,
+   _Pace bibliography-service requests_ — these services rate-limit hard): one batch, awaited,
    then the next.
 
 6. **Triage, don't interrogate.** Entries that match confidently need no questions — just count them.
@@ -233,11 +240,11 @@ year.
 
 ## Pace bibliography-service requests
 
-DBLP, Crossref and OpenAlex are all free public APIs and **rate-limit aggressively**. Firing many
-`search_references` calls at once (or in big parallel batches) gets you `429 Too Many Requests` and
+Crossref, OpenAlex, and arXiv are all free public APIs and **rate-limit aggressively**. Firing many
+`search_references` or `search_arxiv` calls at once (or in big parallel batches) gets you `429 Too Many Requests` and
 timeouts on whichever one you're hitting, which is slower overall than going steadily — you end up
-waiting out cooldowns. This applies whether a given call lands on DBLP, Crossref, or OpenAlex — the
-server may substitute between them per entry, but your calling discipline stays the same. Lessons
+waiting out cooldowns. This applies whether a given call lands on Crossref, OpenAlex, or arXiv — the
+server may substitute between Crossref and OpenAlex per entry, but your calling discipline stays the same. Lessons
 from real runs:
 
 - **Let `search_references_batch` do the pacing.** It sends the lookups strictly one after another,
@@ -276,8 +283,8 @@ entry.
   several candidate records are equally plausible. Escalate to the user.
 - **Not found** — the service answered (zero matching hits), so this is a real negative — see
   _Handling "not found" vs. "couldn't check"_ below for when to retry before reporting it as such. Note
-  that some legitimate references (books, tech reports, standards, very new or niche work, or anything
-  outside DBLP's computer-science scope) simply aren't indexed by any of the three — "not found" means
+  that some legitimate references (books, tech reports, standards, very new or niche work) simply
+  aren't indexed by Crossref or OpenAlex — "not found" means
   "no service can confirm it", not "it's wrong". For a **prose** entry, rule out a parsing problem
   first: re-read `raw` and re-query before calling it not-found.
 - **Couldn't check** — `search_references` itself failed rather than answering (every backend in the
@@ -289,21 +296,18 @@ of asking is a question; the cost of a false "verified" is a citation error ship
 
 ## Handling "not found" vs. "couldn't check"
 
-With three backends, a lookup can come back empty-handed in two very different ways, and conflating
+With two `search_references` backends (plus `search_arxiv` for author lists), a lookup can come back empty-handed in two very different ways, and conflating
 them mis-reports good references as doubtful:
 
 - **The service answered, and found nothing.** `search_references` returned normally, with `source`
   naming the backend that actually looked and `results` empty (or none of the hits matching). This is
-  a **real negative** — but also worth a second look before you write it off: DBLP indexes computer
-  science only, so a zero-hit answer with `source: "dblp"` is not yet evidence for a paper outside CS.
-  Retry once, pinned to `source: "crossref"` (the broadest coverage of the three), before calling it
-  not found. Only once the backends you've reasonably tried each come back empty does "not found"
-  stand.
+  a **real negative** — worth a second look on the other backend (`source: "openalex"` or
+  `source: "crossref"`) and on `search_arxiv` before calling it not found. Only once the services
+  you've reasonably tried each come back empty does "not found" stand.
 - **No service could be reached.** The `search_references` call itself threw — every backend in the
   default order failed (`BackendUnavailableError`-style refusal), or a backend you pinned was down. **This is not an answer about the
   reference at all** — it is an infrastructure hiccup, and reporting it as "unverified" or "not found"
-  would flag a perfectly good citation because a service was slow or down (dblp.org's anti-bot wall is
-  the case this is most likely to happen for). Back off and retry (see _Pace bibliography-service
+  would flag a perfectly good citation because a service was slow or down. Back off and retry (see _Pace bibliography-service
   requests_); if it still fails after retries, tell the user the lookup infrastructure was unreachable
   for this entry and leave it **unclassified** in the report — neither "verified" nor "not found".
 - **The server refused before searching.** If the message names `WEB_LATEX_MCP_REFERENCE_SOURCE`
@@ -313,7 +317,7 @@ them mis-reports good references as doubtful:
   (a per-call pin still works) or stop and tell the user to fix or unset that variable.
 
 Only pin `source` deliberately: for a retry after a genuine zero-hit answer, or when the user asks for
-one backend by name. The default, unpinned call is what lets the DBLP → Crossref → OpenAlex fallback
+one backend by name. The default, unpinned call is what lets the Crossref → OpenAlex fallback
 run at all — pinning it on every call would throw that safety net away, which is why the skill's
 default procedure never does.
 
@@ -343,9 +347,9 @@ many). Make the discrepancy obvious. For each, show:
   entry, the `raw` line, since that is what the user will recognize;
 - the **candidate record(s)**, from whichever service answered: title, authors, venue, year, the
   record key, and which service it's from (`source`) — or "no match found on <the service(s) tried>";
-- a one-line statement of **what differs** (e.g. "the draft says 2019, DBLP says 2020"; "the reference
+- a one-line statement of **what differs** (e.g. "the draft says 2019, Crossref says 2020"; "the reference
   cites the arXiv preprint; Crossref has the CVPR 2021 version"; "author _J. Smith_ not on the
-  record"; "the author list is truncated with `and others` — OpenAlex lists all 7, paste them in").
+  arXiv record"; "the author list is truncated with `and others` — OpenAlex lists all 7, paste them in").
 
 Offer concrete choices, e.g. _Accept as-is (mark verified)_ · _Leave unverified / flag it_ · _Update
 the entry from \<service\> (I'll need your go-ahead to edit it)_. Only act on what the user picks. If
@@ -371,7 +375,7 @@ their explicit yes:
 record key you matched (so it also names which service confirmed it):
 
 ```bibtex
-% verified-by-claude: dblp:conf/cvpr/HeZRS16 on 2026-06-24
+% verified-by-claude: crossref:10.1109/CVPR.2016.90 on 2026-06-24
 @inproceedings{he2016deep,
   ...
 }
@@ -390,8 +394,8 @@ record key you matched (so it also names which service confirmed it):
 Do **not** annotate a markdown reference list: leave the document alone and let the audit report carry
 the record. Say so rather than inventing a marker.
 
-Common to all: include the namespaced record key you matched (e.g. `dblp:conf/cvpr/HeZRS16`,
-`crossref:10.1109/CVPR.2016.90`, `openalex:W2194775991`) and today's date, so the annotation is
+Common to all: include the namespaced record key you matched (e.g. `crossref:10.1109/CVPR.2016.90`,
+`openalex:W2194775991`) and today's date (plus the arXiv id if you cross-checked authors there), so the annotation is
 auditable and names which service confirmed the entry. It is **idempotent** — an entry that already
 has a `verified-by-claude:` line is left alone, which is what makes re-runs cheap. Only annotate
 **confident matches** (or entries the user explicitly accepted). Never annotate something still in
@@ -468,8 +472,8 @@ through the server. Don't claim it's excluded unless the `git` command above act
 
 A header marker, then the totals and the per-entry findings (derive every row from the comparisons
 you made against whichever service answered — the same evidence you showed inline). Record **which
-service confirmed or was checked against** for every entry — a Crossref confirmation and a DBLP one
-are different evidence, and the reader should be able to tell them apart:
+service confirmed or was checked against** for every entry — a Crossref confirmation, an OpenAlex
+one, and an arXiv author check are different evidence, and the reader should be able to tell them apart:
 
 ```markdown
 <!--
@@ -491,22 +495,22 @@ Generated: 2026-07-16 · Source: ref.bib (bibtex) · Scope: only-cited
 
 | reference  | field   | as written             | confirmed record | source   | resolution      |
 | ---------- | ------- | ---------------------- | ---------------- | -------- | --------------- |
-| he2016deep | year    | 2015                   | 2016             | dblp     | user fixed      |
-| vaswani17  | authors | truncated `and others` | 8 authors listed | crossref | left unverified |
+| he2016deep | year    | 2015                   | 2016             | crossref | user fixed      |
+| vaswani17  | authors | truncated `and others` | 8 authors listed | arxiv    | left unverified |
 
 ## Not found
 
-- `key` — title — checked against dblp, crossref (books, tech reports, standards, or very new /
-  non-CS work may simply be unindexed by any of the three)
+- `key` — title — checked against crossref, openalex, arxiv (books, tech reports, standards, or very new
+  work may simply be unindexed)
 
 ## Could not check (service unreachable)
 
-- `key` — title — dblp and crossref were unreachable when checked; this is not a finding about the
+- `key` — title — crossref and openalex were unreachable when checked; this is not a finding about the
   reference, just an unresolved lookup — retry the audit later to fill it in
 
 ## Verified
 
-- `key` — matched `dblp:conf/cvpr/HeZRS16` (list them, or just the count and a source breakdown —
+- `key` — matched `crossref:10.1109/CVPR.2016.90` (list them, or just the count and a source breakdown —
   the user's preference)
 ```
 

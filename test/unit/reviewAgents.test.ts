@@ -57,6 +57,7 @@ const READ_ONLY_TOOLS = new Set([
     'list_references',
     'check_citations',
     'search_references',
+    'search_arxiv',
   ].flatMap(serverTool),
 ]);
 

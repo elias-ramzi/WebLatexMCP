@@ -11,6 +11,25 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
 
 ### Added
 
+- **`search_arxiv` tool.** Look up papers directly on arXiv (`export.arxiv.org`) by title/keywords
+  or arXiv id to retrieve their complete author list, submission date, comments, and any
+  `journal_ref` or DOI recorded by the authors. Designed as a separate author-verification stream
+  alongside `search_references` (Crossref / OpenAlex), which handles published venues, DOIs, and
+  canonical BibTeX via `add_citation`.
+
+### Changed
+
+- Softened the citation verification claim in `README.md` to say citations can be checked across
+  arXiv, Crossref, and OpenAlex to help reduce hallucinations (instead of "never hallucinated").
+
+### Removed
+
+- **DBLP backend.** Removed `DblpService` (`src/services/dblp.ts`), the `dblp` source id, bare DBLP
+  key parsing, and `dblp.org` URL handling now that DBLP sits behind an anti-bot proof-of-work wall.
+  `search_references` defaults to Crossref → OpenAlex.
+
+### Added
+
 - **Web UI skills for every agent.** Bundled skills are loaded immediately in `/api/commands`
   (before any agent turn), displayed as clickable **Skills** quick-action chips on empty paper
   chats and badged in the `/` picker, and expanded uniformly for Claude, Gemini, Mistral, and

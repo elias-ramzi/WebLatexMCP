@@ -14,8 +14,8 @@
  * 1. **A failure substitutes; an answer does not.** Only `BackendUnavailableError` — transport
  *    failure, non-OK status, bot-challenge body, unparseable JSON — lets the resolver try the
  *    next backend. A search that succeeds with zero hits is an *answer*: it is returned as-is.
- *    Falling through on an empty result would silently turn "DBLP has never heard of this" into
- *    "here is something Crossref found instead", which is a different claim than the caller made.
+ *    Falling through on an empty result would silently turn "Crossref has never heard of this" into
+ *    "here is something OpenAlex found instead", which is a different claim than the caller made.
  *
  * 2. **A configured value that names no backend refuses; it does not fall back.**
  *    `parseReferenceSource` no longer throws on a typo — the setting governs this one tool, and
@@ -50,12 +50,12 @@ import type { ReferenceSourceId } from '../lib/referenceKey.js';
 /**
  * The order an unchosen default tries backends in.
  *
- * DBLP first: this server exists for LaTeX papers, and DBLP's computer-science metadata and
- * cite keys are the best match for that. Crossref second: the broadest coverage, and the only
- * backend besides DBLP that serves BibTeX directly. OpenAlex last — it serves no BibTeX at all,
- * so adding one of its records costs an extra DOI hop through Crossref.
+ * Crossref first: the broadest coverage, and the only search backend that serves BibTeX directly
+ * (with DataCite serving BibTeX for arXiv DOIs and other DOIs Crossref does not hold). OpenAlex
+ * last — it serves no BibTeX at all, so adding one of its records costs an extra DOI hop through
+ * Crossref or DataCite.
  */
-export const DEFAULT_SOURCE_ORDER: readonly ReferenceSourceId[] = ['dblp', 'crossref', 'openalex'];
+export const DEFAULT_SOURCE_ORDER: readonly ReferenceSourceId[] = ['crossref', 'openalex'];
 
 export interface ResolvedSearch {
   hits: ReferenceHit[];
@@ -177,7 +177,6 @@ interface DoiBackend extends SearchBackend {
 }
 
 export interface ReferenceBackends {
-  dblp: BibtexBackend;
   crossref: BibtexBackend;
   openalex: DoiBackend;
   datacite: DoiBibtexBackend;
@@ -324,9 +323,6 @@ export class ReferenceResolver {
   async fetchBibtex(keyOrUrl: string): Promise<ResolvedBibtex> {
     const { source, id } = parseRecordKey(keyOrUrl);
 
-    if (source === 'dblp') {
-      return { bibtex: await this.backends.dblp.fetchBibtex(id), source };
-    }
     if (source === 'crossref') {
       // A `crossref:` key's id is a DOI, and DataCite may be the agency that registered it.
       const { bibtex, from } = await this.fetchDoiBibtex(id);
@@ -348,7 +344,7 @@ export class ReferenceResolver {
       throw new NoCanonicalBibtexError(
         `OpenAlex record "${id}" carries no DOI, and OpenAlex publishes no BibTeX of its own, ` +
           'so there is no canonical entry to fetch. Search for the paper again with ' +
-          'source: "dblp" or source: "crossref" and add it from there; if it exists in neither, ' +
+          'source: "crossref" and add it from there; if it does not exist there either, ' +
           'the reference has to be added by hand: first ask the user to approve the entry, ' +
           'then write it with confirmBibEdit: true.',
       );
@@ -462,11 +458,9 @@ function invalidSourceMessage(value: string): string {
 /**
  * Hint for a substitution the caller did not ask for — reported, never silent.
  *
- * It names **every** backend that failed on the way here, not just the first. With DBLP walled
- * and Crossref rate-limiting, OpenAlex answers and a first-failure-only note would mention the
- * wall and silently drop the rate limit — which is the one thing that changes what the caller
- * should do next (slow down, rather than wait for someone else's infrastructure). CLAUDE.md's
- * compiler analogue sets the same precedent: every refusal names what is actually there.
+ * It names **every** backend that failed on the way here, not just the first, so a caller knows
+ * what actually happened on each hop. CLAUDE.md's compiler analogue sets the same precedent:
+ * every refusal names what is actually there.
  */
 function substitutionNote(
   failures: ReadonlyArray<{ source: ReferenceSourceId; error: BackendUnavailableError }>,

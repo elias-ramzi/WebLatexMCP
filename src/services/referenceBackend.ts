@@ -1,5 +1,5 @@
 /**
- * Shared plumbing for reference-lookup backends (DBLP, Crossref, OpenAlex, DataCite).
+ * Shared plumbing for reference-lookup backends (Crossref, OpenAlex, DataCite, arXiv).
  *
  * Each backend fronts its API with the same failure shapes: a transport error, a non-OK
  * HTTP status, or — worse — a 200 that is actually a bot-challenge/interstitial HTML page
@@ -43,9 +43,9 @@ export interface ReferenceHit {
 
 /** A backend able to search for publications and hand back namespaced hits. */
 export interface ReferenceBackend {
-  /** Stable lowercase id: 'dblp' | 'crossref' | 'openalex'. */
+  /** Stable lowercase id: 'crossref' | 'openalex'. */
   readonly id: string;
-  /** Human name for messages: 'DBLP' | 'Crossref' | 'OpenAlex'. */
+  /** Human name for messages: 'Crossref' | 'OpenAlex'. */
   readonly name: string;
   search(query: string, opts?: { maxResults?: number }): Promise<ReferenceHit[]>;
 }

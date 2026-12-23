@@ -116,7 +116,7 @@ general-purpose agent, which has write tools the panel must not hold.
    | `novelty-scout`                   | —              | `NOV`       | `reports/novelty.md`         |
    | `paper-typo-hunter`, one per file | —              | `TYP`       | `reports/typos.md` (merged)  |
 
-   Skip `novelty-scout` when I passed `--no-web` — it sends queries (never the title) to DBLP,
+   Skip `novelty-scout` when I passed `--no-web` — it sends queries (never the title) to Crossref,
    Crossref, OpenAlex and the web. For `paper-typo-hunter`, build the file list from what the
    paper actually compiles: the root file and every file reachable from it through `\input`,
    `\include` and `\subfile` — a `.tex` nothing includes never reaches a reader. No `.bib`; split
