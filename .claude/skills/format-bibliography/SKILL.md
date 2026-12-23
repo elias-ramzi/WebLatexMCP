@@ -34,7 +34,7 @@ and the `.tex`.** Treat it accordingly.
   compile.
 - **Prefer a bibliography service as the source of truth.** When a value needs to be added or corrected
   (a venue's canonical name, a missing `doi`/`pages`, an author list), pull it via `search_references`
-  — which answers from DBLP, Crossref or OpenAlex, and reports which in its `source` — rather than
+  — which answers from Crossref or OpenAlex, and reports which in its `source` — rather than
   inventing it. Same principle as the rest of this server: bibliographic data comes from a service, not the
   model. Mechanical transforms (renaming a key, deleting a field, fixing whitespace) you may do directly.
 - **Idempotent.** Skip entries already carrying a `% formatted-by-claude:` comment (see the marker
@@ -177,7 +177,7 @@ After reformatting an entry, add one comment line **immediately above** it so a 
 - It's a `.bib` write like any other: `edit_file` with `confirmBibEdit: true`.
 - This marker is independent of `verify-citations`' `% verified-by-claude:` line; an entry can carry both,
   and renaming its cite key doesn't invalidate the verified marker (that one records the namespaced
-  record key, e.g. `dblp:conf/cvpr/HeZRS16` or `crossref:10.1109/CVPR.2016.90`).
+  record key, e.g. `crossref:10.1109/CVPR.2016.90` or `openalex:W2194775991`).
 - Step 4 skips entries that already have this marker — that's what makes re-runs cheap and stops a second
   invocation from re-formatting the same entries.
 

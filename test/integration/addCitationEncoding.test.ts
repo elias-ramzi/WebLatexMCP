@@ -8,7 +8,7 @@ import { createServer } from '../../src/server.js';
 import { createContext } from '../../src/context.js';
 import { CredentialResolver } from '../../src/services/auth.js';
 import { ProjectRegistry } from '../../src/services/projectRegistry.js';
-import { DblpService, type FetchResponse } from '../../src/services/dblp.js';
+import { CrossrefService, type FetchResponse } from '../../src/services/crossref.js';
 import { ReferenceResolver } from '../../src/services/referenceResolver.js';
 import type { ServerConfig } from '../../src/types.js';
 import { MAX_BINARY_READ_BYTES } from '../../src/lib/assets.js';
@@ -18,8 +18,9 @@ import { MAX_BINARY_READ_BYTES } from '../../src/lib/assets.js';
 // 0xE9) came back with every such byte rewritten as U+FFFD (ef bf bd) — the whole file corrupted
 // by a one-entry append. It now refuses such a file and writes nothing.
 
+const DOI = '10.1109/CVPR.2016.90';
 const BIBTEX =
-  '@inproceedings{DBLP:conf/cvpr/HeZRS16,\n' +
+  '@inproceedings{He_2016,\n' +
   '  author = {Kaiming He and others},\n' +
   '  title = {Deep Residual Learning for Image Recognition},\n' +
   '  year = {2016}\n}';
@@ -49,7 +50,7 @@ function plainText(res: unknown): string {
   return content.map((c) => c.text ?? '').join('\n');
 }
 
-/** A local project holding `refs.bib` with exactly `bib`'s bytes; only DBLP answers. */
+/** A local project holding `refs.bib` with exactly `bib`'s bytes; only Crossref answers. */
 async function setup(bib: Buffer): Promise<{ client: Client; bibPath: string }> {
   const workspace = await mkdtemp(path.join(os.tmpdir(), 'ovl-citeenc-ws-'));
   const userDir = await mkdtemp(path.join(os.tmpdir(), 'ovl-citeenc-local-'));
@@ -72,11 +73,7 @@ async function setup(bib: Buffer): Promise<{ client: Client; bibPath: string }> 
     new ProjectRegistry(workspace),
   );
   ctx.references = new ReferenceResolver({
-    dblp: new DblpService(async () => ok(BIBTEX)),
-    crossref: {
-      search: () => Promise.reject(new Error('crossref must not be consulted')),
-      fetchBibtex: () => Promise.reject(new Error('crossref must not be consulted')),
-    },
+    crossref: new CrossrefService(async () => ok(BIBTEX)),
     openalex: {
       search: () => Promise.reject(new Error('openalex must not be consulted')),
       resolveDoi: () => Promise.reject(new Error('openalex must not be consulted')),
@@ -101,7 +98,7 @@ describe('add_citation never re-encodes a bibliography that is not UTF-8', () =>
     const { client, bibPath } = await setup(latin1);
     const res = await client.callTool({
       name: 'add_citation',
-      arguments: { project: 'loc', key: 'dblp:conf/cvpr/HeZRS16' },
+      arguments: { project: 'loc', key: `crossref:${DOI}` },
     });
     expect(isError(res)).toBe(true);
     expect(plainText(res)).toMatch(/refs\.bib.*not valid UTF-8/);
@@ -113,12 +110,12 @@ describe('add_citation never re-encodes a bibliography that is not UTF-8', () =>
     const { client, bibPath } = await setup(utf8);
     const res = await client.callTool({
       name: 'add_citation',
-      arguments: { project: 'loc', key: 'dblp:conf/cvpr/HeZRS16' },
+      arguments: { project: 'loc', key: `crossref:${DOI}` },
     });
     expect(isError(res), plainText(res)).toBe(false);
     const after = await readFile(bibPath);
     expect(after.subarray(0, utf8.length).equals(utf8)).toBe(true);
-    expect(after.toString('utf8')).toContain('DBLP:conf/cvpr/HeZRS16');
+    expect(after.toString('utf8')).toContain('He_2016');
     expect(after.includes(Buffer.from([0xef, 0xbf, 0xbd]))).toBe(false);
   });
 });
@@ -138,12 +135,12 @@ describe('add_citation appends to a bibliography larger than the binary read cap
       const { client, bibPath } = await setup(big);
       const res = await client.callTool({
         name: 'add_citation',
-        arguments: { project: 'loc', key: 'dblp:conf/cvpr/HeZRS16' },
+        arguments: { project: 'loc', key: `crossref:${DOI}` },
       });
       expect(isError(res), plainText(res)).toBe(false);
       const after = await readFile(bibPath);
       expect(after.subarray(0, big.length).equals(big)).toBe(true);
-      expect(after.subarray(big.length).toString('utf8')).toContain('DBLP:conf/cvpr/HeZRS16');
+      expect(after.subarray(big.length).toString('utf8')).toContain('He_2016');
     },
   );
 });

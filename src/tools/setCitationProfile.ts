@@ -33,7 +33,7 @@ export function registerSetCitationProfile(server: McpServer, ctx: AppContext): 
       description:
         'Store which BibTeX fields this project’s bibliography carries — fields to drop from ' +
         'every entry (publisher, month, issn, bibsource, timestamp, biburl, …) and, per entry ' +
-        'type, the only fields to keep — so entries from DBLP and Crossref stop arriving in ' +
+        'type, the only fields to keep — so entries from Crossref and DataCite stop arriving in ' +
         'different shapes. add_citation then removes those fields from each fetched entry before ' +
         'appending it, and check_citations reports existing entries that carry one ' +
         '(profileViolations); apply_citation_profile removes them from entries already in a ' +

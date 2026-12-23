@@ -10,10 +10,9 @@ import { errorResult } from '../lib/errors.js';
  * configured, exactly as the tool description's middle clause does.
  */
 const SOURCE_FIELD_HEAD =
-  'Pin the bibliography to search: "dblp" (computer science, richest cite keys), ' +
-  '"crossref" (broadest coverage, any discipline) or "openalex" (broad, open). ' +
-  'Naming one is an assertion: only that backend is tried, and if it cannot be reached ' +
-  'the call fails rather than quietly searching a different bibliography.';
+  'Pin the bibliography to search: "crossref" (broadest coverage, any discipline) or ' +
+  '"openalex" (broad, open). Naming one is an assertion: only that backend is tried, and if it ' +
+  'cannot be reached the call fails rather than quietly searching a different bibliography.';
 
 /** What omitting `source` does on a server with nothing pinned — the ordinary case. */
 const SOURCE_OMIT_DEFAULT =
@@ -91,27 +90,28 @@ const outputSchema = {
  * near-identical strings that drift apart the next time the tool's behaviour changes.
  */
 const DESCRIPTION_HEAD =
-  'Look a publication UP in an external bibliography — DBLP, Crossref or OpenAlex — over ' +
+  'Look a publication UP in an external bibliography — Crossref or OpenAlex — over ' +
   'the network. It does NOT search the project: it never reads the project’s .bib and ' +
   'never changes anything. To search the references the project already has, use ' +
   'list_references instead. Reach for this to find a paper’s canonical metadata — to check ' +
   'an entry the project cites, or to add one it does not. Each result carries a namespaced ' +
-  '`key` (e.g. "dblp:conf/cvpr/HeZRS16", "crossref:10.1109/CVPR.2016.90"); pass that key to ' +
-  'add_citation to append the entry, fetched from the source rather than written by hand.';
+  '`key` (e.g. "crossref:10.1109/CVPR.2016.90", "openalex:W2194775991"); pass that key to ' +
+  'add_citation to append the entry, fetched from the source rather than written by hand. ' +
+  'To cross-check a paper’s complete author list directly on arXiv, use search_arxiv.';
 
 const DESCRIPTION_TAIL =
   'These services rate-limit: call this one paper at a time, never in parallel bursts. To look ' +
   'up many papers (checking a whole bibliography), use search_references_batch, which paces the ' +
   'lookups server-side.';
 
-/** What an unconfigured server does: the resolver owns the fallback order across the three. */
+/** What an unconfigured server does: the resolver owns the fallback order across the backends. */
 const UNPINNED_CLAUSE =
-  'By default the server tries DBLP, then Crossref, then OpenAlex, and substitutes one that ' +
+  'By default the server tries Crossref, then OpenAlex, and substitutes one that ' +
   'cannot be reached — `source` in the result says which answered.';
 
 /**
  * The one clause that depends on how this server is configured. The model reads a description
- * first and always, so promising "tries DBLP, then Crossref, then OpenAlex" while an unpinned
+ * first and always, so promising "tries Crossref, then OpenAlex" while an unpinned
  * call is actually REFUSED sends it to recover from an error it was told could not happen —
  * `server_info` already refuses to describe the fallback order in that state for the same reason.
  *
@@ -142,8 +142,8 @@ export function describeSourceSelection(config: AppContext['config'] | undefined
   if (config.referenceSource) {
     // Two states, not one. `referenceSourceExplicit` is the whole licence for a substitution, and
     // `ReferenceResolver.unpinnedOrder` tries a configured-but-unchosen source FIRST and then
-    // substitutes it — so describing only the explicit case would promise "tries DBLP, then
-    // Crossref, then OpenAlex" while the server actually leads with something else. That is the
+    // substitutes it — so describing only the explicit case would promise "tries Crossref, then
+    // OpenAlex" while the server actually leads with something else. That is the
     // same class of lie this function exists to remove, one layer up. Unreachable today, since
     // `parseReferenceSource` marks every source it returns as explicit; written out anyway,
     // because the resolver deliberately handles the state and these two must not disagree about it.

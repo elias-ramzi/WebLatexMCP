@@ -71,7 +71,7 @@ export default tseslint.config(
     // The scope is three LITERAL paths, and nothing points back here from a backend file: **a
     // fourth backend must be added to this list by hand**, or it ships outside every rule below
     // and the drift they exist to catch goes uncaught in the one file nobody thought to check.
-    files: ['src/services/dblp.ts', 'src/services/crossref.ts', 'src/services/openalex.ts'],
+    files: ['src/services/crossref.ts', 'src/services/openalex.ts', 'src/services/arxiv.ts'],
     rules: {
       'no-restricted-syntax': [
         'error',

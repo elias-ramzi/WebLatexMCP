@@ -656,7 +656,7 @@ describe('parseReferenceSource', () => {
 
   it('is unset (not a default id) when unset, empty, or whitespace-only', () => {
     // Unlike parseCompilerChoice, unset must stay undefined: the resolver owns fallback
-    // order across the three backends, so config must not name a winner.
+    // order across the backends, so config must not name a winner.
     const unset = { source: undefined, explicit: false, invalid: undefined };
     expect(parseReferenceSource(undefined)).toEqual(unset);
     expect(parseReferenceSource('')).toEqual(unset);
@@ -667,8 +667,8 @@ describe('parseReferenceSource', () => {
     for (const id of REFERENCE_SOURCES) {
       expect(parseReferenceSource(id)).toEqual({ source: id, explicit: true, invalid: undefined });
     }
-    expect(parseReferenceSource('  DBLP  ')).toEqual({
-      source: 'dblp',
+    expect(parseReferenceSource('  CROSSREF  ')).toEqual({
+      source: 'crossref',
       explicit: true,
       invalid: undefined,
     });
@@ -691,7 +691,7 @@ describe('parseReferenceSource', () => {
     const line = String(errorSpy.mock.calls[0]?.[0]);
     // Exactly what the thrown message said, so nothing is lost by not throwing.
     expect(line).toContain(
-      'WEB_LATEX_MCP_REFERENCE_SOURCE "scopus" is invalid; expected one of: dblp, crossref, openalex.',
+      'WEB_LATEX_MCP_REFERENCE_SOURCE "scopus" is invalid; expected one of: crossref, openalex.',
     );
     // And it must say the failure is scoped, or the line reads like the old fatal one.
     expect(line).toMatch(/search_references/);

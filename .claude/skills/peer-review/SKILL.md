@@ -460,7 +460,7 @@ Find the "this was already done in [X]" before a reviewer does. From the method 
 sections, list the paper's **novelty claims** (N1, N2, …) and its key technical ingredients. Build
 8–15 queries **from the technical ingredients — never the paper's title or distinctive sentences**,
 since the work is unpublished and may be under anonymous review. Search with `search_references`
-(DBLP, Crossref, OpenAlex) and, where web search is available, arXiv, Semantic Scholar and
+(Crossref, OpenAlex) and arXiv (`search_arxiv`), plus Semantic Scholar and
 OpenReview — prioritizing the last two years plus the foundational older work. **Only a paper you
 actually opened** — fetched its page, abstract or PDF and read what it does — goes in "Closest
 related work", with a URL or DOI. A paper you found only as a search snippet or a bibliography

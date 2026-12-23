@@ -192,8 +192,8 @@ export function cleanTeX(value: string): string {
 }
 
 /**
- * Author names as written, normalized from BibTeX's "Last, First" to "First Last" — the form DBLP
- * returns, so the two lists can be compared directly. The value has already been de-braced by
+ * Author names as written, normalized from BibTeX's "Last, First" to "First Last" — the form
+ * bibliography APIs return, so the two lists can be compared directly. The value has already been de-braced by
  * `evaluateValue`, so a braced corporate name (`{Barnes and Noble}`) splits like two authors; the
  * entry's `raw` text is the fallback when that matters.
  */
@@ -472,7 +472,7 @@ function arxivIdIn(text: string): string | undefined {
  * Best-effort fields for a free-text reference. Only what the text marks out explicitly is claimed:
  * a quoted or emphasized title, authors preceding a parenthesized year, and identifiers that have
  * unambiguous syntax. Anything else stays undefined rather than guessed — a wrong "title" sends the
- * DBLP lookup after the wrong paper, which is worse than no title at all.
+ * lookup after the wrong paper, which is worse than no title at all.
  */
 function describeFreeText(text: string): Omit<ReferenceEntry, 'format' | 'line' | 'raw'> {
   const flat = text.replace(/\s+/g, ' ').trim();
@@ -502,7 +502,7 @@ function describeFreeText(text: string): Omit<ReferenceEntry, 'format' | 'line' 
 /**
  * A piece that is initials rather than a name. Compound initials count — "A.-Q." (Anh-Quan) and
  * "T.-H." (Tuan-Hung) are one author's initials, not two authors. Reading them as two inflates the
- * author count, and the count is exactly what gets compared against the DBLP record.
+ * author count, and the count is exactly what gets compared against the reference record.
  */
 const INITIALS_RE = /^(?:[A-Z]\.?(?:-[A-Z]\.?)?\s*){1,3}$/;
 

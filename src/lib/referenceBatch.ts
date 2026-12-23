@@ -2,7 +2,7 @@
  * Running `search_references_batch`'s queries: one at a time, paced, and bounded in time.
  *
  * Why this exists. Verifying a bibliography is one lookup per entry, and the services behind
- * `search_references` (DBLP, Crossref, OpenAlex) rate-limit hard. The `verify-citations` skill
+ * `search_references` (Crossref, OpenAlex) rate-limit hard. The `verify-citations` skill
  * therefore told the model to make the calls strictly one after another and back off on a 429 —
  * pacing done by the model, one round trip per entry, every result passing through its context.
  * The server can pace better than the model can, so this module takes over that discipline: the

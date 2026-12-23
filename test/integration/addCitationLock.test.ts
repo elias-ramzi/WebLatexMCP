@@ -8,7 +8,7 @@ import { createServer } from '../../src/server.js';
 import { createContext } from '../../src/context.js';
 import { CredentialResolver } from '../../src/services/auth.js';
 import { ProjectRegistry } from '../../src/services/projectRegistry.js';
-import { DblpService, type FetchResponse } from '../../src/services/dblp.js';
+import { CrossrefService, type FetchResponse } from '../../src/services/crossref.js';
 import { ReferenceResolver } from '../../src/services/referenceResolver.js';
 import { createFakeRemote } from './helpers/bareRepo.js';
 import type { ServerConfig } from '../../src/types.js';
@@ -24,8 +24,9 @@ import type { ServerConfig } from '../../src/types.js';
 // F2 — resolveBibFile judged only the literal name. A committed in-project link
 // `refs.bib -> main.tex` passed isBibFile and add_citation appended BibTeX into main.tex.
 
+const DOI = '10.1109/CVPR.2016.90';
 const BIBTEX =
-  '@inproceedings{DBLP:conf/cvpr/HeZRS16,\n' +
+  '@inproceedings{He_2016,\n' +
   '  author = {Kaiming He and others},\n' +
   '  title = {Deep Residual Learning for Image Recognition},\n' +
   '  year = {2016}\n}';
@@ -55,9 +56,9 @@ function plainText(res: unknown): string {
   return content.map((c) => c.text ?? '').join('\n');
 }
 
-/** A DBLP backend whose fetch blocks until `release()`; `started` resolves once it is called. */
-function slowDblp(): {
-  service: DblpService;
+/** A Crossref backend whose fetch blocks until `release()`; `started` resolves once it is called. */
+function slowCrossref(): {
+  service: CrossrefService;
   started: Promise<void>;
   release: () => void;
   released: () => boolean;
@@ -67,7 +68,7 @@ function slowDblp(): {
   let unblock!: () => void;
   const gate = new Promise<void>((r) => (unblock = r));
   let done = false;
-  const service = new DblpService(async () => {
+  const service = new CrossrefService(async () => {
     markStarted();
     await gate;
     return ok(BIBTEX);
@@ -83,14 +84,10 @@ function slowDblp(): {
   };
 }
 
-/** Only DBLP answers; the other two throw if a routing regression ever consults them. */
-function resolverWith(dblp: DblpService): ReferenceResolver {
+/** Only Crossref answers; the others throw if a routing regression ever consults them. */
+function resolverWith(crossref: CrossrefService): ReferenceResolver {
   return new ReferenceResolver({
-    dblp,
-    crossref: {
-      search: () => Promise.reject(new Error('crossref must not be consulted')),
-      fetchBibtex: () => Promise.reject(new Error('crossref must not be consulted')),
-    },
+    crossref,
     openalex: {
       search: () => Promise.reject(new Error('openalex must not be consulted')),
       resolveDoi: () => Promise.reject(new Error('openalex must not be consulted')),
@@ -103,7 +100,7 @@ function resolverWith(dblp: DblpService): ReferenceResolver {
 
 async function setup(
   files: Record<string, string>,
-  dblp: DblpService,
+  crossref: CrossrefService,
 ): Promise<{ client: Client; clone: string }> {
   const remote = await createFakeRemote(files);
   cleanups.push(remote.cleanup);
@@ -121,7 +118,7 @@ async function setup(
     { name: 'Test', email: 'test@example.com' },
     new ProjectRegistry(workspace),
   );
-  ctx.references = resolverWith(dblp);
+  ctx.references = resolverWith(crossref);
   const server = createServer(ctx);
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: 'test', version: '0.0.0' });
@@ -138,7 +135,7 @@ async function setup(
 /** A local project (used in place) that opted into following its own links. */
 async function setupLocal(
   files: Record<string, string>,
-  dblp: DblpService,
+  crossref: CrossrefService,
 ): Promise<{ client: Client; userDir: string }> {
   const workspace = await mkdtemp(path.join(os.tmpdir(), 'ovl-citelock-ws-'));
   const userDir = await mkdtemp(path.join(os.tmpdir(), 'ovl-citelock-local-'));
@@ -161,7 +158,7 @@ async function setupLocal(
     { name: 'Test', email: 'test@example.com' },
     new ProjectRegistry(workspace),
   );
-  ctx.references = resolverWith(dblp);
+  ctx.references = resolverWith(crossref);
   const server = createServer(ctx);
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: 'test', version: '0.0.0' });
@@ -172,14 +169,14 @@ async function setupLocal(
 
 describe('add_citation does not hold the project lock across the network fetch', () => {
   it('a concurrent write_file completes while the bibliography fetch is still pending', async () => {
-    const slow = slowDblp();
+    const slow = slowCrossref();
     const { client, clone } = await setup(
       { 'main.tex': '\\documentclass{article}\n', 'refs.bib': '' },
       slow.service,
     );
     const citing = client.callTool({
       name: 'add_citation',
-      arguments: { project: 'demo', key: 'dblp:conf/cvpr/HeZRS16' },
+      arguments: { project: 'demo', key: `crossref:${DOI}` },
     });
     let write: Promise<{ res: unknown; fetchReleasedFirst: boolean }> | undefined;
     try {
@@ -209,9 +206,7 @@ describe('add_citation does not hold the project lock across the network fetch',
       slow.release();
       const cited = await citing;
       expect(isError(cited)).toBe(false);
-      expect(await readFile(path.join(clone, 'refs.bib'), 'utf8')).toContain(
-        'DBLP:conf/cvpr/HeZRS16',
-      );
+      expect(await readFile(path.join(clone, 'refs.bib'), 'utf8')).toContain('He_2016');
     } finally {
       // Never leave the gate shut, and let the citation settle before the workspace is removed:
       // a pre-fix run would otherwise still hold the lock (and its session dir) during cleanup.
@@ -223,14 +218,14 @@ describe('add_citation does not hold the project lock across the network fetch',
 
   it('a missing .bib is reported without asking the bibliography service', async () => {
     let fetched = false;
-    const dblp = new DblpService(async () => {
+    const crossref = new CrossrefService(async () => {
       fetched = true;
       return ok(BIBTEX);
     });
-    const { client } = await setup({ 'main.tex': '\\documentclass{article}\n' }, dblp);
+    const { client } = await setup({ 'main.tex': '\\documentclass{article}\n' }, crossref);
     const res = await client.callTool({
       name: 'add_citation',
-      arguments: { project: 'demo', key: 'dblp:conf/cvpr/HeZRS16' },
+      arguments: { project: 'demo', key: `crossref:${DOI}` },
     });
     expect(isError(res)).toBe(true);
     expect(plainText(res)).toMatch(/No \.bib file in the project/);
@@ -244,8 +239,8 @@ describe.skipIf(process.platform === 'win32')(
     const MAIN = '\\documentclass{article}\n\\begin{document}\nhi\n\\end{document}\n';
 
     async function withLink(): Promise<{ client: Client; clone: string }> {
-      const dblp = new DblpService(async () => ok(BIBTEX));
-      const h = await setup({ 'main.tex': MAIN, 'refs.bib': '' }, dblp);
+      const crossref = new CrossrefService(async () => ok(BIBTEX));
+      const h = await setup({ 'main.tex': MAIN, 'refs.bib': '' }, crossref);
       // Stand-in for a committed mode-120000 entry: what matters to FileService is the link in
       // the working tree.
       await unlink(path.join(h.clone, 'refs.bib'));
@@ -256,12 +251,12 @@ describe.skipIf(process.platform === 'win32')(
     it('refuses a discovered refs.bib that links to main.tex', async () => {
       // Discovery only lists a link when the project follows its links (a git clone's walk skips
       // them), so the discovered route is reachable through a local followSymlinks project.
-      const dblp = new DblpService(async () => ok(BIBTEX));
-      const { client, userDir } = await setupLocal({ 'main.tex': MAIN }, dblp);
+      const crossref = new CrossrefService(async () => ok(BIBTEX));
+      const { client, userDir } = await setupLocal({ 'main.tex': MAIN }, crossref);
       await symlink('main.tex', path.join(userDir, 'refs.bib'));
       const res = await client.callTool({
         name: 'add_citation',
-        arguments: { project: 'loc', key: 'dblp:conf/cvpr/HeZRS16' },
+        arguments: { project: 'loc', key: `crossref:${DOI}` },
       });
       expect(isError(res)).toBe(true);
       expect(plainText(res)).toMatch(/is a link to "main\.tex"/);
@@ -272,7 +267,7 @@ describe.skipIf(process.platform === 'win32')(
       const { client, clone } = await withLink();
       const res = await client.callTool({
         name: 'add_citation',
-        arguments: { project: 'demo', key: 'dblp:conf/cvpr/HeZRS16', bibFile: 'refs.bib' },
+        arguments: { project: 'demo', key: `crossref:${DOI}`, bibFile: 'refs.bib' },
       });
       expect(isError(res)).toBe(true);
       expect(plainText(res)).toMatch(/is a link to "main\.tex"/);
@@ -280,20 +275,18 @@ describe.skipIf(process.platform === 'win32')(
     });
 
     it('still appends through a link whose target is a .bib (control)', async () => {
-      const dblp = new DblpService(async () => ok(BIBTEX));
+      const crossref = new CrossrefService(async () => ok(BIBTEX));
       const { client, clone } = await setup(
         { 'main.tex': MAIN, 'shared.bib': '@misc{a, title={A}}\n' },
-        dblp,
+        crossref,
       );
       await symlink('shared.bib', path.join(clone, 'refs.bib'));
       const res = await client.callTool({
         name: 'add_citation',
-        arguments: { project: 'demo', key: 'dblp:conf/cvpr/HeZRS16', bibFile: 'refs.bib' },
+        arguments: { project: 'demo', key: `crossref:${DOI}`, bibFile: 'refs.bib' },
       });
       expect(isError(res)).toBe(false);
-      expect(await readFile(path.join(clone, 'shared.bib'), 'utf8')).toContain(
-        'DBLP:conf/cvpr/HeZRS16',
-      );
+      expect(await readFile(path.join(clone, 'shared.bib'), 'utf8')).toContain('He_2016');
     });
   },
 );

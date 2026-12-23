@@ -91,7 +91,7 @@ export function textRev(text: string): string {
 /** Why a file is shown but not edited, or `undefined`. */
 function readOnlyReason(file: string, text: string): string | undefined {
   if (isBibFile(file)) {
-    return 'A bibliography is read-only here: ask Claude to add a reference, so it comes from DBLP or Crossref.';
+    return 'A bibliography is read-only here: ask Claude to add a reference, so it comes from Crossref or OpenAlex.';
   }
   // The decode was lossy: writing the text back would turn every such byte into U+FFFD.
   if (text.includes('�')) return 'This file is not UTF-8: editing it here would damage it.';

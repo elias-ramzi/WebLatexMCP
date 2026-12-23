@@ -248,7 +248,7 @@ export interface ServerConfig {
   /**
    * Reference-lookup backend named by `WEB_LATEX_MCP_REFERENCE_SOURCE`, from
    * `parseReferenceSource` in `src/config.ts`. Unlike `compiler`, `loadConfig` does NOT default
-   * this to one of `dblp` / `crossref` / `openalex` when unset: an unset value stays `undefined`
+   * this to one of `crossref` / `openalex` when unset: an unset value stays `undefined`
    * so the reference-lookup resolver owns fallback order across the three backends, rather than
    * config naming a winner the resolver would then have to un-name.
    */

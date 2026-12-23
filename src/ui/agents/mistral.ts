@@ -63,6 +63,7 @@ const READ_ONLY_TOOLS = new Set([
   'search_files',
   'search_references',
   'search_references_batch',
+  'search_arxiv',
   'list_references',
   'extract_text',
   'locate_text',

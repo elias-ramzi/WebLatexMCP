@@ -12,10 +12,9 @@ const inputSchema = {
     .string()
     .min(1)
     .describe(
-      'Namespaced record key from search_references — e.g. "dblp:conf/cvpr/HeZRS16", ' +
-        '"crossref:10.1109/CVPR.2016.90", "openalex:W2194775991", or "doi:<doi>" as an alias ' +
-        'for crossref. A bare DBLP key, a bare DOI, ' +
-        'or a dblp.org / doi.org / openalex.org URL is accepted too. The key decides which ' +
+      'Namespaced record key from search_references — e.g. "crossref:10.1109/CVPR.2016.90", ' +
+        '"openalex:W2194775991", or "doi:<doi>" as an alias for crossref. A bare DOI, a bare ' +
+        'OpenAlex work id, or a doi.org / openalex.org URL is accepted too. The key decides which ' +
         'service is asked, whatever the configured search source is: it came from a result, ' +
         'so it carries its own provenance.',
     ),
@@ -130,7 +129,7 @@ export function registerAddCitation(server: McpServer, ctx: AppContext): void {
     {
       title: 'Add a citation from a bibliography service',
       description:
-        'Fetch a reference from DBLP, Crossref or OpenAlex by its record key and append it to ' +
+        'Fetch a reference from Crossref or OpenAlex by its record key and append it to ' +
         'the bibliography. This is the only sanctioned way to add to a .bib file: the BibTeX is ' +
         'fetched from the service server-side, never hand-written, so entries are verifiable. ' +
         'The key decides which service is asked. OpenAlex publishes no BibTeX of its own, so an ' +

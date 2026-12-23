@@ -59,9 +59,10 @@ citation audits, writing-guide review, proofreading, bibliography cleanup, and a
       </p>
       <p>
         Compiles run locally with <code>latexmk</code> (matching Overleaf) or <code>tectonic</code>
-        so your agent checks real errors and page layout. Citations are verified against
-        <b>DBLP</b>, <b>Crossref</b>, and <b>OpenAlex</b> — never hallucinated — and parallel
-        sessions keep edits isolated until you commit and push.
+        so your agent checks real errors and page layout. Citations can be checked across two
+        streams — <b>arXiv</b> for full author lists and <b>Crossref</b> / <b>OpenAlex</b> for
+        published venues and DOIs — to help reduce hallucinations, and parallel sessions keep edits
+        isolated until you commit and push.
       </p>
     </td>
   </tr>

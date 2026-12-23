@@ -14,7 +14,7 @@ import type { ResolvedSearch } from '../../src/services/referenceResolver.js';
 import type { ReferenceHit } from '../../src/services/referenceBackend.js';
 
 function hit(title: string): ReferenceHit {
-  return { key: `dblp:x/${title}`, source: 'dblp', title, authors: ['A. Author'] };
+  return { key: `crossref:10.1234/${title}`, source: 'crossref', title, authors: ['A. Author'] };
 }
 
 /**
@@ -46,7 +46,7 @@ function harness(
   return { deps, log };
 }
 
-const ok = (title: string): ResolvedSearch => ({ hits: [hit(title)], source: 'dblp' });
+const ok = (title: string): ResolvedSearch => ({ hits: [hit(title)], source: 'crossref' });
 
 describe('runReferenceBatch', () => {
   it('runs every query in order, spaced out, never before the first', async () => {
@@ -127,12 +127,16 @@ describe('runReferenceBatch', () => {
   it('reports a substitution per query, with the note capped', async () => {
     const { deps } = harness(() => ({
       hits: [],
-      source: 'crossref',
-      fallbackFrom: 'dblp',
+      source: 'openalex',
+      fallbackFrom: 'crossref',
       note: 'n'.repeat(BATCH_MESSAGE_CAP + 10),
     }));
     const run = await runReferenceBatch(['a'], deps);
-    expect(run.items[0]).toMatchObject({ status: 'ok', source: 'crossref', fallbackFrom: 'dblp' });
+    expect(run.items[0]).toMatchObject({
+      status: 'ok',
+      source: 'openalex',
+      fallbackFrom: 'crossref',
+    });
     const item = run.items[0]!;
     if (item.status === 'ok') expect(item.note!.length).toBe(BATCH_MESSAGE_CAP);
   });
