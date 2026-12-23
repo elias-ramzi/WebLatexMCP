@@ -18,32 +18,29 @@
 
 **Works with** &nbsp; [![Claude](https://img.shields.io/badge/Claude-D97757?logo=anthropic&logoColor=white)](docs/install/desktop-extension.md) &nbsp; [![Antigravity](https://img.shields.io/badge/Antigravity-1C69FF?logo=googlegemini&logoColor=white)](docs/install/antigravity.md) &nbsp; [![Mistral Vibe](https://img.shields.io/badge/Mistral%20Vibe-FA520F?logo=mistralai&logoColor=white)](docs/install/mistral.md) &nbsp; [![Codex](assets/codex-badge.svg)](docs/install/codex.md)
 
-<br/>
-
-<img src="assets/ui-workspace.png" alt="WebLatexMCP Web UI — Papers sidebar with Argus and Reins, agent chat, and live Argus PDF viewer" width="100%" />
-
 </div>
 
 ---
 
 Organize every **Overleaf**, **GitHub**, or local paper in one workspace: chat with your chosen
-agent beside a hot-reloading PDF, switch layouts between **Chat + PDF** and **LaTeX + PDF**, pair
-with the [iPhone app](docs/iphone.md), and push only when you approve the diff.
-
-## Co-edit LaTeX & run built-in skills
+agent, co-edit source files in a multi-tab CodeMirror LaTeX editor (live-merged with your agent's
+edits and synced both ways with **SyncTeX**), and watch the hot-reloading PDF update in flexible
+layouts — **Chat + PDF**, **LaTeX + PDF**, or all three panels together. Pair with the
+[iPhone app](docs/iphone.md), and push only when you approve the diff.
 
 <p align="center">
-  <img src="assets/ui-reins-editor.png" alt="Live LaTeX editor and compiled Reins PDF side by side" width="100%" />
+  <img src="assets/ui-workspace.png" alt="WebLatexMCP Web UI — Papers sidebar with Argus and Reins, agent chat on the left, live Argus PDF on top right, and multi-tab LaTeX editor underneath" width="100%" />
 </p>
+
+## Run built-in academic skills
 
 <p align="center">
   <img src="assets/ui-reins-skills.png" alt="One-click built-in academic skills beside the live Reins PDF" width="100%" />
 </p>
 
-Edit source files in a multi-tab CodeMirror editor that stays live-merged with your agent's edits
-and jumps both ways with **SyncTeX**. One click launches [built-in academic skills](docs/skills.md)
-across every agent — including a multi-model [peer review panel](https://claude.ai/artifact/Kg5Zuk3wvu9XfprmPgv2rR),
-citation audits, writing-guide review, proofreading, bibliography cleanup, and arXiv packaging.
+One click launches [built-in academic skills](docs/skills.md) across every agent — including a
+multi-model [peer review panel](https://claude.ai/artifact/Kg5Zuk3wvu9XfprmPgv2rR), citation audits,
+writing-guide review, proofreading, bibliography cleanup, and arXiv packaging.
 
 ## Annotate the PDF, compile locally, verify citations
 
