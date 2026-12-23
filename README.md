@@ -22,11 +22,11 @@
 
 ---
 
-Organize every **Overleaf**, **GitHub**, or local paper in one workspace: chat with your chosen
-agent, co-edit source files in a multi-tab CodeMirror LaTeX editor (live-merged with your agent's
-edits and synced both ways with **SyncTeX**), and watch the hot-reloading PDF update in flexible
-layouts — **Chat + PDF**, **LaTeX + PDF**, or all three panels together. Pair with the
-[iPhone app](docs/iphone.md), and push only when you approve the diff.
+Organize every **Overleaf**, **GitHub**, or local paper in one local workspace:
+
+- **Chat beside your live PDF** with Claude, Antigravity, Mistral Vibe, or Codex.
+- **Co-edit LaTeX** in a multi-tab CodeMirror editor, live-merged with your agent's edits and synced both ways with **SyncTeX**.
+- **Choose your layout** — **Chat + PDF**, **LaTeX + PDF**, or all three panels together — and push only when you approve the diff.
 
 <p align="center">
   <img src="assets/ui-workspace.png" alt="WebLatexMCP Web UI — Papers sidebar with Argus and Reins, agent chat on the left, live Argus PDF on top right, and multi-tab LaTeX editor underneath" width="100%" />
@@ -34,13 +34,25 @@ layouts — **Chat + PDF**, **LaTeX + PDF**, or all three panels together. Pair 
 
 ## Run built-in academic skills
 
-<p align="center">
-  <img src="assets/ui-reins-skills.png" alt="One-click built-in academic skills beside the live Reins PDF" width="100%" />
-</p>
-
-One click launches [built-in academic skills](docs/skills.md) across every agent — including a
-multi-model [peer review panel](https://claude.ai/artifact/Kg5Zuk3wvu9XfprmPgv2rR), citation audits,
-writing-guide review, proofreading, bibliography cleanup, and arXiv packaging.
+<table>
+  <tr>
+    <td width="48%" valign="middle">
+      <p>
+        One click launches <a href="docs/skills.md">built-in academic skills</a> across every
+        agent — no prompt engineering required:
+      </p>
+      <ul>
+        <li><b>Peer review</b> — multi-model <a href="https://claude.ai/artifact/Kg5Zuk3wvu9XfprmPgv2rR">review panel</a></li>
+        <li><b>Verify citations</b> — audit references &amp; author lists</li>
+        <li><b>Review writing guide</b> &amp; <b>Proofread document</b></li>
+        <li><b>Format bibliography</b>, <b>Format LaTeX</b> &amp; <b>arXiv clean</b></li>
+      </ul>
+    </td>
+    <td width="52%" valign="middle">
+      <img src="assets/ui-skills.png" alt="One-click built-in academic skills in the WebLatexMCP Web UI" width="100%" />
+    </td>
+  </tr>
+</table>
 
 ## Annotate the PDF, compile locally, verify citations
 
@@ -67,9 +79,11 @@ writing-guide review, proofreading, bibliography cleanup, and arXiv packaging.
 
 ## Get started
 
-Ask your agent (**Claude**, **Antigravity**, **Mistral Vibe**, or **Codex**) to set it up for you:
+Copy and paste this into your agent (**Claude**, **Antigravity**, **Mistral Vibe**, or **Codex**):
 
-> 👽 Set up WebLatexMCP from https://github.com/elias-ramzi/WebLatexMCP
+```text
+Set up WebLatexMCP from https://github.com/elias-ramzi/WebLatexMCP
+```
 
 Prefer manual setup? See the [installation guides](docs/install/README.md).
 
@@ -83,7 +97,7 @@ bundled skill is statically audited in CI with [NVIDIA SkillSpector](https://git
 
 ## Documentation
 
-[Web UI](docs/ui.md) · [Installation](docs/install/README.md) · [Skills](docs/skills.md) · [Tools](docs/tools.md) · [Configuration](docs/configuration.md) · [iPhone app](docs/iphone.md) · [Concurrency](docs/CONCURRENCY.md) · [Writing guide](docs/writing-guide.md)
+[Web UI](docs/ui.md) · [Installation](docs/install/README.md) · [Skills](docs/skills.md) · [Tools](docs/tools.md) · [Configuration](docs/configuration.md) · [Concurrency](docs/CONCURRENCY.md) · [Writing guide](docs/writing-guide.md)
 
 ## Contributing & License
 
