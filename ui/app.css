@@ -726,7 +726,7 @@ details.m-plan .pc-said { padding: 0 16px 10px; color: var(--muted); font-size: 
 #c-box #c-send:hover:not(:disabled) { background: var(--soft); }
 #c-box #c-send:disabled { color: var(--muted); }
 .sendrow #c-send { flex: none; }
-#c-send.stop svg.crit { width: 22px; height: 22px; fill: currentColor; stroke: none; shape-rendering: crispEdges; }
+#c-send.stop svg.crit { width: 22px; height: 22px; fill: currentColor; stroke: none; }
 #c-send svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round;
   stroke-linejoin: round; }
 #c-status { max-width: 860px; margin: -16px auto 18px; padding: 0 20px; display: flex; align-items: center; gap: 10px;

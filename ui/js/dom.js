@@ -30,9 +30,11 @@ export function h(tag, props, ...kids) {
 /** @type {Record<string, string>} */
 export const ICONS = {
   enter: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 5v7a3 3 0 0 1-3 3H6M10 11l-4 4 4 4"/></svg>',
-  // the Claude Code creature (as the tab's icon), its eyes cut out: the orange button shows through them
-  stop: '<svg class="crit" viewBox="0 -3 16 16" aria-hidden="true"><path fill-rule="evenodd" d="M2 0h12v4h2v2h-2v2H2' +
-    'V6H0V4h2zM4 2v2h1V2zM11 2v2h1V2zM3 8h1v2H3zM5 8h1v2H5zM10 8h1v2h-1zM12 8h1v2h-1z"/></svg>',
+  // the agent robot mark from ui/icon.svg without the braces, its eyes cut out via evenodd fill
+  stop: '<svg class="crit" viewBox="11 7 26 27" aria-hidden="true">' +
+    '<line x1="24" y1="13.2" x2="24" y2="17.5" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/>' +
+    '<circle cx="24" cy="11.6" r="2.5" fill="currentColor" stroke="none"/>' +
+    '<path fill="currentColor" stroke="none" fill-rule="evenodd" d="M19 17.5 H29 A6 6 0 0 1 35 23.5 V26.5 A6 6 0 0 1 29 32.5 H19 A6 6 0 0 1 13 26.5 V23.5 A6 6 0 0 1 19 17.5 Z M19.75 22.1 A1.55 1.55 0 0 1 21.3 23.65 V26.35 A1.55 1.55 0 0 1 18.2 26.35 V23.65 A1.55 1.55 0 0 1 19.75 22.1 Z M28.25 22.1 A1.55 1.55 0 0 1 29.8 23.65 V26.35 A1.55 1.55 0 0 1 26.7 26.35 V23.65 A1.55 1.55 0 0 1 28.25 22.1 Z"/></svg>',
   sidebar: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="2.5"/>' +
     '<path d="M9 5v14"/></svg>',
   gear: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 ' +
