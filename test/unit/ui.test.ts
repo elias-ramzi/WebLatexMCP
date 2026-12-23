@@ -1061,6 +1061,51 @@ describe('UiServer', () => {
     }
   });
 
+  it('lists subdirectories and git repos via GET /api/dirs', async () => {
+    const { srv, port, ws } = await server();
+    try {
+      await mkdir(path.join(ws, 'alpha', '.git'), { recursive: true });
+      await mkdir(path.join(ws, 'beta'), { recursive: true });
+      await mkdir(path.join(ws, '.hidden'), { recursive: true });
+      await writeFile(path.join(ws, 'file.txt'), 'hi');
+
+      const res = await req(port, {
+        path: `/api/dirs?path=${encodeURIComponent(ws)}`,
+        headers: auth,
+      });
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({
+        path: path.resolve(ws),
+        isGit: false,
+        truncated: false,
+        dirs: [
+          { name: 'alpha', path: path.join(path.resolve(ws), 'alpha'), isGit: true },
+          { name: 'beta', path: path.join(path.resolve(ws), 'beta'), isGit: false },
+          { name: 'static', path: path.join(path.resolve(ws), 'static'), isGit: false },
+        ],
+      });
+
+      const withHidden = await req(port, {
+        path: `/api/dirs?path=${encodeURIComponent(ws)}&hidden=1`,
+        headers: auth,
+      });
+      expect(withHidden.body.dirs.map((d: { name: string }) => d.name)).toContain('.hidden');
+
+      const bad = await req(port, {
+        path: `/api/dirs?path=${encodeURIComponent(path.join(ws, 'file.txt'))}`,
+        headers: auth,
+      });
+      expect(bad.status).toBe(400);
+      const missing = await req(port, {
+        path: `/api/dirs?path=${encodeURIComponent(path.join(ws, 'nope'))}`,
+        headers: auth,
+      });
+      expect(missing.status).toBe(400);
+    } finally {
+      await srv.close();
+    }
+  });
+
   describe('the viewer through the UI’s port', () => {
     interface Seen {
       method?: string;

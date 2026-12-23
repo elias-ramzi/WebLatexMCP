@@ -267,6 +267,29 @@ try {
   <div class="dlg-err" id="ak-err" role="alert"></div>
   <div class="dlg-buttons"><button type="button" id="ak-close">Close</button></div>
 </dialog>
+<dialog id="repo-dlg" closedby="any" aria-labelledby="rp-title">
+  <h3 id="rp-title">Link code repo</h3>
+  <p class="small">Choose the folder where your agent reads code, scripts, and experiment results for this paper.</p>
+  <div class="rp-bar">
+    <button type="button" class="ghost" id="rp-up" title="Parent folder" aria-label="Parent folder">↑</button>
+    <button type="button" class="ghost" id="rp-home" title="Home folder" aria-label="Home folder">~</button>
+    <input type="text" id="rp-path" placeholder="~/code/my-experiment-repo" spellcheck="false" autocomplete="off" aria-label="Folder path">
+    <button type="button" id="rp-go">Go</button>
+  </div>
+  <div class="rp-filter">
+    <input type="search" id="rp-filter" placeholder="Filter folders" spellcheck="false" autocomplete="off" aria-label="Filter folders">
+    <label class="small"><input type="checkbox" id="rp-hidden"> Hidden</label>
+  </div>
+  <div id="rp-list" role="list" aria-label="Subfolders"></div>
+  <div class="small" id="rp-cur"></div>
+  <div class="dlg-err" id="rp-err" role="alert"></div>
+  <div class="dlg-buttons">
+    <button type="button" class="ghost" id="rp-unlink" hidden>Unlink</button>
+    <span style="flex: 1"></span>
+    <button type="button" id="rp-cancel">Cancel</button>
+    <button type="button" class="primary" id="rp-save">Link this folder</button>
+  </div>
+</dialog>
 <dialog id="creds-dlg" closedby="any" aria-labelledby="cr-title">
   <form id="cr-form">
     <h3 id="cr-title">Git credentials</h3>

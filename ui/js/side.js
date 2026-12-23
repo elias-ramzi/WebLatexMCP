@@ -2,7 +2,7 @@
 // The side bar: the papers, in their groups (folders), each with its labels and the state of its
 // Claude. Ported from cc-servers' session side bar (renderSide, sideBlock, sideRow, sortable,
 // beginDrag): a group is what a project is there, a paper what a session is.
-import { $, h, api, dot, flash, sideStore, hue, menuInit, menuOpen, menuClose, ANCHORED, S } from "./dom.js";
+import { $, h, api, dot, flash, sideStore, hue, menuInit, menuOpen, menuClose, ANCHORED, ICONS, S } from "./dom.js";
 import { uiConfirm, uiPrompt, uiShowCopy, toClipboard, copyWithTick } from "./dialogs.js";
 import { chat } from "./chat.js";
 
@@ -363,21 +363,111 @@ export async function renamePaper(p) {
   papersOp({ op: "set", paper: p.id, title: t.trim() || null });
 }
 
-/** @param {any} p */
-export async function linkCodeRepo(p) {
-  const v = await uiPrompt(
-    "Link code repo for " + paperTitle(p) +
-      "\n\nClaude and Codex run in this folder to read code, scripts, and experiment results while editing the paper via WebLatexMCP. Leave empty to unlink.",
-    p.codeDir || "",
-    { ok: "Save", placeholder: "~/code/my-experiment-repo" },
-  );
-  if (v === null) return;
-  const trimmed = v.trim();
-  if ((trimmed || null) === (p.codeDir || null)) return;
-  papersOp(
-    { op: "set", paper: p.id, codeDir: trimmed || null },
-    trimmed ? "Linked code repo (next turn starts in it)" : "Unlinked code repo",
-  );
+/** Open the in-app folder explorer to link (or unlink) a paper's code/experiments repo. @param {any} p */
+export function linkCodeRepo(p) {
+  const dlg = $("#repo-dlg"), pathIn = $("#rp-path"), filterIn = $("#rp-filter"), hiddenChk = $("#rp-hidden");
+  const list = $("#rp-list"), curEl = $("#rp-cur"), errEl = $("#rp-err");
+  const upBtn = $("#rp-up"), homeBtn = $("#rp-home"), goBtn = $("#rp-go");
+  const unlinkBtn = $("#rp-unlink"), cancelBtn = $("#rp-cancel"), saveBtn = $("#rp-save");
+  $("#rp-title").textContent = "Link code repo for " + paperTitle(p);
+  unlinkBtn.hidden = !p.codeDir;
+  filterIn.value = "";
+  errEl.textContent = "";
+  let current = p.codeDir || "";
+  /** @type {string | null} */
+  let parent = null;
+  let home = "";
+  let isGit = false;
+  /** @type {{ name: string, path: string, isGit: boolean }[]} */
+  let dirs = [];
+  let truncated = false;
+  let reqGen = 0;
+
+  const renderCur = () => {
+    curEl.textContent = current ? current + (isGit ? "  (git repo)" : "") : "";
+    upBtn.disabled = !parent;
+    saveBtn.disabled = !current;
+  };
+  const draw = () => {
+    const want = filterIn.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const hits = dirs.filter((d) => want.every((w) => d.name.toLowerCase().includes(w)));
+    if (!hits.length) {
+      list.replaceChildren(h("div", { class: "small" }, dirs.length ? "No subfolder matches." : "No subfolders here."));
+      return;
+    }
+    const rows = hits.map((d) => {
+      const ic = h("span", { class: "rp-ic", "aria-hidden": "true" });
+      ic.innerHTML = ICONS.folder;
+      return h("button", { type: "button", role: "listitem", title: d.path, onclick: () => browse(d.path) },
+        ic,
+        h("span", { class: "rp-nm" }, d.name),
+        d.isGit ? h("span", { class: "rp-git" }, "git") : null,
+        h("span", { class: "rp-go", "aria-hidden": "true" }, "›"));
+    });
+    if (truncated) rows.push(h("div", { class: "small" }, "Showing the first " + dirs.length + " folders."));
+    list.replaceChildren(...rows);
+  };
+  /** @param {string} target @param {boolean} [fallbackHome] */
+  const browse = async (target, fallbackHome = false) => {
+    const myGen = ++reqGen;
+    errEl.textContent = "";
+    list.replaceChildren(h("div", { class: "small" }, "Loading…"));
+    try {
+      const qs = new URLSearchParams();
+      if (target) qs.set("path", target);
+      if (hiddenChk.checked) qs.set("hidden", "1");
+      const r = await api("GET", "/api/dirs?" + qs.toString());
+      if (myGen !== reqGen) return;
+      current = r.path;
+      parent = r.parent || null;
+      home = r.home || home;
+      isGit = !!r.isGit;
+      dirs = Array.isArray(r.dirs) ? r.dirs : [];
+      truncated = !!r.truncated;
+      pathIn.value = current;
+      filterIn.value = "";
+      renderCur();
+      draw();
+    } catch (e) {
+      if (myGen !== reqGen) return;
+      if (fallbackHome && target) { browse("", false); return; }
+      errEl.textContent = /** @type {Error} */ (e).message;
+      draw();
+    }
+  };
+  const close = () => { if (dlg.open) dlg.close(); };
+  upBtn.onclick = () => { if (parent) browse(parent); };
+  homeBtn.onclick = () => browse(home || "");
+  goBtn.onclick = () => browse(pathIn.value.trim());
+  pathIn.onkeydown = (/** @type {KeyboardEvent} */ e) => {
+    if (e.key === "Enter") { e.preventDefault(); browse(pathIn.value.trim()); }
+  };
+  filterIn.oninput = draw;
+  hiddenChk.onchange = () => browse(current);
+  cancelBtn.onclick = close;
+  unlinkBtn.onclick = async () => {
+    close();
+    await papersOp({ op: "set", paper: p.id, codeDir: null }, "Unlinked code repo");
+  };
+  saveBtn.onclick = async () => {
+    const chosen = (pathIn.value.trim() || current).trim();
+    if (!chosen) return;
+    if (chosen === (p.codeDir || null)) { close(); return; }
+    saveBtn.disabled = true;
+    errEl.textContent = "";
+    try {
+      await api("POST", "/api/papers", { op: "set", paper: p.id, codeDir: chosen });
+      close();
+      flash("Linked code repo (next turn starts in it)", 3500);
+      await side.refresh();
+    } catch (e) {
+      errEl.textContent = /** @type {Error} */ (e).message;
+    } finally {
+      saveBtn.disabled = false;
+    }
+  };
+  if (!dlg.open) dlg.showModal();
+  browse(current, true);
 }
 
 /** @param {any} g @param {Element} anchor */

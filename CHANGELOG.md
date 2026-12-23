@@ -46,6 +46,11 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
   to the browser, blocked from paired phones, redacted from errors/logs, and activate voice mode
   immediately with no restart.
 
+- **In-app folder explorer for linking a paper's code repository.** Clicking **Link repo** (or
+  **Code repo…** in the paper menu) opens a browseable folder picker dialog backed by
+  `GET /api/dirs` — works both locally and remotely over SSH — with editable path bar, parent/home
+  buttons, live filtering, optional dotfiles toggle, `git` repo badges, and an **Unlink** button.
+
 - **Clickable root `.tex` file selector in the web UI PDF header.** The filename next to **PDF**
   (`#tx-what`) opens a filterable dropdown defaulting to root-level compilable `.tex` files
   (`GET /api/files?filter=roots` — top-level regular `.tex` files containing an uncommented

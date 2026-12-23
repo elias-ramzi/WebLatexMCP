@@ -1230,3 +1230,25 @@ body.resizing-rows { cursor: row-resize; }
 @supports (anchor-name: --a) {
   #v-pop { position-anchor: --v-prov; right: anchor(right); bottom: calc(anchor(top) + 6px); }
 }
+#repo-dlg { width: min(560px, calc(100vw - 24px)); }
+.rp-bar { display: flex; align-items: center; gap: 6px; margin-top: 8px; }
+.rp-bar input { flex: 1; min-width: 0; font: .8125rem var(--term-font); }
+.rp-bar .ghost { padding: 5px 9px; flex: none; }
+.rp-filter { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
+.rp-filter input[type="search"] { flex: 1; min-width: 0; font: .8125rem var(--ui-font); }
+.rp-filter label { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; cursor: pointer; }
+#rp-list { margin-top: 8px; height: min(320px, 46vh); overflow: auto; border: 1px solid var(--line);
+  border-radius: 10px; background: var(--bg); padding: 4px; display: flex; flex-direction: column; gap: 1px; }
+#rp-list button { display: flex; align-items: center; gap: 8px; width: 100%; border: none; background: transparent;
+  text-align: left; padding: 6px 9px; border-radius: 7px; font: .8125rem/1.4 var(--term-font); color: var(--fg); }
+#rp-list button:hover, #rp-list button:focus-visible { background: var(--soft); }
+#rp-list button .rp-ic { flex: none; color: var(--muted); display: inline-flex; width: 15px; height: 15px; }
+#rp-list button .rp-ic svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8;
+  stroke-linecap: round; stroke-linejoin: round; }
+#rp-list button .rp-nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#rp-list button .rp-git { flex: none; font: 600 .6875rem var(--ui-font); padding: 1px 6px; border-radius: 99px;
+  color: var(--accent); background: var(--soft); border: 1px solid var(--line); }
+#rp-list button .rp-go { flex: none; color: var(--muted); font-family: var(--ui-font); }
+#rp-list .small { padding: 8px 10px; color: var(--muted); }
+#rp-cur { margin-top: 8px; color: var(--muted); font-family: var(--term-font); word-break: break-all; }
+#rp-unlink { color: var(--bad); }

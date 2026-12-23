@@ -1,6 +1,7 @@
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
-import { readFile, stat } from 'node:fs/promises';
+import { access, readdir, readFile, stat } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { forwardedRequestRefusal } from '../lib/loopbackHost.js';
@@ -163,6 +164,7 @@ interface PaperRow {
 
 const PROJECTS_CACHE_TTL_MS = 15_000;
 const SSE_KEEPALIVE_MS = 15_000;
+const MAX_LISTED_DIRS = 300;
 
 export class UiServer {
   private server: http.Server | undefined;
@@ -412,6 +414,69 @@ export class UiServer {
         ? r.structured.rootSource
         : null;
     return { url: r.structured.url, rootFile: r.structured.rootFile ?? null, rootSource };
+  }
+
+  /** List subdirectories for the in-app "Link code repo" folder explorer. */
+  private async listDirs(
+    rawPath: string | undefined,
+    showHidden: boolean,
+  ): Promise<{
+    path: string;
+    parent: string | null;
+    home: string;
+    isGit: boolean;
+    dirs: Array<{ name: string; path: string; isGit: boolean }>;
+    truncated: boolean;
+  }> {
+    const home = path.resolve(os.homedir());
+    const target = rawPath && rawPath.trim() ? cleanCodeDir(rawPath) : home;
+    let info;
+    try {
+      info = await stat(target);
+    } catch {
+      throw new HttpError(400, `That folder does not exist on this machine: ${target}`);
+    }
+    if (!info.isDirectory()) {
+      throw new HttpError(400, `That path is not a directory: ${target}`);
+    }
+    const entries = await readdir(target, { withFileTypes: true }).catch((err: unknown) => {
+      throw new HttpError(400, `Cannot open folder: ${(err as Error).message}`);
+    });
+    const candidates: string[] = [];
+    for (const e of entries) {
+      if (!showHidden && e.name.startsWith('.')) continue;
+      if (e.isDirectory()) {
+        candidates.push(e.name);
+      } else if (e.isSymbolicLink()) {
+        const st = await stat(path.join(target, e.name)).catch(() => undefined);
+        if (st?.isDirectory()) candidates.push(e.name);
+      }
+    }
+    candidates.sort((a, b) => a.localeCompare(b));
+    const truncated = candidates.length > MAX_LISTED_DIRS;
+    const shown = candidates.slice(0, MAX_LISTED_DIRS);
+    const hasGit = async (dir: string): Promise<boolean> =>
+      access(path.join(dir, '.git'))
+        .then(() => true)
+        .catch(() => false);
+    const [isGit, dirs] = await Promise.all([
+      hasGit(target),
+      Promise.all(
+        shown.map(async (name) => {
+          const full = path.join(target, name);
+          return { name, path: full, isGit: await hasGit(full) };
+        }),
+      ),
+    ]);
+    const parentRaw = path.dirname(target);
+    return {
+      path: target,
+      parent: parentRaw !== target ? parentRaw : null,
+      home,
+      isGit,
+      dirs,
+      truncated,
+    };
   }
 
   /** Persist a paper's active root file in `registry.json`, then report what the viewer follows. */
@@ -679,6 +744,11 @@ export class UiServer {
           await remote.devices.remove(body.id);
           return { ok: true };
         }
+        case 'GET /api/dirs':
+          return await this.listDirs(
+            url.searchParams.get('path') ?? undefined,
+            url.searchParams.get('hidden') === '1',
+          );
         case 'GET /api/files': {
           const paper = await this.requireSources(url.searchParams.get('paper'));
           const filter = url.searchParams.get('filter');
