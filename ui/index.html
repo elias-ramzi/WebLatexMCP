@@ -257,7 +257,7 @@ try {
     <div class="ak-sec-title">How your keys are protected</div>
     <ul>
       <li><b>Encrypted at rest:</b> stored with AES-256-GCM in an owner-only (<code>0600</code>) vault outside your paper folders and git repositories, so they persist across restarts.</li>
-      <li><b>Isolated from agents:</b> never placed in <code>process.env</code> and never exposed to Claude, Codex, Bash, or TeX tools — read in-process only by the UI server for each provider.</li>
+      <li><b>Isolated from coding agents:</b> used only by Voice Mode — never placed in <code>process.env</code> and never exposed to Antigravity, Claude, Mistral Vibe, Codex, Bash, or TeX tools.</li>
       <li><b>Write-only &amp; local-only:</b> never sent back to the browser, never stored in browser storage, blocked from paired phones, and redacted from errors and logs.</li>
     </ul>
     <div class="small" id="ak-storage"></div>

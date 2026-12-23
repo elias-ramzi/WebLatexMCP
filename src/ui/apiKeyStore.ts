@@ -8,15 +8,15 @@ import { writeFileAtomic } from './uiFiles.js';
  * Encrypted, owner-only API key vault for the WebLatexMCP web UI (`Settings → API keys`).
  *
  * Security invariants:
- * - **Never written to `process.env`:** child agent processes (Claude Code, Codex, Bash, latexmk)
- *   cannot inherit vault keys through their environment.
+ * - **Never written to `process.env`:** child agent processes (Antigravity, Claude Code, Mistral
+ *   Vibe, Codex, Bash, latexmk) cannot inherit vault keys through their environment.
  * - **Stored outside every paper workspace and git repository:** lives in
  *   `~/.web-latex-mcp/.secrets/` (`0700` dir verified non-symlink via `lstat`), with an AES-256-GCM
  *   ciphertext file (`api-keys.enc`, `0600`) and a random 32-byte key (`vault.key`, `0600`).
  * - **Write-only over HTTP:** `list()` returns only status, source (`vault` | `env` | `none`),
  *   and a short masked tail (`••••abcd`) — raw key material never leaves the UI server.
- * - **Scoped per consumer:** each in-process caller (`VoiceService`, `geminiBackend`,
- *   `mistralBackend`) reads only the specific provider key it owns.
+ * - **Scoped strictly to Voice Mode:** only `VoiceService` reads keys from this vault; chat agents
+ *   run directly through their local coding agent CLIs/SDKs without API keys.
  */
 
 export type ApiKeyId = 'gemini' | 'mistral';
@@ -37,10 +37,10 @@ export const API_KEY_SPECS: readonly ApiKeySpec[] = [
     label: 'Google Gemini API key',
     envVar: 'GEMINI_API_KEY',
     fallbackEnvVars: ['GOOGLE_API_KEY'],
-    usedBy: ['Voice mode (Gemini Live)', 'Gemini chat agent'],
+    usedBy: ['Voice mode (Gemini Live)'],
     description:
-      'Used directly by the UI server for Gemini Live voice mode and the Gemini chat agent. ' +
-      'Never passed to Claude, Codex, or shell tools.',
+      'Used strictly by the UI server for Gemini Live voice mode. Chat runs through your local ' +
+      'coding agents (Antigravity, Claude, Mistral Vibe, Codex), which never receive vault keys.',
     helpUrl: 'https://aistudio.google.com/app/api-keys',
   },
   {
@@ -48,10 +48,10 @@ export const API_KEY_SPECS: readonly ApiKeySpec[] = [
     label: 'Mistral API key',
     envVar: 'MISTRAL_API_KEY',
     fallbackEnvVars: [],
-    usedBy: ['Voice mode (Mistral Voxtral)', 'Mistral chat agent'],
+    usedBy: ['Voice mode (Mistral Voxtral)'],
     description:
-      'Used directly by the UI server for Mistral Voxtral voice mode and the Mistral chat agent. ' +
-      'Never passed to Claude, Codex, or shell tools.',
+      'Used strictly by the UI server for Mistral Voxtral voice mode. Chat runs through your ' +
+      'local Mistral Vibe coding agent (`vibe-acp`), which never receives vault keys.',
     helpUrl: 'https://console.mistral.ai/api-keys',
   },
 ] as const;

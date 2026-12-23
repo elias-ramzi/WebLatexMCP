@@ -136,7 +136,7 @@ function route() {
     $("#c-log").replaceChildren();
     $("#c-log").append(h("div", { class: "home" },
       h("h2", {}, "WebLatexMCP"),
-      h("p", {}, "Edit, compile, review, and sync your LaTeX papers with your agent (Claude, Gemini, Mistral, or Codex) " +
+      h("p", {}, "Edit, compile, review, and sync your LaTeX papers with your coding agent (Antigravity, Claude, Mistral Vibe, or Codex) " +
         "beside a live PDF."),
       h("div", { class: "home-actions" },
         h("button", { type: "button", class: "primary", onclick: openAdd }, "+ Add paper"),

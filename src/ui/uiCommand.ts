@@ -473,7 +473,6 @@ export async function runUi(args: string[], io: UiIo): Promise<number> {
     endpoint: () => daemon.endpoint(),
     paperDir: (paper) => holder.server?.paperDir(paper) ?? Promise.resolve(undefined),
     paperCodeDir: (paper) => holder.server?.paperCodeDir(paper) ?? Promise.resolve(undefined),
-    apiKeys,
     ...(found.repo
       ? {
           dev: liveDir

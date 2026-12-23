@@ -11,13 +11,12 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
 
 ### Added
 
-- **Antigravity (`agy`) agent in the web UI (default, Gemini Neon · Medium effort).** Runs paper
-  conversations directly on your signed-in Google Antigravity CLI (`agy acp --stdio`) using your
-  Google AI Ultra / Pro / Workspace subscription (no Gemini API key needed for chat), connected to
-  the shared WebLatexMCP daemon over HTTP MCP with live streaming, model/effort switching,
-  permission cards, and session resume. The direct **Gemini** API backend defaults to
-  `gemini-4-hydrogen` (`medium` effort) with automatic retry on transient `5xx` spikes so Free-tier
-  AI Studio keys also work reliably out of the box.
+- **Coding-agent-only web UI (`Antigravity`, `Claude`, `Mistral Vibe`, `Codex`).** Replaced the
+  direct Mistral REST API chat backend with the real **Mistral Vibe** coding agent (`vibe-acp` over
+  ACP stdio with HTTP MCP, model/thinking config, permission cards, and session resume), removed the
+  direct Gemini REST API chat backend in favor of **Antigravity (`agy acp --stdio`)** (default,
+  Gemini Neon · Medium effort), and automatically migrate any paper previously saved on the removed
+  `gemini` agent to Antigravity.
 
 - **Voice mode (Gemini Live & Mistral Voxtral) in the web UI.** Click the waveform button beside
   Send (or press `Alt+V`) to open an Antigravity-style live voice card docked directly above the
@@ -29,12 +28,12 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
   captions, Voxtral STT, and Voxtral TTS with synchronized speech progress, barge-in, and spoken
   permission approval).
 
-- **Encrypted Settings → API keys vault in the web UI.** Enter or remove `GEMINI_API_KEY` and
-  `MISTRAL_API_KEY` directly from **Settings → API keys** (or the voice panel shortcut) without
-  using a terminal. Keys are encrypted at rest with AES-256-GCM in an owner-only (`0600`) vault
-  outside paper workspaces (`~/.web-latex-mcp/.secrets/`), never placed in `process.env` or
-  exposed to Claude/Codex/shell agents, never sent back to the browser, blocked from paired
-  phones, redacted from errors/logs, and activate voice mode and the Gemini/Mistral chat agents
+- **Encrypted Settings → API keys vault for Voice Mode in the web UI.** Enter or remove
+  `GEMINI_API_KEY` and `MISTRAL_API_KEY` directly from **Settings → API keys** (or the voice panel
+  shortcut) without using a terminal. Keys are encrypted at rest with AES-256-GCM in an owner-only
+  (`0600`) vault outside paper workspaces (`~/.web-latex-mcp/.secrets/`), scoped strictly to Voice
+  Mode, never placed in `process.env` or exposed to coding agents or shell tools, never sent back
+  to the browser, blocked from paired phones, redacted from errors/logs, and activate voice mode
   immediately with no restart.
 
 - **Clickable root `.tex` file selector in the web UI PDF header.** The filename next to **PDF**

@@ -103,10 +103,11 @@ one (the page still lists the papers and shows their PDFs):
   npm install @anthropic-ai/claude-agent-sdk   # next to web-latex-mcp
   ```
 
-- **Mistral** runs on Mistral's API, with `MISTRAL_API_KEY` set in the environment the UI runs in
-  (it is read there and sent only to Mistral), and no extra package. Its tools are the shared
-  server's only. The **effort** pill sets the API's `reasoning_effort` (low to max), for the
-  reasoning-capable models.
+- **Mistral Vibe** drives the real Mistral Vibe coding agent CLI (`vibe-acp`) over ACP on stdio
+  using your signed-in Mistral Vibe account (`vibe-acp --setup`) — no direct chat API key is read
+  or sent by the UI server. It runs in the paper's folder (or linked experiment repo), connects to
+  the shared server's `/mcp` over HTTP, supports model and thinking effort selection, streams
+  replies and tool calls, and resumes sessions across UI restarts.
 
 - **Codex** uses the [Codex CLI](https://learn.chatgpt.com/docs/app-server) on the machine running
   the UI. Install a recent Codex CLI, run `codex login` as the user running the UI, and restart
@@ -114,39 +115,32 @@ one (the page still lists the papers and shows their PDFs):
   connection. The model menu lists the models available through the signed-in Codex CLI, with
   **Default** using the model configured in Codex.
 
-- **Gemini** runs on Google's Gemini API, with `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) set in the
-  environment the UI runs in (it is read there and sent only to Google's Gemini API in the
-  `x-goog-api-key` header), and no extra package. Its tools are the shared server's only. The
-  model menu discovers the chat-capable Gemini models available to your key (falling back to a
-  built-in list), and the **effort** pill sets `thinkingConfig.thinkingLevel` (low, medium, high).
-
-All five connect to the shared server's `/mcp` with the paper as their default project. Each
-backend translates its conversation into chat messages and permission cards. The interface lives
-in `src/ui/agents.ts` and the registry in `src/ui/agents/registry.ts`.
+All four are real local coding agents connected to the shared server's `/mcp` with the paper as
+their default project (no direct chat REST API backends). Each backend translates its conversation
+into chat messages and permission cards. The interface lives in `src/ui/agents.ts` and the
+registry in `src/ui/agents/registry.ts`.
 
 Differences that matter:
 
-- **Antigravity** runs in the paper's folder via `agy acp --stdio`, streams thoughts, tool calls,
-  and replies, resumes sessions across UI restarts, and uses your Antigravity subscription quota.
-  Manual and Plan modes prompt via cards; Accept edits and Auto allow workspace edits.
+- **Antigravity** runs in the paper's folder (or linked experiment repo) via `agy acp --stdio`,
+  streams thoughts, tool calls, and replies, resumes sessions across UI restarts, and uses your
+  Antigravity subscription quota. Manual and Plan modes prompt via cards; Accept edits and Auto
+  allow workspace edits.
 - **Claude** is a full Claude Code session: it runs in the paper's folder, loads your Claude Code
   settings, `CLAUDE.md` files, hooks and permission rules, has its own tools (Bash, Read, Edit, web
   search…) beside the web-latex-mcp ones, and offers the skills, commands and agents — type `/` in
   the box for the list. It resumes its session across restarts of the UI. Its **model** pill also
   sets the **effort**.
-- **Mistral** has only the web-latex-mcp tools, no settings or hooks, and no effort levels; after a
-  restart of the UI its conversation is rebuilt from what the page shows, so it carries on from
-  there. Read-only tools (and everything in Auto mode) run without a card; the rest ask.
+- **Mistral Vibe** runs in the paper's folder (or linked experiment repo) via `vibe-acp`, loads your
+  Vibe configuration and tools beside the web-latex-mcp ones, streams thoughts and tool calls,
+  resumes sessions across UI restarts, and maps UI modes onto Vibe's `ask`, `accept-edits`, and
+  `auto-approve` policies.
 - **Codex** streams replies and tool results, resumes its thread across UI restarts, and lets you
   choose the reasoning effort. Codex confirmations and supported questions appear as cards.
   Manual mode starts native commands in a read-only sandbox and allows Codex to request approval.
   Accept edits grants native write access in the paper's folder. Auto uses the same workspace
   sandbox with escalation disabled. Plan mode asks Codex to propose a plan before making changes.
   The shared server's own tool safeguards still apply.
-- **Gemini** has only the web-latex-mcp tools, no settings or hooks, and supports reasoning effort
-  (low, medium, high); after a restart of the UI its conversation is rebuilt from what the page
-  shows, so it carries on from there. Read-only tools (file edits too in Accept edits, and
-  everything in Auto mode) run without a card; the rest ask.
 
 ## Voice mode
 

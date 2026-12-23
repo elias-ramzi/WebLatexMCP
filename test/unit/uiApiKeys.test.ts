@@ -85,21 +85,21 @@ describe('ApiKeyStore security and persistence', () => {
     await expect(symStore.set('gemini', 'valid-key-123456')).rejects.toThrow(/not a directory/i);
   });
 
-  it('activates Gemini and Mistral backends dynamically without restart while keeping secrets redacted', async () => {
+  it('keeps chat agents free of vault API keys while activating VoiceService dynamically', async () => {
     const secretsDir = tempSecretsDir();
     const apiKeys = new ApiKeyStore({ secretsDir, env: {} });
-    const backends = createAgentBackends({ apiKeys });
-    const gemini = backends.find((b) => b.id === 'gemini')!;
-    const mistral = backends.find((b) => b.id === 'mistral')!;
+    const backends = createAgentBackends();
+    expect(backends.map((b) => b.id)).toEqual(['antigravity', 'claude', 'mistral', 'codex']);
 
-    expect(await gemini.unavailable()).toContain('Settings → API keys');
-    expect(await mistral.unavailable()).toContain('Settings → API keys');
+    const voice = new VoiceService({ env: {}, apiKeys });
+    expect(voice.state().providers.gemini.ok).toBe(false);
+    expect(voice.state().providers.mistral.ok).toBe(false);
 
     await apiKeys.set('gemini', 'AIzaSy-live-gemini-key-1234');
     await apiKeys.set('mistral', 'msk-live-mistral-key-5678');
 
-    expect(await gemini.unavailable()).toBeUndefined();
-    expect(await mistral.unavailable()).toBeUndefined();
+    expect(voice.state().providers.gemini.ok).toBe(true);
+    expect(voice.state().providers.mistral.ok).toBe(true);
     expect(apiKeys.redact('Upstream rejected AIzaSy-live-gemini-key-1234!')).toBe(
       'Upstream rejected [redacted]!',
     );
@@ -139,7 +139,7 @@ describe('UiServer /api/keys security', () => {
       workspaceRoot: dir,
       store: new ChatStore(dir),
       endpoint: async () => ({ url: 'http://127.0.0.1:1/mcp', token: 't' }),
-      apiKeys,
+      backends: [],
       skills: [],
     });
     server = new UiServer({

@@ -122,7 +122,7 @@ export const GEMINI_LIVE_TOOLS = [
     name: 'send_to_agent',
     description:
       'Send a task, question, or LaTeX editing, review, compilation, citation, or git instruction ' +
-      'to the paper working agent (Claude, Gemini, Mistral, or Codex). Always call this when the ' +
+      'to the paper working agent (Antigravity, Claude, Mistral Vibe, or Codex). Always call this when the ' +
       'user asks to read files, edit LaTeX, compile the PDF, search references, run skills, or ' +
       'make changes to the paper.',
     parameters: {

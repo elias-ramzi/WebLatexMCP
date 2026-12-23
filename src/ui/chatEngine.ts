@@ -25,10 +25,8 @@ import {
   type PermissionContext,
   type UserInput,
 } from './agents.js';
-import { AGENT_BACKENDS, createAgentBackends } from './agents/registry.js';
+import { AGENT_BACKENDS } from './agents/registry.js';
 import { DEFAULT_ANTIGRAVITY_EFFORT, DEFAULT_ANTIGRAVITY_MODEL } from './agents/antigravity.js';
-import { DEFAULT_GEMINI_EFFORT, DEFAULT_GEMINI_MODEL } from './agents/gemini.js';
-import type { ApiKeyStore } from './apiKeyStore.js';
 import { loadSkills, type Skill } from '../lib/skills.js';
 import { buildSkillMessage } from '../prompts/skills.js';
 
@@ -252,8 +250,6 @@ export interface ChatManagerOptions {
   dev?: { repo: string; prompt: string };
   /** Test seam: the agents to offer, instead of the registry's. */
   backends?: AgentBackend[];
-  /** Encrypted UI API key vault (scoped only to in-process Gemini & Mistral backends). */
-  apiKeys?: ApiKeyStore;
   /** Test seam: the bundled skills to expose in the UI picker and expand on send. */
   skills?: Skill[] | (() => Promise<Skill[]>);
   log?: (line: string) => void;
@@ -292,21 +288,14 @@ class PaperChat {
   ) {}
 
   snapshot(meta: { model?: string; effort?: string; mode?: string; agent?: string }): ChatSnapshot {
-    const agent = meta.agent ?? this.mgr.defaultAgent();
+    const knownAgent = !meta.agent || this.mgr.hasAgent(meta.agent);
+    const agent = knownAgent ? (meta.agent ?? this.mgr.defaultAgent()) : this.mgr.defaultAgent();
     const model =
-      meta.model ||
-      (agent === 'antigravity'
-        ? DEFAULT_ANTIGRAVITY_MODEL
-        : agent === 'gemini'
-          ? DEFAULT_GEMINI_MODEL
-          : undefined);
+      (knownAgent ? meta.model : undefined) ||
+      (agent === 'antigravity' ? DEFAULT_ANTIGRAVITY_MODEL : undefined);
     const effort =
-      meta.effort ||
-      (agent === 'antigravity'
-        ? DEFAULT_ANTIGRAVITY_EFFORT
-        : agent === 'gemini'
-          ? DEFAULT_GEMINI_EFFORT
-          : undefined);
+      (knownAgent ? meta.effort : undefined) ||
+      (agent === 'antigravity' ? DEFAULT_ANTIGRAVITY_EFFORT : undefined);
     return {
       status: this.status,
       live: this.live,
@@ -329,7 +318,7 @@ class PaperChat {
 
   async send(text: string, compact = false): Promise<void> {
     const meta = await this.mgr.store.meta(this.paper);
-    const backend = await this.mgr.backendFor(this.paper, meta.agent);
+    const backend = await this.mgr.backendFor(this.paper, meta.agent, true);
     if (compact && (!meta.sessionId || !backend.compaction)) {
       throw new ChatError('There is no conversation this agent can compact.');
     }
@@ -367,6 +356,14 @@ class PaperChat {
 
   private async start(backend: AgentBackend, endpoint: DaemonEndpoint): Promise<void> {
     let meta = await this.mgr.store.meta(this.paper);
+    if (meta.agent && !this.mgr.hasAgent(meta.agent)) {
+      meta = await this.mgr.store.setMeta(this.paper, {
+        agent: backend.id,
+        sessionId: undefined,
+        model: undefined,
+        effort: undefined,
+      });
+    }
     const dev = this.paper === DEV_CHAT ? this.mgr.dev : undefined;
     if (this.paper === DEV_CHAT && !dev) throw new ChatError('The dev chat runs in dev mode only.');
     const linkedCodeDir = dev ? undefined : await this.mgr.paperCodeDir(this.paper);
@@ -796,9 +793,11 @@ export class ChatManager {
     this.opts = opts;
     this.workspaceRoot = opts.workspaceRoot;
     this.store = opts.store;
-    const list =
-      opts.backends ?? (opts.apiKeys ? createAgentBackends({ apiKeys: opts.apiKeys }) : AGENT_BACKENDS);
-    this.backends = new Map(list.map((b) => [b.id, b]));
+    this.backends = new Map((opts.backends ?? AGENT_BACKENDS).map((b) => [b.id, b]));
+  }
+
+  hasAgent(id: string): boolean {
+    return this.backends.has(id);
   }
 
   log(line: string): void {
@@ -817,8 +816,9 @@ export class ChatManager {
   }
 
   /** The backend a paper chats through, checked it can run now. */
-  async backendFor(paper: string, agent?: string): Promise<AgentBackend> {
-    const id = agent ?? this.defaultAgent();
+  async backendFor(paper: string, agent?: string, fallbackUnknown = false): Promise<AgentBackend> {
+    const rawId = agent ?? this.defaultAgent();
+    const id = fallbackUnknown && !this.backends.has(rawId) ? this.defaultAgent() : rawId;
     const b = this.backends.get(id);
     if (!b) {
       throw new ChatError(
@@ -1070,7 +1070,9 @@ export class ChatManager {
 
   async settings(paper: string, patch: { model?: string; effort?: string }): Promise<void> {
     const meta = await this.store.meta(paper);
-    const efforts = agentEfforts(this.backends.get(meta.agent ?? this.defaultAgent()));
+    const activeAgent =
+      meta.agent && this.backends.has(meta.agent) ? meta.agent : this.defaultAgent();
+    const efforts = agentEfforts(this.backends.get(activeAgent));
     if (patch.effort !== undefined && patch.effort !== '' && !efforts.includes(patch.effort)) {
       throw new ChatError(
         efforts.length ? `effort must be one of ${efforts.join(', ')}.` : 'This agent has no effort levels.',

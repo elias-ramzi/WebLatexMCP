@@ -1,5 +1,7 @@
-import { randomUUID } from 'node:crypto';
-import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { createInterface } from 'node:readline';
+import { Readable } from 'node:stream';
+import { promisify } from 'node:util';
 import { getServerVersion } from '../../lib/version.js';
 import {
   HEADER_APPROVALS,
@@ -12,659 +14,760 @@ import type {
   AgentModel,
   AgentSession,
   AgentStartContext,
-  DaemonEndpoint,
-  Permission,
   UserInput,
 } from '../agents.js';
-import { toolResultText, type ChatItem } from '../chatItems.js';
 
 /**
- * The Mistral backend: the paper's conversation runs on Mistral's chat completions API
- * (`MISTRAL_API_KEY`), with the web-latex-mcp tools of the shared server as its only tools —
- * listed over MCP from the daemon (`/mcp`, the session headers as the UI's other connections) and
- * called back over the same connection. Unlike the Claude backend it is not a CLI on this
- * machine: it has no tools of its own, no settings or hooks, and no server-side resume — the
- * conversation is rebuilt from what the page already shows (`ctx.history`) when a session starts.
+ * The Mistral Vibe backend (`id: 'mistral'`): drives the real Mistral Vibe coding agent CLI
+ * (`vibe-acp`) over the Agent Client Protocol (JSON-RPC 2.0 on stdio), connected directly to the
+ * shared WebLatexMCP daemon over HTTP MCP (`mcpCapabilities.http: true`).
  *
- * A call the agent wants to make comes to the page as a card through `ctx.requestPermission`,
- * except the read-only tools (and everything in Auto mode, as Claude Code's own `auto`):
- * the daemon's guarded changes still carry their confirmation flags (the `approvals: flag`
- * header), which the page's cards put in front of the user.
- *
- * The session's messages are emitted in the Agent SDK's shape, so the chat engine and the page
- * treat it exactly like a Claude session: streaming text as `stream_event`s, turns bracketed by
- * `session_state_changed`, tool calls as an `assistant` message of `tool_use` blocks and their
- * answers as `user` `tool_result`s.
+ * Uses the user's signed-in Mistral Vibe account (`vibe-acp --setup` / `~/.vibe/`) — no direct
+ * chat API key is read or sent by the UI server. Runs in the paper's folder (or linked experiment
+ * repo), supports native Vibe tools, streaming thoughts and tool calls, model and thinking effort
+ * selection (`session/set_config_option`), permission cards (`session/request_permission`), and
+ * session resume (`session/load`).
  */
 
-export const MISTRAL_API_URL = 'https://api.mistral.ai/v1/chat/completions';
-export const API_KEY_VAR = 'MISTRAL_API_KEY';
-/** Tool names as the page knows them carry the MCP prefix; the model sees them with it. */
-const TOOL_PREFIX = 'mcp__web-latex-mcp__';
-/** One conversation's bound on tool rounds, as a runaway loop's. */
-const MAX_TURNS = 100;
+const exec = promisify(execFile);
 
 export const MISTRAL_MODELS: AgentModel[] = [
-  { id: '', label: 'Default', desc: "Mistral's default model" },
-  { id: 'mistral-large-latest', label: 'Large' },
-  { id: 'mistral-medium-latest', label: 'Medium' },
-  { id: 'mistral-small-latest', label: 'Small' },
-  { id: 'ministral-8b-latest', label: 'Ministral 8B' },
-  { id: 'codestral-latest', label: 'Codestral', desc: 'for code' },
+  { id: '', label: 'Default', desc: "Mistral Vibe's configured default" },
+  { id: 'mistral-large-4-0', label: 'Mistral Large 4' },
+  { id: 'devstral-2', label: 'Devstral 2' },
 ];
 
-/** Effort levels the page offers for Mistral, sent as the API's `reasoning_effort`. */
-export const MISTRAL_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+/** Effort levels exposed by `vibe-acp` via `session/set_config_option` (`configId: 'thinking'`). */
+export const MISTRAL_EFFORTS = ['low', 'medium', 'high'];
 
-/** Tools that only read (or compile, which keeps the PDF in step): no card for these. */
-const READ_ONLY_TOOLS = new Set([
-  'read_file',
-  'list_files',
-  'search_files',
-  'search_references',
-  'search_references_batch',
-  'search_arxiv',
-  'list_references',
-  'extract_text',
-  'locate_text',
-  'pdf_geometry',
-  'list_comments',
-  'check_citations',
-  'status',
-  'diff',
-  'server_info',
-  'list_projects',
-  'list_skills',
-  'compile',
-  'viewer',
-]);
-/** File writes, auto-allowed in accept-edits mode as Claude Code does. */
-const FILE_EDIT_TOOLS = new Set(['edit_file', 'write_file', 'add_asset', 'delete_file']);
+type JsonObject = Record<string, unknown>;
+type RpcId = string | number;
 
-/** The daemon's tools over MCP, as the session uses them (the default connects for real). */
-export interface McpTools {
-  listTools(): Promise<
-    Array<{ name: string; description?: string; inputSchema?: Record<string, unknown> }>
-  >;
-  callTool(
-    name: string,
-    args: Record<string, unknown>,
-  ): Promise<{ content?: unknown; isError?: boolean }>;
-  close(): Promise<void>;
-}
+export type MistralVibeLauncher = (
+  ctx: AgentStartContext,
+) => ChildProcessWithoutNullStreams | Promise<ChildProcessWithoutNullStreams>;
 
 export interface MistralBackendDeps {
-  env?: NodeJS.ProcessEnv;
-  /** Optional dynamic key resolver (e.g. encrypted UI API key vault). */
-  resolveKey?: () => string;
-  /** Test seam: the HTTP call to Mistral. */
-  fetchFn?: typeof fetch;
-  /** Test seam: the MCP connection to the daemon. */
-  connect?: (endpoint: DaemonEndpoint, headers: Record<string, string>) => Promise<McpTools>;
+  /** Test seam: spawn `vibe-acp`. */
+  launch?: MistralVibeLauncher;
+  /** Test seam: check whether `vibe-acp` CLI is available on PATH. */
+  checkAvailable?: () => Promise<string | undefined>;
 }
 
-/** The real MCP connection: a client on the daemon's `/mcp`, with the chat's session headers. */
-async function defaultConnect(
-  endpoint: DaemonEndpoint,
-  headers: Record<string, string>,
-): Promise<McpTools> {
-  const transport = new StreamableHTTPClientTransport(new URL(endpoint.url), {
-    requestInit: { headers: { authorization: `Bearer ${endpoint.token}`, ...headers } },
+function object(value: unknown): JsonObject {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as JsonObject)
+    : {};
+}
+
+/** Map WebLatexMCP UI permission modes onto Mistral Vibe ACP approval policy IDs. */
+export function vibeMode(uiMode: string): string {
+  if (uiMode === 'auto') return 'auto-approve';
+  if (uiMode === 'acceptEdits') return 'accept-edits';
+  return 'ask';
+}
+
+function defaultLaunch(ctx: AgentStartContext): ChildProcessWithoutNullStreams {
+  return spawn('vibe-acp', [], {
+    cwd: ctx.cwd,
+    env: { ...process.env, ...ctx.env },
+    stdio: ['pipe', 'pipe', 'pipe'],
   });
-  const version = getServerVersion();
-  const client = new Client({ name: `web-latex-mcp-ui-mistral/${version}`, version });
-  await client.connect(transport);
-  return {
-    async listTools() {
-      const { tools } = await client.listTools();
-      return tools as Array<{
-        name: string;
-        description?: string;
-        inputSchema?: Record<string, unknown>;
-      }>;
+}
+
+async function defaultCheckAvailable(): Promise<string | undefined> {
+  try {
+    await exec('vibe-acp', ['--version'], { timeout: 5_000 });
+    return undefined;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') {
+      return (
+        'Mistral Vibe CLI (`vibe-acp`) is not on PATH. Install Mistral Vibe and sign in with ' +
+        '`vibe-acp --setup`.'
+      );
+    }
+    return `Mistral Vibe CLI could not start: ${(err as Error).message}`;
+  }
+}
+
+/** Parse dynamic model options returned by `vibe-acp` in `configOptions` (`id: "model"`). */
+export function parseVibeConfigModels(configOptions: unknown): AgentModel[] {
+  if (!Array.isArray(configOptions)) return [];
+  const modelOpt = configOptions.find(
+    (entry) => object(entry).id === 'model' && Array.isArray(object(entry).options),
+  );
+  if (!modelOpt) return [];
+  const options = object(modelOpt).options as unknown[];
+  const out: AgentModel[] = [];
+  const seen = new Set<string>();
+  for (const raw of options) {
+    const item = object(raw);
+    const id = typeof item.value === 'string' ? item.value.trim() : '';
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const label = typeof item.name === 'string' && item.name.trim() ? item.name.trim() : id;
+    const desc =
+      typeof item.description === 'string' && item.description.trim() && item.description !== id
+        ? item.description.trim()
+        : undefined;
+    out.push({ id, label, ...(desc ? { desc } : {}) });
+  }
+  return out;
+}
+
+function buildMcpServers(ctx: AgentStartContext): JsonObject[] {
+  const headers: Array<{ name: string; value: string }> = [
+    { name: 'authorization', value: `Bearer ${ctx.endpoint.token}` },
+    { name: HEADER_SESSION, value: ctx.sessionId },
+    { name: HEADER_APPROVALS, value: 'flag' },
+  ];
+  if (!ctx.dev) {
+    headers.push({ name: HEADER_DEFAULT_PROJECT, value: ctx.paper });
+  }
+  return [
+    {
+      type: 'http',
+      name: 'web-latex-mcp',
+      url: ctx.endpoint.url,
+      headers,
     },
-    async callTool(name, args) {
-      const res = (await client.callTool({ name, arguments: args })) as {
-        content?: unknown;
-        isError?: boolean;
-      };
-      return { content: res.content, isError: res.isError === true };
-    },
-    async close() {
-      await transport.terminateSession().catch(() => undefined);
-      await client.close().catch(() => undefined);
-    },
+  ];
+}
+
+function extractTextFromContent(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((item) => extractTextFromContent(item))
+      .filter(Boolean)
+      .join('\n');
+  }
+  const obj = object(content);
+  if (typeof obj.text === 'string') return obj.text;
+  if (obj.content !== undefined) return extractTextFromContent(obj.content);
+  return '';
+}
+
+function formatToolResult(update: JsonObject): string {
+  const fromContent = extractTextFromContent(update.content);
+  if (fromContent) return fromContent;
+  const raw = update.rawOutput;
+  if (typeof raw === 'string') return raw;
+  if (raw !== undefined && raw !== null) {
+    try {
+      return JSON.stringify(raw, null, 2);
+    } catch {
+      return String(raw);
+    }
+  }
+  return '';
+}
+
+function pickPermissionOption(
+  options: unknown,
+  behavior: 'allow' | 'deny',
+  always: boolean,
+): string | undefined {
+  if (!Array.isArray(options)) return undefined;
+  const list = options.map((o) => object(o));
+  const byKind = (kind: string): string | undefined => {
+    const found = list.find((o) => o.kind === kind && typeof o.optionId === 'string');
+    return found ? String(found.optionId) : undefined;
   };
+  if (behavior === 'deny') {
+    return (
+      byKind('reject_once') ??
+      byKind('reject_always') ??
+      (typeof list.at(-1)?.optionId === 'string' ? String(list.at(-1)!.optionId) : undefined)
+    );
+  }
+  if (always) {
+    return byKind('allow_always') ?? byKind('allow_once');
+  }
+  return (
+    byKind('allow_once') ??
+    byKind('allow_always') ??
+    (typeof list[0]?.optionId === 'string' ? String(list[0]!.optionId) : undefined)
+  );
 }
 
-/** A Mistral chat-completions message, loosely typed: the API's own shapes. */
-type MistralMessage = Record<string, unknown>;
-
-interface ToolCall {
-  id: string;
-  name: string;
-  input: Record<string, unknown>;
-}
-
-class MistralSession implements AgentSession {
-  private readonly sessionId: string;
-  private readonly model: string;
-  private readonly effort: string;
-  private mode: string;
-  private mcp: McpTools | undefined;
-  private toolDefs: unknown[] = [];
-  private history: MistralMessage[] = [];
-  /** The tool calls of the turn's last assistant message not answered yet. */
-  private unanswered: ToolCall[] = [];
-  /** User messages sent while a turn runs, taken in at its next round. */
-  private pending: UserInput[] = [];
-  private inputDone = false;
-  private inputWake: (() => void) | undefined;
-  private turnAbort: AbortController | undefined;
-  private stopped = false;
-  /** The message stream the chat engine reads. */
-  private out: AgentMessage[] = [];
+class MistralVibeSession implements AgentSession {
+  private readonly out: AgentMessage[] = [];
   private outWake: ((r: IteratorResult<AgentMessage>) => void) | undefined;
   private outDone = false;
+  private closed = false;
+  private child: ChildProcessWithoutNullStreams | undefined;
+  private nextId = 1;
+  private readonly pending = new Map<
+    number,
+    { resolve: (result: JsonObject) => void; reject: (err: Error) => void }
+  >();
+  private readonly input: AsyncIterator<UserInput>;
+  private readonly queued: UserInput[] = [];
+  private promptInFlight = false;
+  private interrupted = false;
+  private replayingHistory = false;
+  private sentSystemContext = false;
+  private sessionId: string | undefined;
+  private mode: string;
+  private activeBlockStarted = false;
+  private textBuf = '';
+  private thoughtBuf = '';
+  private readonly seenToolStarts = new Set<string>();
+  private readonly reportedToolResults = new Set<string>();
+  private stderrTail: string[] = [];
 
   constructor(
     private readonly ctx: AgentStartContext,
-    private readonly deps: Required<Pick<MistralBackendDeps, 'fetchFn' | 'connect'>> & {
-      apiKey: string;
-    },
+    private readonly launch: MistralVibeLauncher,
+    private readonly onModelsDiscovered: (models: AgentModel[]) => void,
   ) {
-    this.sessionId = ctx.meta.sessionId ?? randomUUID();
-    this.model = ctx.meta.model?.trim() || 'mistral-large-latest';
-    this.effort = ctx.meta.effort?.trim() ?? '';
+    this.input = ctx.input[Symbol.asyncIterator]();
     this.mode = ctx.meta.mode ?? 'default';
-    this.history = [{ role: 'system', content: ctx.systemPrompt }, ...rebuildHistory(ctx.history)];
-    void this.pump();
-  }
-
-  // ---- the message stream
-  [Symbol.asyncIterator](): AsyncIterator<AgentMessage> {
-    return {
-      next: () => {
-        const m = this.out.shift();
-        if (m) return Promise.resolve({ value: m, done: false });
-        if (this.outDone) return Promise.resolve({ value: undefined, done: true });
-        return new Promise((resolve) => {
-          this.outWake = resolve;
+    ctx.abort.signal.addEventListener('abort', () => this.close(), { once: true });
+    void this.run().catch((err: unknown) => {
+      if (!this.closed) {
+        const msg = (err as Error).message || String(err);
+        this.emit({
+          type: 'result',
+          subtype: 'error_during_execution',
+          ...(this.sessionId ? { session_id: this.sessionId } : {}),
+          errors: [msg],
         });
-      },
-      return: () => {
-        this.stop();
-        return Promise.resolve({ value: undefined, done: true });
-      },
-    };
+        this.emitState('idle');
+      }
+      this.close();
+    });
   }
 
-  private emit(m: AgentMessage): void {
-    const w = this.outWake;
-    if (w) {
+  private emit(msg: AgentMessage): void {
+    if (this.outDone) return;
+    if (this.outWake) {
+      const w = this.outWake;
       this.outWake = undefined;
-      w({ value: m, done: false });
-    } else this.out.push(m);
+      w({ value: msg, done: false });
+    } else {
+      this.out.push(msg);
+    }
   }
 
-  private endStream(): void {
+  private emitState(state: 'running' | 'idle' | 'requires_action'): void {
+    this.emit({
+      type: 'system',
+      subtype: 'session_state_changed',
+      ...(this.sessionId ? { session_id: this.sessionId } : {}),
+      state,
+    });
+  }
+
+  private finishOut(): void {
+    if (this.outDone) return;
     this.outDone = true;
     const w = this.outWake;
     this.outWake = undefined;
     w?.({ value: undefined, done: true });
   }
 
-  // ---- controls
+  private sendRaw(payload: JsonObject): void {
+    if (this.closed || !this.child?.stdin.writable) return;
+    this.child.stdin.write(`${JSON.stringify(payload)}\n`);
+  }
+
+  private request(method: string, params: JsonObject): Promise<JsonObject> {
+    if (this.closed) return Promise.reject(new Error('Mistral Vibe session is closed.'));
+    const id = this.nextId++;
+    return new Promise((resolve, reject) => {
+      this.pending.set(id, { resolve, reject });
+      this.sendRaw({ jsonrpc: '2.0', id, method, params });
+    });
+  }
+
+  private notify(method: string, params: JsonObject): void {
+    this.sendRaw({ jsonrpc: '2.0', method, params });
+  }
+
+  private respond(id: RpcId, result: JsonObject): void {
+    this.sendRaw({ jsonrpc: '2.0', id, result });
+  }
+
+  private respondError(id: RpcId, code: number, message: string): void {
+    this.sendRaw({ jsonrpc: '2.0', id, error: { code, message } });
+  }
+
+  private async run(): Promise<void> {
+    const child = await this.launch(this.ctx);
+    this.child = child;
+    const stdout = createInterface({ input: child.stdout as Readable });
+    stdout.on('line', (line) => this.onLine(line));
+    const stderr = createInterface({ input: child.stderr as Readable });
+    stderr.on('line', (line) => {
+      if (!line.trim()) return;
+      this.stderrTail.push(line.trim());
+      if (this.stderrTail.length > 6) this.stderrTail.shift();
+      this.ctx.log(`vibe-acp: ${line}`);
+    });
+    child.on('error', (err) => {
+      this.failPending(err);
+      this.close();
+    });
+    child.on('close', (code, signal) => {
+      const detail = this.stderrTail.length ? ` (${this.stderrTail.at(-1)})` : '';
+      this.failPending(
+        new Error(
+          `Mistral Vibe exited${code !== null ? ` with code ${code}` : signal ? ` (${signal})` : ''}${detail}`,
+        ),
+      );
+      this.finishOut();
+    });
+    if (this.closed) {
+      child.stdin.end();
+      child.kill();
+      return;
+    }
+
+    await this.request('initialize', {
+      protocolVersion: 1,
+      clientCapabilities: {},
+      clientInfo: { name: 'web-latex-mcp-ui', version: getServerVersion() },
+    });
+
+    const mcpServers = buildMcpServers(this.ctx);
+    const saved = this.ctx.meta.sessionId;
+    let sid: string | undefined;
+
+    if (saved) {
+      this.replayingHistory = true;
+      try {
+        const loaded = await this.request('session/load', {
+          sessionId: saved,
+          cwd: this.ctx.cwd,
+          mcpServers,
+        });
+        sid = saved;
+        this.sentSystemContext = true;
+        this.updateCatalogFromConfig(loaded.configOptions);
+      } catch {
+        // Saved session no longer exists on this host; start a fresh one cleanly.
+      } finally {
+        this.replayingHistory = false;
+      }
+    }
+
+    if (!sid) {
+      const created = await this.request('session/new', {
+        cwd: this.ctx.cwd,
+        mcpServers,
+      });
+      if (typeof created.sessionId !== 'string' || !created.sessionId) {
+        throw new Error('Mistral Vibe did not return a session ID.');
+      }
+      sid = created.sessionId;
+      this.updateCatalogFromConfig(created.configOptions);
+    }
+
+    this.sessionId = sid;
+    const model = this.ctx.meta.model?.trim() || '';
+    const effort = this.ctx.meta.effort?.trim() || '';
+
+    if (model) await this.applyConfig('model', model);
+    if (effort) await this.applyConfig('thinking', effort);
+    await this.applyConfig('mode', vibeMode(this.mode));
+
+    this.emit({
+      type: 'system',
+      subtype: 'init',
+      session_id: sid,
+      ...(model ? { model } : {}),
+    });
+
+    while (!this.closed) {
+      const next = await this.input.next();
+      if (next.done || this.closed) break;
+      this.queued.push(next.value);
+      this.dispatch();
+    }
+    this.close();
+  }
+
+  private updateCatalogFromConfig(configOptions: unknown): void {
+    const discovered = parseVibeConfigModels(configOptions);
+    if (discovered.length > 0) this.onModelsDiscovered(discovered);
+  }
+
+  private async applyConfig(configId: string, value: string): Promise<void> {
+    if (!this.sessionId || !value) return;
+    try {
+      const res = await this.request('session/set_config_option', {
+        sessionId: this.sessionId,
+        configId,
+        value,
+      });
+      this.updateCatalogFromConfig(res.configOptions);
+    } catch (err) {
+      this.ctx.log(`Mistral Vibe config ${configId}=${value}: ${(err as Error).message}`);
+    }
+  }
+
+  private dispatch(): void {
+    if (this.closed || this.promptInFlight || !this.sessionId) return;
+    const next = this.queued.shift();
+    if (!next) return;
+    this.promptInFlight = true;
+    this.interrupted = false;
+    this.resetTurnBuffers();
+    this.emit({
+      type: 'user',
+      session_id: this.sessionId,
+      uuid: next.uuid,
+      message: { role: 'user', content: next.message.content },
+    });
+    this.emitState('running');
+
+    const promptText =
+      !this.sentSystemContext && this.ctx.systemPrompt
+        ? `<instructions>\n${this.ctx.systemPrompt}\n</instructions>\n\n${next.message.content}`
+        : next.message.content;
+    this.sentSystemContext = true;
+
+    void this.request('session/prompt', {
+      sessionId: this.sessionId,
+      prompt: [{ type: 'text', text: promptText }],
+    })
+      .then((res) => {
+        this.flushAssistantBuffers();
+        const stopReason = typeof res.stopReason === 'string' ? res.stopReason : '';
+        if (stopReason === 'cancelled' || this.interrupted) {
+          this.emitState('idle');
+        } else {
+          this.emit({
+            type: 'result',
+            subtype: 'success',
+            is_error: false,
+            session_id: this.sessionId,
+          });
+          this.emitState('idle');
+        }
+      })
+      .catch((err: unknown) => {
+        this.flushAssistantBuffers();
+        if (!this.closed && !this.interrupted) {
+          const msg = (err as Error).message || String(err);
+          const actionable = /sign in to mistral/i.test(msg)
+            ? `${msg} Run \`vibe-acp --setup\` in a terminal to sign into Mistral Vibe.`
+            : msg;
+          this.emit({
+            type: 'result',
+            subtype: 'error_during_execution',
+            session_id: this.sessionId,
+            errors: [actionable],
+          });
+        }
+        this.emitState('idle');
+      })
+      .finally(() => {
+        this.promptInFlight = false;
+        this.dispatch();
+      });
+  }
+
+  private resetTurnBuffers(): void {
+    this.activeBlockStarted = false;
+    this.textBuf = '';
+    this.thoughtBuf = '';
+    this.seenToolStarts.clear();
+    this.reportedToolResults.clear();
+  }
+
+  private flushAssistantBuffers(): void {
+    const blocks: Array<Record<string, unknown>> = [];
+    if (this.thoughtBuf.trim()) {
+      blocks.push({ type: 'thinking', thinking: this.thoughtBuf });
+    }
+    if (this.textBuf) {
+      if (this.activeBlockStarted) {
+        this.emit({
+          type: 'stream_event',
+          session_id: this.sessionId,
+          event: { type: 'content_block_stop', index: 0 },
+        });
+      }
+      blocks.push({ type: 'text', text: this.textBuf });
+    }
+    this.activeBlockStarted = false;
+    this.textBuf = '';
+    this.thoughtBuf = '';
+    if (blocks.length) {
+      this.emit({
+        type: 'assistant',
+        session_id: this.sessionId,
+        parent_tool_use_id: null,
+        message: { role: 'assistant', content: blocks },
+      });
+    }
+  }
+
+  private onLine(raw: string): void {
+    if (!raw.trim()) return;
+    let msg: JsonObject;
+    try {
+      msg = JSON.parse(raw) as JsonObject;
+    } catch {
+      return;
+    }
+
+    if (typeof msg.method === 'string' && msg.id !== undefined && msg.id !== null) {
+      void this.onServerRequest(msg.id as RpcId, msg.method, object(msg.params));
+      return;
+    }
+
+    if (typeof msg.method === 'string') {
+      this.onNotification(msg.method, object(msg.params));
+      return;
+    }
+
+    if (typeof msg.id === 'number') {
+      const waiter = this.pending.get(msg.id);
+      if (!waiter) return;
+      this.pending.delete(msg.id);
+      if (msg.error !== undefined) {
+        const errObj = object(msg.error);
+        const detail =
+          typeof errObj.message === 'string' && errObj.message
+            ? errObj.message
+            : 'Mistral Vibe request failed.';
+        waiter.reject(new Error(detail));
+      } else {
+        waiter.resolve(object(msg.result));
+      }
+    }
+  }
+
+  private onNotification(method: string, params: JsonObject): void {
+    if (method !== 'session/update') return;
+    if (this.replayingHistory) return;
+    const update = object(params.update);
+    const kind = typeof update.sessionUpdate === 'string' ? update.sessionUpdate : '';
+
+    if (kind === 'config_option_update') {
+      this.updateCatalogFromConfig(update.configOptions);
+      return;
+    }
+
+    if (kind === 'agent_thought_chunk') {
+      const text = extractTextFromContent(update.content);
+      if (text) this.thoughtBuf += text;
+      return;
+    }
+
+    if (kind === 'agent_message_chunk') {
+      const text = extractTextFromContent(update.content);
+      if (!text) return;
+      if (!this.activeBlockStarted) {
+        this.activeBlockStarted = true;
+        this.emit({
+          type: 'stream_event',
+          session_id: this.sessionId,
+          event: { type: 'message_start' },
+        });
+        this.emit({
+          type: 'stream_event',
+          session_id: this.sessionId,
+          event: { type: 'content_block_start', index: 0, content_block: { type: 'text' } },
+        });
+      }
+      this.textBuf += text;
+      this.emit({
+        type: 'stream_event',
+        session_id: this.sessionId,
+        event: {
+          type: 'content_block_delta',
+          index: 0,
+          delta: { type: 'text_delta', text },
+        },
+      });
+      return;
+    }
+
+    if (kind === 'tool_call' || kind === 'tool_call_update') {
+      const toolId = typeof update.toolCallId === 'string' ? update.toolCallId : '';
+      if (!toolId) return;
+      const status = typeof update.status === 'string' ? update.status : '';
+      const rawName =
+        typeof update.title === 'string' && update.title.trim()
+          ? update.title.trim()
+          : typeof update.kind === 'string' && update.kind.trim()
+            ? update.kind.trim()
+            : 'tool';
+      const input = object(update.rawInput);
+
+      if (!this.seenToolStarts.has(toolId)) {
+        this.flushAssistantBuffers();
+        this.seenToolStarts.add(toolId);
+        this.emit({
+          type: 'assistant',
+          session_id: this.sessionId,
+          parent_tool_use_id: null,
+          message: {
+            role: 'assistant',
+            content: [{ type: 'tool_use', id: toolId, name: rawName, input }],
+          },
+        });
+      }
+
+      if (
+        (status === 'completed' || status === 'failed') &&
+        !this.reportedToolResults.has(toolId)
+      ) {
+        this.reportedToolResults.add(toolId);
+        const text = formatToolResult(update) || (status === 'failed' ? 'Tool failed.' : 'ok');
+        this.emit({
+          type: 'user',
+          session_id: this.sessionId,
+          message: {
+            role: 'user',
+            content: [
+              {
+                type: 'tool_result',
+                tool_use_id: toolId,
+                content: [{ type: 'text', text }],
+                is_error: status === 'failed',
+              },
+            ],
+          },
+        });
+      }
+      return;
+    }
+
+    if (kind === 'usage_update') {
+      const size = typeof update.size === 'number' ? update.size : 0;
+      const used = typeof update.used === 'number' ? update.used : 0;
+      if (used > 0) {
+        this.emit({
+          type: 'system',
+          subtype: 'context_usage',
+          session_id: this.sessionId,
+          context: { tokens: used, window: size },
+        });
+      }
+    }
+  }
+
+  private async onServerRequest(id: RpcId, method: string, params: JsonObject): Promise<void> {
+    if (method === 'session/request_permission') {
+      const tc = object(params.toolCall);
+      const toolName =
+        typeof tc.title === 'string' && tc.title.trim()
+          ? tc.title.trim()
+          : typeof tc.kind === 'string' && tc.kind.trim()
+            ? tc.kind.trim()
+            : 'Mistral Vibe tool';
+      const input = object(tc.rawInput);
+      const options = params.options;
+      this.emitState('requires_action');
+      try {
+        const decision = await this.ctx.requestPermission(toolName, input, {
+          signal: this.ctx.abort.signal,
+        });
+        if (decision.behavior === 'allow') {
+          const always = Boolean(decision.updatedPermissions?.length);
+          const optionId = pickPermissionOption(options, 'allow', always);
+          if (optionId) {
+            this.respond(id, { outcome: { outcome: 'selected', optionId } });
+          } else {
+            this.respond(id, { outcome: { outcome: 'cancelled' } });
+          }
+        } else {
+          const optionId = pickPermissionOption(options, 'deny', false);
+          if (optionId) {
+            this.respond(id, { outcome: { outcome: 'selected', optionId } });
+          } else {
+            this.respond(id, { outcome: { outcome: 'cancelled' } });
+          }
+        }
+      } catch {
+        this.respond(id, { outcome: { outcome: 'cancelled' } });
+      } finally {
+        if (this.promptInFlight) this.emitState('running');
+      }
+      return;
+    }
+
+    this.respondError(id, -32601, `Unsupported client method: ${method}`);
+  }
+
+  private failPending(err: Error): void {
+    for (const waiter of this.pending.values()) waiter.reject(err);
+    this.pending.clear();
+  }
+
   async interrupt(): Promise<void> {
-    this.turnAbort?.abort();
+    this.interrupted = true;
+    this.queued.length = 0;
+    if (this.sessionId && this.promptInFlight) {
+      this.notify('session/cancel', { sessionId: this.sessionId });
+    }
   }
 
   async setPermissionMode(mode: string): Promise<void> {
     this.mode = mode;
-  }
-
-  async supportedCommands(): Promise<Array<{ name: string }>> {
-    return [];
+    await this.applyConfig('mode', vibeMode(mode));
   }
 
   close(): void {
-    this.stop();
-  }
-
-  private stop(): void {
-    if (this.stopped) return;
-    this.stopped = true;
-    this.turnAbort?.abort();
-    this.inputDone = true;
-    this.inputWake?.();
-    void this.mcp?.close().catch(() => undefined);
-    this.endStream();
-  }
-
-  // ---- the input queue
-  private async consumeInput(): Promise<void> {
-    try {
-      for await (const u of this.ctx.input) {
-        if (this.stopped) break;
-        this.pending.push(u);
-        this.inputWake?.();
-      }
-    } catch {
-      // the queue was closed
-    }
-    this.inputDone = true;
-    this.inputWake?.();
-  }
-
-  private async nextInput(): Promise<UserInput | undefined> {
-    for (;;) {
-      const u = this.pending.shift();
-      if (u) return u;
-      if (this.inputDone || this.stopped) return undefined;
-      await new Promise<void>((r) => (this.inputWake = r));
-      this.inputWake = undefined;
-    }
-  }
-
-  /** A message taken in: echoed to the page (its `uuid` leaves the queue), kept for the model. */
-  private takeIn(u: UserInput): void {
-    this.emit({
-      type: 'user',
-      session_id: this.sessionId,
-      ...(u.uuid ? { uuid: u.uuid } : {}),
-      message: { role: 'user', content: u.message.content },
-    });
-    this.history.push({ role: 'user', content: u.message.content });
-  }
-
-  // ---- the conversation
-  private async pump(): Promise<void> {
-    try {
-      const headers: Record<string, string> = {
-        [HEADER_SESSION]: this.ctx.sessionId,
-        ...(this.ctx.dev ? {} : { [HEADER_DEFAULT_PROJECT]: this.ctx.paper }),
-        [HEADER_APPROVALS]: 'flag',
-      };
-      this.mcp = await this.deps.connect(this.ctx.endpoint, headers);
-      const tools = await this.mcp.listTools();
-      this.toolDefs = tools.map((t) => ({
-        type: 'function',
-        function: {
-          name: TOOL_PREFIX + t.name,
-          description: t.description ?? '',
-          parameters: t.inputSchema ?? { type: 'object', properties: {} },
-        },
-      }));
-      this.emit({
-        type: 'system',
-        subtype: 'init',
-        session_id: this.sessionId,
-        model: this.model,
-        slash_commands: [],
-      });
-      void this.consumeInput();
-      for (;;) {
-        const first = await this.nextInput();
-        if (!first) break;
-        this.takeIn(first);
-        await this.runTurn();
-        if (this.stopped) break;
-      }
-    } catch (err) {
-      if (!this.stopped) {
-        this.emit({
-          type: 'result',
-          subtype: 'error_during_execution',
-          session_id: this.sessionId,
-          errors: [(err as Error).message],
-        });
-      }
-    } finally {
-      await this.mcp?.close().catch(() => undefined);
-      this.endStream();
-    }
-  }
-
-  private async runTurn(): Promise<void> {
-    this.turnAbort = new AbortController();
-    const signal = this.turnAbort.signal;
-    const state = (s: string): void =>
-      this.emit({ type: 'system', subtype: 'session_state_changed', state: s, session_id: this.sessionId });
-    try {
-      state('running');
-      for (let round = 0; round < MAX_TURNS; round++) {
-        // messages sent while the turn ran go in before the next call
-        let extra: UserInput | undefined;
-        while ((extra = this.pending.shift())) this.takeIn(extra);
-        const res = await this.chatCompletion(signal);
-        const blocks: Record<string, unknown>[] = [];
-        if (res.text.trim()) blocks.push({ type: 'text', text: res.text });
-        for (const c of res.calls) {
-          blocks.push({ type: 'tool_use', id: c.id, name: c.name, input: c.input });
-        }
-        this.emit({
-          type: 'assistant',
-          session_id: this.sessionId,
-          message: { role: 'assistant', content: blocks, usage: res.usage },
-        });
-        this.history.push({
-          role: 'assistant',
-          content: res.text,
-          ...(res.calls.length
-            ? {
-                tool_calls: res.calls.map((c) => ({
-                  id: c.id,
-                  type: 'function',
-                  function: { name: c.name, arguments: JSON.stringify(c.input) },
-                })),
-              }
-            : {}),
-        });
-        if (!res.calls.length) {
-          state('idle');
-          return;
-        }
-        this.unanswered = [...res.calls];
-        for (const call of res.calls) {
-          const raw = call.name.startsWith(TOOL_PREFIX) ? call.name.slice(TOOL_PREFIX.length) : call.name;
-          const outcome = await this.runCall(raw, call, signal);
-          if (outcome === 'interrupted') {
-            state('idle');
-            return;
-          }
-        }
-      }
-      this.emit({
-        type: 'result',
-        subtype: 'error_max_turns',
-        session_id: this.sessionId,
-      });
-      state('idle');
-    } catch (err) {
-      if (signal.aborted || this.stopped) {
-        state('idle');
-        return;
-      }
-      this.emit({
-        type: 'result',
-        subtype: 'error_during_execution',
-        session_id: this.sessionId,
-        errors: [(err as Error).message],
-      });
-      state('idle');
-    } finally {
-      this.answerUnanswered();
-      this.turnAbort = undefined;
-    }
-  }
-
-  /** One tool call: a card unless the mode or the tool says otherwise, then the MCP call. */
-  private async runCall(
-    raw: string,
-    call: ToolCall,
-    signal: AbortSignal,
-  ): Promise<'done' | 'interrupted'> {
-    let perm: Permission | undefined;
-    if (!this.maySkipCard(raw)) {
-      perm = await this.ctx.requestPermission(call.name, call.input, { signal });
-      if (perm.behavior === 'deny') {
-        if (perm.interrupt) return 'interrupted';
-        this.answerCall(call, [{ type: 'text', text: perm.message }], true);
-        return 'done';
-      }
-    }
-    const input = perm?.behavior === 'allow' ? perm.updatedInput : call.input;
-    const res = await this.mcp!.callTool(raw, input);
-    this.answerCall(call, res.content, res.isError === true);
-    return 'done';
-  }
-
-  /** The card is skipped for read-only tools, everything in Auto, file edits in accept-edits. */
-  private maySkipCard(raw: string): boolean {
-    if (this.mode === 'auto') return true;
-    if (READ_ONLY_TOOLS.has(raw)) return true;
-    if (this.mode === 'acceptEdits' && FILE_EDIT_TOOLS.has(raw)) return true;
-    return false;
-  }
-
-  /** The call's answer: to the page as a `tool_result`, to the model as a `tool` message. */
-  /**
-   * The calls of the last assistant message an interrupt, a "deny and stop" or an error left without
-   * an answer. Mistral refuses a conversation in which a tool call has none, so every later message
-   * of the session would fail.
-   */
-  private answerUnanswered(): void {
-    const left = this.unanswered;
-    this.unanswered = [];
-    for (const call of left) {
-      this.answerCall(call, [{ type: 'text', text: 'Not run: the turn was interrupted.' }], true);
-    }
-  }
-
-  private answerCall(call: ToolCall, content: unknown, isError: boolean): void {
-    this.unanswered = this.unanswered.filter((c) => c !== call);
-    this.emit({
-      type: 'user',
-      session_id: this.sessionId,
-      message: {
-        role: 'user',
-        content: [{ type: 'tool_result', tool_use_id: call.id, content, is_error: isError }],
-      },
-    });
-    const text = toolResultText(content);
-    this.history.push({
-      role: 'tool',
-      tool_call_id: call.id,
-      name: call.name,
-      content: text || (isError ? 'Error' : '(no output)'),
-    });
-  }
-
-  /** One streamed chat-completions call; the text streams to the page as it arrives. */
-  private async chatCompletion(signal: AbortSignal): Promise<{
-    text: string;
-    calls: ToolCall[];
-    usage: Record<string, unknown> | undefined;
-  }> {
-    const res = await this.deps.fetchFn(MISTRAL_API_URL, {
-      method: 'POST',
-      headers: {
-        authorization: `Bearer ${this.deps.apiKey}`,
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: this.model,
-        messages: this.history,
-        tools: this.toolDefs,
-        stream: true,
-        ...(this.effort ? { reasoning_effort: this.effort } : {}),
-      }),
-      signal,
-    });
-    if (!res.ok) {
-      const detail = await res.text().catch(() => '');
-      throw new Error(`Mistral answered ${res.status}: ${detail.slice(0, 300)}`);
-    }
-    let text = '';
-    const calls = new Map<number, { id?: string; name?: string; args: string }>();
-    let usage: Record<string, unknown> | undefined;
-    this.emit({
-      type: 'stream_event',
-      session_id: this.sessionId,
-      event: { type: 'message_start' },
-    });
-    for await (const line of sseLines(res.body)) {
-      if (!line.startsWith('data:')) continue;
-      const data = line.slice(5).trim();
-      if (!data || data === '[DONE]') continue;
-      let chunk: Record<string, unknown>;
+    if (this.closed) return;
+    this.closed = true;
+    this.failPending(new Error('Mistral Vibe session closed.'));
+    if (this.child) {
       try {
-        chunk = JSON.parse(data) as Record<string, unknown>;
+        this.child.stdin.end();
       } catch {
-        continue;
+        // already closed
       }
-      const choice = (chunk.choices as Array<Record<string, unknown>> | undefined)?.[0];
-      const delta = (choice?.delta ?? {}) as Record<string, unknown>;
-      if (typeof delta.content === 'string' && delta.content) {
-        if (!text) {
-          this.emit({
-            type: 'stream_event',
-            session_id: this.sessionId,
-            event: { type: 'content_block_start', index: 0, content_block: { type: 'text' } },
-          });
-        }
-        text += delta.content;
-        this.emit({
-          type: 'stream_event',
-          session_id: this.sessionId,
-          event: {
-            type: 'content_block_delta',
-            index: 0,
-            delta: { type: 'text_delta', text: delta.content },
-          },
+      if (!this.child.killed) this.child.kill('SIGTERM');
+    }
+    this.finishOut();
+  }
+
+  [Symbol.asyncIterator](): AsyncIterator<AgentMessage> {
+    return {
+      next: () => {
+        const msg = this.out.shift();
+        if (msg) return Promise.resolve({ value: msg, done: false });
+        if (this.outDone) return Promise.resolve({ value: undefined, done: true });
+        return new Promise((resolve) => {
+          this.outWake = resolve;
         });
-      }
-      for (const tc of (delta.tool_calls ?? []) as Array<Record<string, unknown>>) {
-        const i = typeof tc.index === 'number' ? tc.index : 0;
-        const acc = calls.get(i) ?? { args: '' };
-        const fn = (tc.function ?? {}) as Record<string, unknown>;
-        if (typeof tc.id === 'string') acc.id = tc.id;
-        if (typeof fn.name === 'string') acc.name = fn.name;
-        if (typeof fn.arguments === 'string') acc.args += fn.arguments;
-        calls.set(i, acc);
-      }
-      if (chunk.usage && typeof chunk.usage === 'object') usage = chunk.usage as Record<string, unknown>;
-    }
-    const parsed: ToolCall[] = [];
-    for (const acc of calls.values()) {
-      let input: Record<string, unknown> = {};
-      try {
-        const v: unknown = JSON.parse(acc.args || '{}');
-        if (typeof v === 'object' && v !== null && !Array.isArray(v)) input = v as Record<string, unknown>;
-      } catch {
-        input = { arguments: acc.args };
-      }
-      parsed.push({ id: acc.id ?? randomUUID(), name: acc.name ?? '', input });
-    }
-    return { text, calls: parsed, usage: mapUsage(usage) };
+      },
+      return: () => {
+        this.close();
+        return Promise.resolve({ value: undefined, done: true });
+      },
+    };
   }
 }
 
-/** Mistral's usage, in the shape the page reads (`contextTokens`): its prompt/completion tokens. */
-function mapUsage(usage: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
-  if (!usage) return undefined;
-  const n = (k: string): number => (typeof usage[k] === 'number' ? (usage[k] as number) : 0);
-  return {
-    input_tokens: n('prompt_tokens'),
-    output_tokens: n('completion_tokens'),
-    cache_read_input_tokens: 0,
-    cache_creation_input_tokens: 0,
-  };
-}
-
-/** The `data:` lines of an SSE body. */
-async function* sseLines(body: ReadableStream<Uint8Array> | null): AsyncGenerator<string> {
-  if (!body) return;
-  const reader = body.getReader();
-  const dec = new TextDecoder();
-  let buf = '';
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buf += dec.decode(value, { stream: true });
-      let i: number;
-      while ((i = buf.indexOf('\n')) >= 0) {
-        const line = buf.slice(0, i).replace(/\r$/, '');
-        buf = buf.slice(i + 1);
-        if (line) yield line;
-      }
-    }
-    const last = buf.replace(/\r$/, '');
-    if (last) yield last;
-  } finally {
-    reader.releaseLock();
-  }
-}
-
-/**
- * The conversation so far, as Mistral messages: your messages and the agent's texts. Its tool
- * steps come back too, as the `tool_calls`/`tool` pair the API wants, so the model sees what it
- * did; notes and thinking stay out.
- */
-function rebuildHistory(items: ChatItem[] | undefined): MistralMessage[] {
-  const out: MistralMessage[] = [];
-  let run: { calls: Array<{ id: string; name: string; input: Record<string, unknown> }>; results: Map<string, string> } | undefined;
-  const flush = (): void => {
-    if (!run || !run.calls.length) {
-      run = undefined;
-      return;
-    }
-    out.push({
-      role: 'assistant',
-      content: '',
-      tool_calls: run.calls.map((c) => ({
-        id: c.id,
-        type: 'function',
-        function: { name: TOOL_PREFIX + c.name, arguments: JSON.stringify(c.input) },
-      })),
-    });
-    for (const c of run.calls) {
-      out.push({
-        role: 'tool',
-        tool_call_id: c.id,
-        name: TOOL_PREFIX + c.name,
-        content: run.results.get(c.id) ?? '(no result recorded)',
-      });
-    }
-    run = undefined;
-  };
-  for (const it of items ?? []) {
-    if (it.k === 'user' || it.k === 'cmd') {
-      flush();
-      out.push({ role: 'user', content: it.text });
-    } else if (it.k === 'text') {
-      flush();
-      out.push({ role: 'assistant', content: it.text });
-    } else if (it.k === 'tool') {
-      run ??= { calls: [], results: new Map() };
-      run.calls.push({ id: it.id, name: it.name, input: it.input });
-    } else if (it.k === 'result' && run) {
-      run.results.set(it.id, it.text);
-    }
-  }
-  flush();
-  return out;
-}
-
-/** The Mistral backend: `id: 'mistral'`. */
+/** The Mistral Vibe ACP backend: `id: 'mistral'`. */
 export function mistralBackend(deps: MistralBackendDeps = {}): AgentBackend {
-  const env = deps.env ?? process.env;
-  const keyNow = (ctxEnv?: NodeJS.ProcessEnv): string =>
-    deps.resolveKey?.().trim() || (ctxEnv?.[API_KEY_VAR] ?? env[API_KEY_VAR] ?? '').trim();
+  const checkAvailable = deps.checkAvailable ?? defaultCheckAvailable;
+  const launch = deps.launch ?? defaultLaunch;
+  let catalog: AgentModel[] = MISTRAL_MODELS;
+  const onModelsDiscovered = (discovered: AgentModel[]): void => {
+    catalog = [MISTRAL_MODELS[0]!, ...discovered];
+  };
+
   return {
     id: 'mistral',
-    label: 'Mistral',
+    label: 'Mistral Vibe',
     models: MISTRAL_MODELS,
+    listModels: () => Promise.resolve(catalog),
     efforts: MISTRAL_EFFORTS,
-    unavailable: () =>
-      Promise.resolve(
-        keyNow()
-          ? undefined
-          : `${API_KEY_VAR} is not set: add it in Settings → API keys (or set ${API_KEY_VAR} in the UI environment).`,
-      ),
-    start(ctx) {
-      const apiKey = keyNow(ctx.env);
-      if (!apiKey) {
-        return Promise.reject(new Error(`${API_KEY_VAR} is not set.`));
-      }
-      return Promise.resolve(
-        new MistralSession(ctx, {
-          fetchFn: deps.fetchFn ?? fetch,
-          connect: deps.connect ?? defaultConnect,
-          apiKey,
-        }),
-      );
+    unavailable: () => checkAvailable(),
+    async start(ctx) {
+      const err = await checkAvailable();
+      if (err) throw new Error(err);
+      return new MistralVibeSession(ctx, launch, onModelsDiscovered);
     },
   };
 }
