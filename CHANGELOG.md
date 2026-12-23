@@ -46,6 +46,11 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
   to the browser, blocked from paired phones, redacted from errors/logs, and activate voice mode
   immediately with no restart.
 
+- **Separated user and agent turns in the Voice Mode transcript.** Always displays the speaker
+  label (previously hidden on active agent replies), aligns user turns to the right in a soft
+  bubble (`You`, muted label), aligns agent turns to the left with an accent border and label,
+  renders status lines as centered pills, and improves history readability.
+
 - **In-app folder explorer for linking a paper's code repository.** Clicking **Link repo** (or
   **Code repo…** in the paper menu) opens a browseable folder picker dialog backed by
   `GET /api/dirs` — works both locally and remotely over SSH — with editable path bar, parent/home

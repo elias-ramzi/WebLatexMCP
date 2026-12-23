@@ -315,12 +315,15 @@ function renderTranscript() {
     }
     return -1;
   })();
+  let prevSpokenRole = "";
   turnsEl.replaceChildren(
     ...visible.map((t, idx) => {
       if (t.role === "status") {
         return h("div", { class: "v-turn v-turn-status" }, t.text);
       }
       const isActive = idx === lastSpokenIdx;
+      const switched = Boolean(prevSpokenRole && prevSpokenRole !== t.role);
+      prevSpokenRole = t.role;
       const txtEl = h("span", { class: "v-txt" });
       if (t.role === "model" && typeof t.spokenChars === "number" && t.spokenChars < t.text.length) {
         const spoken = t.text.slice(0, t.spokenChars);
@@ -341,7 +344,6 @@ function renderTranscript() {
       } else {
         txtEl.textContent = t.text.trim();
       }
-      const showWho = !isActive || t.role === "user";
       return h(
         "div",
         {
@@ -349,9 +351,10 @@ function renderTranscript() {
             "v-turn v-turn-" +
             t.role +
             (isActive ? " v-turn-active" : " v-turn-history") +
+            (switched ? " v-turn-switch" : "") +
             (t.live ? " live" : ""),
         },
-        showWho ? h("span", { class: "v-who" }, t.role === "user" ? "You" : whoModel) : null,
+        h("span", { class: "v-who" }, t.role === "user" ? "You" : whoModel),
         txtEl,
       );
     }),
