@@ -184,10 +184,47 @@ function rootMenu() {
   if (!paper || btn.disabled) return;
   if (m.matches(":popover-open")) { menuClose(m); return; }
   let loading = true;
+  let showAll = false;
+  let otherRootCount = 0;
   let listNote = "";
+  /** @type {{ path: string }[]} */
+  let shownFiles = [];
+  const gen = view.gen;
+  let reqGen = 0;
+  const loadList = () => {
+    const myReq = ++reqGen;
+    loading = true;
+    listNote = "";
+    draw();
+    const filter = showAll ? "tex" : "roots";
+    api("GET", "/api/files?paper=" + encodeURIComponent(paper) + "&filter=" + filter).then((r) => {
+      if (gen !== view.gen || paper !== view.paper || myReq !== reqGen) return;
+      loading = false;
+      shownFiles = Array.isArray(r.files) ? r.files : [];
+      view.texFiles = shownFiles;
+      otherRootCount = typeof r.otherRootCount === "number" ? r.otherRootCount : 0;
+      listNote = typeof r.note === "string" ? r.note : "";
+      draw();
+      placeRootMenu();
+    }, (e) => {
+      if (gen !== view.gen || paper !== view.paper || myReq !== reqGen) return;
+      loading = false;
+      ul.replaceChildren(h("div", { class: "small" }, /** @type {Error} */ (e).message));
+    });
+  };
   const draw = () => {
     const want = q.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
-    const hits = view.texFiles.filter((f) => want.every((w) => f.path.toLowerCase().includes(w)));
+    const list = [...shownFiles];
+    // Keep the currently active root visible even if it lives in a subfolder or lacks \documentclass.
+    if (view.rootFile && !loading && !list.some((f) => f.path === view.rootFile)) {
+      list.unshift({ path: view.rootFile });
+    }
+    const hits = list.filter((f) => want.every((w) => f.path.toLowerCase().includes(w)));
+    const emptyMsg = list.length
+      ? (showAll ? "No .tex file matches." : "No compilable root .tex matches.")
+      : loading
+        ? "Loading…"
+        : (showAll ? "No .tex files found." : "No compilable .tex files at the project root.");
     /** @type {any[]} */
     const rows = hits.length ? hits.map((f) => {
       const active = f.path === view.rootFile;
@@ -197,10 +234,20 @@ function rootMenu() {
         class: active ? "on" : "",
         onclick: () => pickRoot(f.path),
       }, h("span", { class: "ck", "aria-hidden": "true" }, active ? "✓" : ""), h("span", { class: "nm" }, f.path));
-    }) : [h("div", { class: "small" }, view.texFiles.length ? "No .tex file matches." : loading ? "Loading…" : "No .tex files found.")];
+    }) : [h("div", { class: "small" }, emptyMsg)];
     if (listNote) rows.push(h("div", { class: "small" }, listNote));
+    if (!showAll && !loading && otherRootCount > 0) {
+      rows.push(h("div", { class: "small" }, otherRootCount + " other root .tex hidden (no \\documentclass)."));
+    }
+    rows.push(h("hr", { "aria-hidden": "true" }));
+    rows.push(h("button", {
+      type: "button",
+      role: "menuitem",
+      class: "tx-auto",
+      onclick: () => { showAll = !showAll; q.focus(); loadList(); },
+    }, h("span", { class: "ck", "aria-hidden": "true" }, ""),
+    h("span", { class: "nm" }, showAll ? "Show root candidates only" : "Show all .tex files…")));
     if (view.rootSource === "registered") {
-      rows.push(h("hr", { "aria-hidden": "true" }));
       rows.push(h("button", {
         type: "button",
         role: "menuitem",
@@ -230,23 +277,10 @@ function rootMenu() {
     } else if (e.key === "Home") { e.preventDefault(); items[0].focus(); }
     else if (e.key === "End") { e.preventDefault(); items[items.length - 1].focus(); }
   };
-  draw();
   menuOpen(m, btn, "--tx-root");
   placeRootMenu();
   q.focus();
-  const gen = view.gen;
-  api("GET", "/api/files?paper=" + encodeURIComponent(paper) + "&filter=tex").then((r) => {
-    if (gen !== view.gen || paper !== view.paper) return;
-    loading = false;
-    view.texFiles = Array.isArray(r.files) ? r.files : [];
-    listNote = typeof r.note === "string" ? r.note : "";
-    draw();
-    placeRootMenu();
-  }, (e) => {
-    if (gen !== view.gen || paper !== view.paper) return;
-    loading = false;
-    ul.replaceChildren(h("div", { class: "small" }, /** @type {Error} */ (e).message));
-  });
+  loadList();
 }
 
 /** The page's colours, as cc-servers sends them to the apps it frames (its jobsTheme). */

@@ -679,11 +679,12 @@ export class UiServer {
           await remote.devices.remove(body.id);
           return { ok: true };
         }
-        case 'GET /api/files':
-          return await this.sources().list(
-            await this.requireSources(url.searchParams.get('paper')),
-            url.searchParams.get('filter') === 'tex' ? 'tex' : 'all',
-          );
+        case 'GET /api/files': {
+          const paper = await this.requireSources(url.searchParams.get('paper'));
+          const filter = url.searchParams.get('filter');
+          if (filter === 'roots') return await this.sources().listRoots(paper);
+          return await this.sources().list(paper, filter === 'tex' ? 'tex' : 'all');
+        }
         // An open file is asked after every couple of seconds, with the revision the page has.
         case 'GET /api/file':
           return await this.sources().read(

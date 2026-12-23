@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { stat } from 'node:fs/promises';
+import { constants as fsConstants } from 'node:fs';
+import { open, readdir, stat } from 'node:fs/promises';
 import { merge3 } from '../lib/merge3.js';
 import { isBibFile } from '../lib/bib.js';
 import { UiInputError } from './paperMeta.js';
@@ -79,6 +80,8 @@ const MAX_SAVE_ROUNDS = 6;
 const MAX_CONFLICTS = 5;
 const MAX_CONFLICT_CHARS = 2000;
 const MAX_ERRORS = 50;
+/** How much of a top-level `.tex` file we inspect for `\documentclass`. */
+const ROOT_SNIFF_BYTES = 64 * 1024;
 /** A book's first compile, behind another one in the queue. */
 const COMPILE_TIMEOUT_MS = 20 * 60_000;
 /** A save waits for a running compile: both hold the project. */
@@ -86,6 +89,52 @@ const SAVE_TIMEOUT_MS = COMPILE_TIMEOUT_MS;
 
 export function textRev(text: string): string {
   return createHash('sha1').update(text, 'utf8').digest('hex');
+}
+
+/** Whether a LaTeX source contains an uncommented `\documentclass` command. */
+export function hasDocumentClass(text: string): boolean {
+  for (const raw of text.split(/\r?\n/)) {
+    // Strip LaTeX % comments (ignoring escaped \%).
+    let cut = raw.length;
+    for (let i = 0; i < raw.length; i++) {
+      if (raw[i] === '%') {
+        let bs = 0;
+        for (let j = i - 1; j >= 0 && raw[j] === '\\'; j--) bs++;
+        if (bs % 2 === 0) {
+          cut = i;
+          break;
+        }
+      }
+    }
+    const line = raw.slice(0, cut);
+    const re = /\\documentclass\b/g;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(line)) !== null) {
+      let bs = 0;
+      for (let j = m.index - 1; j >= 0 && line[j] === '\\'; j--) bs++;
+      if (bs % 2 === 0) return true;
+    }
+  }
+  return false;
+}
+
+/** Read up to {@link ROOT_SNIFF_BYTES} of a regular file without following symlinks. */
+async function fileHasDocumentClass(abs: string): Promise<boolean> {
+  const flags =
+    fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0);
+  let handle;
+  try {
+    handle = await open(abs, flags);
+    const st = await handle.stat();
+    if (!st.isFile()) return false;
+    const buf = Buffer.allocUnsafe(Math.min(st.size, ROOT_SNIFF_BYTES));
+    const { bytesRead } = await handle.read(buf, 0, buf.length, 0);
+    return hasDocumentClass(buf.subarray(0, bytesRead).toString('utf8'));
+  } catch {
+    return false;
+  } finally {
+    await handle?.close().catch(() => undefined);
+  }
 }
 
 /** Why a file is shown but not edited, or `undefined`. */
@@ -162,6 +211,27 @@ export class SourceFiles {
         .map((f) => ({ path: f.path, ...(isBibFile(f.path) ? { readOnly: true } : {}) })),
       ...(cut ? { note: `${cut} more files are not listed.` } : {}),
     };
+  }
+
+  /**
+   * Top-level compilable `.tex` candidates (contain an uncommented `\documentclass`). Reads only
+   * the project root directory (never follows symlinks, never truncated by files in subfolders).
+   */
+  async listRoots(paper: string): Promise<{ files: SourceEntry[]; otherRootCount: number }> {
+    const dir = await this.opts.dir(paper);
+    if (!dir) return { files: [], otherRootCount: 0 };
+    const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+    const texNames = entries
+      .filter((e) => !e.isSymbolicLink() && !e.isDirectory() && /\.tex$/i.test(e.name))
+      .map((e) => e.name)
+      .sort((a, b) => a.localeCompare(b));
+    const files: SourceEntry[] = [];
+    let otherRootCount = 0;
+    for (const name of texNames) {
+      if (await fileHasDocumentClass(path.join(dir, name))) files.push({ path: name });
+      else otherRootCount++;
+    }
+    return { files, otherRootCount };
   }
 
   /** The whole file, which also makes it the one this connection last saw (`write_file` checks). */

@@ -1,8 +1,13 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import os from 'node:os';
 import path from 'node:path';
-import { mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
-import { SourceFiles, textRev, type SaveRequest } from '../../src/ui/sourceFiles.js';
+import { mkdtemp, mkdir, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises';
+import {
+  SourceFiles,
+  hasDocumentClass,
+  textRev,
+  type SaveRequest,
+} from '../../src/ui/sourceFiles.js';
 import type { CallOptions, ToolAnswer } from '../../src/ui/daemonClient.js';
 
 /**
@@ -92,6 +97,41 @@ describe('SourceFiles', () => {
       note: '2 more files are not listed.',
     });
     expect(calls[0]).toMatchObject({ name: 'list_files', args: { project: 'p', filter: 'tex' } });
+  });
+
+  it('detects uncommented \\documentclass and lists only compilable root .tex files', async () => {
+    expect(hasDocumentClass('\\documentclass[11pt]{article}\n\\begin{document}')).toBe(true);
+    expect(hasDocumentClass('% \\documentclass{article}\n\\section{Hi}')).toBe(false);
+    expect(hasDocumentClass('50\\% \\documentclass{article}')).toBe(true);
+    expect(hasDocumentClass('line\\\\documentclass{article}')).toBe(false);
+    expect(hasDocumentClass('line\\\\\\documentclass{article}')).toBe(true);
+
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'wlm-roots-'));
+    dirs.push(dir);
+    await writeFile(path.join(dir, 'main.tex'), '\\documentclass{article}\n');
+    await writeFile(path.join(dir, 'slides.tex'), '\\documentclass{beamer}\n');
+    await writeFile(
+      path.join(dir, 'macros.tex'),
+      '% \\documentclass{article}\n\\newcommand{\\x}{1}\n',
+    );
+    await writeFile(path.join(dir, 'notes.md'), '\\documentclass{article}\n');
+    await mkdir(path.join(dir, 'sections'));
+    await writeFile(path.join(dir, 'sections', 'sub.tex'), '\\documentclass{article}\n');
+    const outside = await mkdtemp(path.join(os.tmpdir(), 'wlm-roots-out-'));
+    dirs.push(outside);
+    await writeFile(path.join(outside, 'secret.tex'), '\\documentclass{article}\n');
+    await symlink(path.join(outside, 'secret.tex'), path.join(dir, 'link.tex'));
+
+    const files = new SourceFiles({
+      dir: async () => dir,
+      backend: () => {
+        throw new Error('listRoots should not call list_files');
+      },
+    });
+    expect(await files.listRoots('p')).toEqual({
+      files: [{ path: 'main.tex' }, { path: 'slides.tex' }],
+      otherRootCount: 1,
+    });
   });
 
   it('reads a file once, then only when it changed on disk', async () => {
