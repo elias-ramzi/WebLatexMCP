@@ -98,6 +98,15 @@ export interface ChatSnapshot {
   agent: string;
 }
 
+/** Incremental events emitted by {@link ChatManager.subscribe} for SSE streaming. */
+export type ChatStreamEvent =
+  | { type: 'live-delta'; delta: string }
+  | { type: 'live-reset' }
+  | { type: 'items'; next: number }
+  | { type: 'state'; snapshot: Omit<ChatSnapshot, 'live'> };
+
+export type ChatStreamListener = (event: ChatStreamEvent) => void;
+
 export const PERMISSION_MODES = ['default', 'acceptEdits', 'plan', 'auto'];
 
 /** One entry in the UI's slash-command / skills picker. */
@@ -310,7 +319,7 @@ class PaperChat {
       if (this.working) this.restartWhenIdle = true;
       else this.stop();
     }
-    await this.mgr.store.append(this.paper, [userItem(text)]);
+    await this.mgr.appendItems(this.paper, [userItem(text)]);
     this.error = undefined;
     const uuid = randomUUID();
     if (!this.q) await this.start(backend, endpoint);
@@ -333,6 +342,7 @@ class PaperChat {
       this.status = 'working';
       this.busySince = Date.now();
     }
+    this.mgr.notifyState(this.paper);
   }
 
   private async start(backend: AgentBackend, endpoint: DaemonEndpoint): Promise<void> {
@@ -345,7 +355,7 @@ class PaperChat {
       try {
         if ((await stat(linkedCodeDir)).isDirectory()) activeCodeDir = linkedCodeDir;
         else {
-          await this.mgr.store.append(this.paper, [
+          await this.mgr.appendItems(this.paper, [
             {
               k: 'note',
               text: `The linked code repository (${linkedCodeDir}) is not a directory: starting in the paper folder instead.`,
@@ -354,7 +364,7 @@ class PaperChat {
           ]);
         }
       } catch {
-        await this.mgr.store.append(this.paper, [
+        await this.mgr.appendItems(this.paper, [
           {
             k: 'note',
             text: `The linked code repository (${linkedCodeDir}) could not be accessed: starting in the paper folder instead.`,
@@ -371,7 +381,7 @@ class PaperChat {
     }
     // A backend keeps a conversation by folder when it can: one begun elsewhere cannot resume here.
     if (meta.sessionId && meta.cwd && meta.cwd !== cwd) {
-      await this.mgr.store.append(this.paper, [
+      await this.mgr.appendItems(this.paper, [
         {
           k: 'note',
           text: dev
@@ -391,6 +401,7 @@ class PaperChat {
     this.status = 'starting';
     this.busySince = Date.now();
     this.sawStateEvents = false;
+    this.mgr.notifyState(this.paper);
     const history =
       backend.compaction && meta.sessionId ? [] : (await this.mgr.store.read(this.paper)).items;
     const session = await backend.start({
@@ -440,11 +451,13 @@ class PaperChat {
           if (!this.asks.includes(ask)) return;
           this.asks = this.asks.filter((a) => a !== ask);
           if (this.status === 'waiting' && this.asks.length === 0) this.status = 'working';
+          this.mgr.notifyState(this.paper);
           resolve(p);
         },
       };
       this.asks.push(ask);
       this.status = 'waiting';
+      this.mgr.notifyState(this.paper);
       ctx.signal.addEventListener('abort', () =>
         ask.resolve({ behavior: 'deny', message: 'The request was cancelled.' }),
       );
@@ -485,6 +498,7 @@ class PaperChat {
   /** Change the permission mode: kept for the paper, applied to a running session at once. */
   async setMode(mode: string): Promise<void> {
     await this.mgr.store.setMeta(this.paper, { mode });
+    this.mgr.notifyState(this.paper);
     try {
       await this.q?.setPermissionMode?.(mode);
     } catch (err) {
@@ -507,7 +521,8 @@ class PaperChat {
     } catch (err) {
       if (q === this.q && !this.abort?.signal.aborted) {
         this.error = (err as Error).message;
-        await this.mgr.store.append(this.paper, [
+        this.mgr.notifyState(this.paper);
+        await this.mgr.appendItems(this.paper, [
           { k: 'note', text: `The agent stopped: ${(err as Error).message}`, t: new Date().toISOString() },
         ]);
       }
@@ -516,35 +531,47 @@ class PaperChat {
         this.q = undefined;
         this.input = undefined;
         this.status = 'off';
-        this.live = '';
+        this.resetLive();
         this.busySince = undefined;
         this.queued = [];
         this.denyAll('The session ended.');
+        this.mgr.notifyState(this.paper);
       }
     }
   }
 
   private async onMessage(msg: AgentMessage, agent: string): Promise<void> {
+    let stateChanged = false;
     const sid = typeof msg.session_id === 'string' ? msg.session_id : undefined;
     if (msg.type === 'system' && msg.subtype === 'init') {
-      if (this.status === 'starting') this.status = 'working';
+      if (this.status === 'starting') {
+        this.status = 'working';
+        stateChanged = true;
+      }
       const meta = await this.mgr.store.meta(this.paper);
       if ((meta.agent ?? DEFAULT_AGENT) === agent && typeof msg.model === 'string') {
         this.mgr.models.set(this.paper, msg.model);
+        stateChanged = true;
       }
       if (Array.isArray(msg.slash_commands)) this.mgr.noteCommands(msg.slash_commands as string[]);
     }
     if (sid && msg.type !== 'stream_event') {
       const meta = await this.mgr.store.meta(this.paper);
-      if (meta.sessionId !== sid) await this.mgr.store.setMeta(this.paper, { sessionId: sid }, agent);
+      if (meta.sessionId !== sid) {
+        await this.mgr.store.setMeta(this.paper, { sessionId: sid }, agent);
+        stateChanged = true;
+      }
     }
     if (msg.type === 'system' && msg.subtype === 'session_state_changed') {
       this.sawStateEvents = true;
       if (msg.state === 'idle') this.turnOver();
-      else if (msg.state === 'requires_action') this.status = 'waiting';
-      else if (msg.state === 'running') {
+      else if (msg.state === 'requires_action') {
+        this.status = 'waiting';
+        this.mgr.notifyState(this.paper);
+      } else if (msg.state === 'running') {
         if (this.status !== 'waiting') this.status = 'working';
         this.busySince ??= Date.now();
+        this.mgr.notifyState(this.paper);
       }
       return;
     }
@@ -554,20 +581,30 @@ class PaperChat {
     }
     if (msg.type === 'system' && msg.subtype === 'context_usage' && msg.context) {
       this.context = msg.context;
+      this.mgr.notifyState(this.paper);
       return;
     }
     if (agent === DEFAULT_AGENT && msg.type === 'system' && msg.subtype === 'compact_boundary') {
       // Claude reports the pre-compaction count. Wait for usage from the next model reply.
       this.context = undefined;
+      stateChanged = true;
     }
     if (msg.type === 'assistant' && !msg.parent_tool_use_id) {
-      this.live = '';
+      this.resetLive();
       this.liveBlock = -1;
-      if (this.status === 'starting') this.status = 'working';
+      if (this.status === 'starting') {
+        this.status = 'working';
+        stateChanged = true;
+      }
       const tokens = contextTokens(msg);
-      if (tokens) this.context = { tokens, window: this.window || (agent === DEFAULT_AGENT ? 200_000 : 0) };
+      if (tokens) {
+        this.context = { tokens, window: this.window || (agent === DEFAULT_AGENT ? 200_000 : 0) };
+        stateChanged = true;
+      }
     }
-    if (msg.type === 'user' && !msg.parent_tool_use_id) this.takeQueued(msg);
+    if (msg.type === 'user' && !msg.parent_tool_use_id && this.takeQueued(msg)) {
+      stateChanged = true;
+    }
     if (msg.type === 'result') {
       const w = contextWindow(msg);
       if (w) {
@@ -580,41 +617,59 @@ class PaperChat {
         this.queued = this.queued.filter((q) => !consumed.includes(q.uuid));
       }
       if (!this.sawStateEvents) this.turnOver();
+      stateChanged = true;
     }
+    if (stateChanged) this.mgr.notifyState(this.paper);
     const items: ChatItem[] = itemsFromMessage(msg, undefined, this.mgr.agentLabel(agent));
-    await this.mgr.store.append(this.paper, items);
+    await this.mgr.appendItems(this.paper, items);
   }
 
   /** A message of ours echoed back: the agent has taken it in. */
-  private takeQueued(msg: Record<string, unknown>): void {
+  private takeQueued(msg: Record<string, unknown>): boolean {
     const uuid = msg.uuid;
-    if (typeof uuid === 'string') this.queued = this.queued.filter((q) => q.uuid !== uuid);
+    if (typeof uuid !== 'string') return false;
+    const before = this.queued.length;
+    this.queued = this.queued.filter((q) => q.uuid !== uuid);
+    return this.queued.length !== before;
+  }
+
+  private resetLive(): void {
+    if (!this.live) return;
+    this.live = '';
+    this.mgr.emit(this.paper, { type: 'live-reset' });
+  }
+
+  private appendLive(delta: string): void {
+    if (!delta) return;
+    this.live += delta;
+    this.mgr.emit(this.paper, { type: 'live-delta', delta });
   }
 
   private onStream(event: Record<string, unknown> | undefined, parent: unknown): void {
     if (!event || parent) return;
     if (event.type === 'message_start') {
-      this.live = '';
+      this.resetLive();
       this.liveBlock = -1;
     } else if (event.type === 'content_block_start') {
       const block = event.content_block as { type?: string } | undefined;
       if (block?.type === 'text') {
         this.liveBlock = typeof event.index === 'number' ? event.index : -1;
-        this.live = '';
+        this.resetLive();
       }
     } else if (event.type === 'content_block_delta') {
       const d = event.delta as { type?: string; text?: string } | undefined;
       if (d?.type === 'text_delta' && typeof d.text === 'string' && event.index === this.liveBlock) {
-        this.live += d.text;
+        this.appendLive(d.text);
       }
     }
   }
 
   private turnOver(): void {
     this.status = this.q ? 'idle' : 'off';
-    this.live = '';
+    this.resetLive();
     this.busySince = undefined;
     this.queued = [];
+    this.mgr.notifyState(this.paper);
     if (this.restartWhenIdle) {
       this.restartWhenIdle = false;
       this.stop();
@@ -624,7 +679,7 @@ class PaperChat {
   async interrupt(): Promise<void> {
     this.denyAll('Interrupted by the user.', true);
     if (!this.q || !this.working) return;
-    await this.mgr.store.append(this.paper, [
+    await this.mgr.appendItems(this.paper, [
       { k: 'note', text: 'Interrupted', t: new Date().toISOString() },
     ]);
     try {
@@ -639,6 +694,7 @@ class PaperChat {
   settingsChanged(): void {
     this.context = undefined;
     this.window = 0;
+    this.mgr.notifyState(this.paper);
     if (!this.q) return;
     if (this.working) this.restartWhenIdle = true;
     else this.stop();
@@ -658,12 +714,13 @@ class PaperChat {
       // already gone
     }
     this.status = 'off';
-    this.live = '';
+    this.resetLive();
     this.context = undefined;
     this.window = 0;
     this.busySince = undefined;
     this.queued = [];
     this.denyAll('The session ended.');
+    this.mgr.notifyState(this.paper);
   }
 
   async commands(): Promise<Array<{ name: string; description?: string; argumentHint?: string }>> {
@@ -702,10 +759,18 @@ export class ChatManager {
   readonly store: ChatStore;
   readonly models = new Map<string, string>();
   private readonly chats = new Map<string, PaperChat>();
+  private readonly subscribers = new Map<string, Set<ChatStreamListener>>();
+  private readonly stateScheduled = new Set<string>();
+  private readonly stateInflight = new Set<string>();
+  private readonly stateDirty = new Set<string>();
   private readonly backends: Map<string, AgentBackend>;
   private readonly opts: ChatManagerOptions;
   private knownCommands: string[] = [];
   private skillsPromise: Promise<Skill[]> | undefined;
+  private agentsCache: { at: number; value: Record<string, AgentState> } | undefined;
+  private agentsInflight: Promise<Record<string, AgentState>> | undefined;
+  private agentsGen = 0;
+  private agentsCacheGen = 0;
 
   constructor(opts: ChatManagerOptions) {
     this.opts = opts;
@@ -741,21 +806,49 @@ export class ChatManager {
   }
 
   /** Every agent the page can offer, with why one cannot run when it cannot. */
-  async agentsState(): Promise<Record<string, AgentState>> {
-    const entries = await Promise.all([...this.backends.values()].map(async (b) => {
-      const error = await b.unavailable().catch((err: unknown) => (err as Error).message);
-      const models = !error && b.listModels
-        ? await b.listModels().catch(() => b.models)
-        : b.models;
-      return [b.id, {
-        ok: !error,
-        label: b.label,
-        models,
-        ...(b.efforts ? { efforts: b.efforts } : {}),
-        ...(error ? { error } : {}),
-      }] as const;
-    }));
-    return Object.fromEntries(entries);
+  async agentsState(fresh = false): Promise<Record<string, AgentState>> {
+    const AGENTS_STATE_TTL_MS = 30_000;
+    if (!fresh && this.agentsCache && Date.now() - this.agentsCache.at < AGENTS_STATE_TTL_MS) {
+      return this.agentsCache.value;
+    }
+    if (!fresh && this.agentsInflight) return this.agentsInflight;
+    const gen = ++this.agentsGen;
+    const run = (async () => {
+      let degraded = false;
+      const entries = await Promise.all(
+        [...this.backends.values()].map(async (b) => {
+          const error = await b.unavailable().catch((err: unknown) => (err as Error).message);
+          if (error) degraded = true;
+          const models =
+            !error && b.listModels
+              ? await b.listModels().catch(() => {
+                  degraded = true;
+                  return b.models;
+                })
+              : b.models;
+          return [
+            b.id,
+            {
+              ok: !error,
+              label: b.label,
+              models,
+              ...(b.efforts ? { efforts: b.efforts } : {}),
+              ...(error ? { error } : {}),
+            },
+          ] as const;
+        }),
+      );
+      const value = Object.fromEntries(entries);
+      if (gen >= this.agentsCacheGen && !degraded) {
+        this.agentsCacheGen = gen;
+        this.agentsCache = { at: Date.now(), value };
+      }
+      return value;
+    })().finally(() => {
+      if (this.agentsInflight === run) this.agentsInflight = undefined;
+    });
+    this.agentsInflight = run;
+    return run;
   }
 
   endpointNow(): Promise<DaemonEndpoint> {
@@ -790,6 +883,85 @@ export class ChatManager {
       this.chats.set(paper, c);
     }
     return c;
+  }
+
+  /** Subscribe to incremental events for a paper's chat stream. Returns an unsubscribe function. */
+  subscribe(paper: string, listener: ChatStreamListener): () => void {
+    let set = this.subscribers.get(paper);
+    if (!set) {
+      set = new Set();
+      this.subscribers.set(paper, set);
+    }
+    set.add(listener);
+    return () => {
+      const cur = this.subscribers.get(paper);
+      if (!cur) return;
+      cur.delete(listener);
+      if (cur.size === 0) this.subscribers.delete(paper);
+    };
+  }
+
+  /** The paper's current streaming live text buffer (read synchronously). */
+  live(paper: string): string {
+    return this.chats.get(paper)?.live ?? '';
+  }
+
+  emit(paper: string, event: ChatStreamEvent): void {
+    const subs = this.subscribers.get(paper);
+    if (!subs || subs.size === 0) return;
+    for (const listener of [...subs]) {
+      try {
+        listener(event);
+      } catch (err) {
+        this.log(`[${paper}] stream listener error: ${(err as Error).message}`);
+      }
+    }
+  }
+
+  notifyState(paper: string): void {
+    const subs = this.subscribers.get(paper);
+    if (!subs || subs.size === 0) return;
+    if (this.stateInflight.has(paper)) {
+      this.stateDirty.add(paper);
+      return;
+    }
+    if (this.stateScheduled.has(paper)) return;
+    this.stateScheduled.add(paper);
+    queueMicrotask(() => {
+      this.stateScheduled.delete(paper);
+      void this.flushState(paper);
+    });
+  }
+
+  private async flushState(paper: string): Promise<void> {
+    if (this.stateInflight.has(paper)) {
+      this.stateDirty.add(paper);
+      return;
+    }
+    this.stateInflight.add(paper);
+    try {
+      do {
+        this.stateDirty.delete(paper);
+        const subs = this.subscribers.get(paper);
+        if (!subs || subs.size === 0) return;
+        const { live: _live, ...snapshot } = await this.snapshot(paper);
+        this.emit(paper, { type: 'state', snapshot });
+      } while (this.stateDirty.has(paper));
+    } catch (err) {
+      this.log(`[${paper}] state broadcast error: ${(err as Error).message}`);
+    } finally {
+      this.stateInflight.delete(paper);
+      this.stateDirty.delete(paper);
+    }
+  }
+
+  async appendItems(paper: string, items: readonly ChatItem[]): Promise<void> {
+    if (items.length === 0) return;
+    await this.store.append(paper, items);
+    const subs = this.subscribers.get(paper);
+    if (!subs || subs.size === 0) return;
+    const next = await this.store.count(paper);
+    this.emit(paper, { type: 'items', next });
   }
 
   status(paper: string): ChatStatus {
@@ -865,6 +1037,7 @@ export class ChatManager {
     });
     this.models.delete(paper);
     this.chats.get(paper)?.settingsChanged();
+    this.notifyState(paper);
   }
 
   async settings(paper: string, patch: { model?: string; effort?: string }): Promise<void> {
@@ -881,12 +1054,15 @@ export class ChatManager {
     await this.store.setMeta(paper, patch);
     if (patch.model !== undefined) this.models.delete(paper);
     this.chats.get(paper)?.settingsChanged();
+    this.notifyState(paper);
   }
 
   /** A new conversation: the current one is set aside, its session stopped. */
   async reset(paper: string): Promise<void> {
     this.chats.get(paper)?.stop();
     await this.store.reset(paper);
+    this.emit(paper, { type: 'items', next: 0 });
+    this.notifyState(paper);
   }
 
   noteCommands(names: string[]): void {

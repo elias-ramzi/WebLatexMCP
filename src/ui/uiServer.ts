@@ -6,7 +6,7 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { forwardedRequestRefusal } from '../lib/loopbackHost.js';
 import { sendStaticFile } from '../lib/staticFiles.js';
 import { getServerVersion } from '../lib/version.js';
-import { ChatError, type AgentState, type ChatManager } from './chatEngine.js';
+import { ChatError, type AgentState, type ChatManager, type ChatStreamEvent } from './chatEngine.js';
 import { DEFAULT_AGENT } from './agents.js';
 import { cleanCodeDir, orderedIds, UiInputError, type PaperMetaStore } from './paperMeta.js';
 import type { CallOptions, ToolAnswer } from './daemonClient.js';
@@ -154,9 +154,11 @@ interface PaperRow {
 }
 
 const PROJECTS_CACHE_TTL_MS = 15_000;
+const SSE_KEEPALIVE_MS = 15_000;
 
 export class UiServer {
   private server: http.Server | undefined;
+  private readonly streams = new Set<() => void>();
   private projectsCache: { at: number; rows: Array<Record<string, unknown>> } | undefined;
   private projectsInflight: Promise<Array<Record<string, unknown>>> | undefined;
   private readonly viewer = new ViewerProxy(async (paper) => {
@@ -193,6 +195,7 @@ export class UiServer {
   }
 
   async close(): Promise<void> {
+    for (const cleanup of [...this.streams]) cleanup();
     const s = this.server;
     this.server = undefined;
     if (!s) return;
@@ -230,6 +233,10 @@ export class UiServer {
       const given = req.headers['x-wlm-token'];
       if (!tokenMatches(Array.isArray(given) ? given[0] : given, this.opts.token)) {
         throw new HttpError(401, 'Missing or wrong token: reload the page from its address.');
+      }
+      if (req.method === 'GET' && url.pathname === '/api/chat/stream') {
+        await this.streamChat(req, res, url);
+        return;
       }
       const body = req.method === 'POST' ? await readJson(req, url.pathname === '/api/file' ? MAX_FILE_BODY : MAX_BODY) : {};
       send(res, 200, await this.api(req.method ?? 'GET', url, body));
@@ -377,6 +384,144 @@ export class UiServer {
       throw new HttpError(502, r.text || 'The viewer did not start.');
     }
     return { url: r.structured.url, rootFile: r.structured.rootFile ?? null };
+  }
+
+  /** Stream incremental chat events (SSE) to avoid O(N²) polling of the live buffer. */
+  private async streamChat(
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+    url: URL,
+  ): Promise<void> {
+    const paper = await this.requirePaper(url.searchParams.get('paper'));
+    const rawOffset = Number(url.searchParams.get('offset') ?? 0);
+    const offset = Number.isInteger(rawOffset) && rawOffset >= 0 ? rawOffset : 0;
+    const epoch = url.searchParams.get('epoch') ?? undefined;
+
+    let closed = false;
+    let ready = false;
+    let itemsDirty = false;
+    let itemsInFlight = false;
+    let stateDirty = false;
+    let cursor = { offset, epoch };
+    let keepAlive: NodeJS.Timeout | undefined;
+    let unsub: (() => void) | undefined;
+
+    const cleanup = (): void => {
+      if (closed) return;
+      closed = true;
+      if (keepAlive) clearInterval(keepAlive);
+      keepAlive = undefined;
+      unsub?.();
+      unsub = undefined;
+      this.streams.delete(cleanup);
+      if (res.headersSent && !res.writableEnded) {
+        try {
+          res.end();
+        } catch {
+          // socket already gone
+        }
+      }
+    };
+
+    const writeEvent = (event: string, data: unknown): void => {
+      if (closed || res.writableEnded || res.destroyed) return;
+      try {
+        res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+      } catch {
+        cleanup();
+      }
+    };
+
+    const flushItems = async (): Promise<void> => {
+      if (itemsInFlight || closed) {
+        itemsDirty = true;
+        return;
+      }
+      itemsInFlight = true;
+      try {
+        do {
+          itemsDirty = false;
+          const next = await this.opts.chats.store.read(paper, cursor.offset, cursor.epoch);
+          if (closed) return;
+          cursor = { offset: next.next, epoch: next.epoch };
+          if (next.restart || next.items.length > 0) {
+            writeEvent('items', next);
+          }
+        } while (itemsDirty && !closed);
+      } catch (err) {
+        itemsDirty = true;
+        if (!closed) {
+          console.error(`[web-latex-mcp ui] stream items error: ${(err as Error).message}`);
+        }
+      } finally {
+        itemsInFlight = false;
+      }
+    };
+
+    const listener = (ev: ChatStreamEvent): void => {
+      if (closed) return;
+      if (!ready) {
+        if (ev.type === 'items') itemsDirty = true;
+        else if (ev.type === 'state') stateDirty = true;
+        return;
+      }
+      if (ev.type === 'live-delta') writeEvent('live-delta', { delta: ev.delta });
+      else if (ev.type === 'live-reset') writeEvent('live-reset', {});
+      else if (ev.type === 'state') writeEvent('state', ev.snapshot);
+      else if (ev.type === 'items') void flushItems();
+    };
+
+    this.streams.add(cleanup);
+    req.on('aborted', cleanup);
+    res.on('close', cleanup);
+    res.on('error', cleanup);
+    unsub = this.opts.chats.subscribe(paper, listener);
+
+    let read;
+    let snap;
+    try {
+      read = await this.opts.chats.store.read(paper, offset, epoch || undefined);
+      snap = await this.opts.chats.snapshot(paper);
+    } catch (err) {
+      cleanup();
+      throw err;
+    }
+    if (closed) {
+      cleanup();
+      return;
+    }
+
+    res.writeHead(200, {
+      'content-type': 'text/event-stream; charset=utf-8',
+      'cache-control': 'no-cache',
+      'x-accel-buffering': 'no',
+      connection: 'keep-alive',
+      'x-content-type-options': 'nosniff',
+    });
+    res.flushHeaders?.();
+
+    // Sync live text right before flipping ready=true so no delta is duplicated or dropped.
+    snap.live = this.opts.chats.live(paper);
+    cursor = { offset: read.next, epoch: read.epoch };
+    writeEvent('snapshot', { ...read, ...snap });
+    if (closed) return;
+    ready = true;
+
+    keepAlive = setInterval(() => {
+      if (closed || res.writableEnded || res.destroyed) {
+        cleanup();
+        return;
+      }
+      try {
+        res.write(': keepalive\n\n');
+      } catch {
+        cleanup();
+      }
+    }, SSE_KEEPALIVE_MS);
+    keepAlive.unref?.();
+
+    if (itemsDirty) void flushItems();
+    if (stateDirty) this.opts.chats.notifyState(paper);
   }
 
   private async api(method: string, url: URL, body: Record<string, unknown>): Promise<unknown> {
@@ -533,7 +678,7 @@ export class UiServer {
   private async doctorReport(): Promise<Record<string, unknown>> {
     const [r, agents] = await Promise.all([
       this.opts.backend.call('doctor', {}),
-      this.opts.chats.agentsState(),
+      this.opts.chats.agentsState(true),
     ]);
     if (r.isError) throw new HttpError(502, r.text || 'Could not run toolchain check.');
     return { ...(r.structured ?? {}), text: r.text, agents };

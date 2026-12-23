@@ -97,6 +97,7 @@ export function registerSearchReferencesBatch(server: McpServer, ctx: AppContext
     async ({ queries, maxResults, source }) => {
       try {
         const secrets = ctx.credentials.allSecrets();
+        const targetHost = ctx.references.primarySource(source);
         const deps: BatchDeps = {
           search: (query) =>
             ctx.references.search(query, {
@@ -109,6 +110,7 @@ export function registerSearchReferencesBatch(server: McpServer, ctx: AppContext
           // The one refusal every query would meet identically: raised whole, as
           // search_references raises it, rather than reported twenty times.
           isFatal: (err) => err instanceof ReferenceSourceInvalidError,
+          targetHost: () => targetHost,
         };
         const run = await runReferenceBatch(queries, deps);
         const plan = planReferenceBatch(run);

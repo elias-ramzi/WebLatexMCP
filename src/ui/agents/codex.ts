@@ -636,7 +636,18 @@ export function codexBackend(
   };
 }
 
+const standaloneCache = new Map<string, { at: number; value: boolean }>();
+const STANDALONE_CACHE_TTL_MS = 30_000;
+const MAX_STANDALONE_CACHE_ENTRIES = 16;
+
+function standaloneCacheKey(ctx: AgentStartContext): string {
+  return JSON.stringify([ctx.cwd, ctx.env.CODEX_HOME ?? '', ctx.env.HOME ?? '', ctx.env.PATH ?? '']);
+}
+
 async function hasStandaloneRegistration(ctx: AgentStartContext): Promise<boolean> {
+  const key = standaloneCacheKey(ctx);
+  const cached = standaloneCache.get(key);
+  if (cached && Date.now() - cached.at < STANDALONE_CACHE_TTL_MS) return cached.value;
   try {
     const { stdout } = await exec('codex', ['mcp', 'list', '--json'], {
       cwd: ctx.cwd,
@@ -647,7 +658,15 @@ async function hasStandaloneRegistration(ctx: AgentStartContext): Promise<boolea
     });
     const servers: unknown = JSON.parse(stdout);
     if (Array.isArray(servers)) {
-      return servers.some((server: unknown) => object(server).name === TOOL_SERVER);
+      const value = servers.some((server: unknown) => object(server).name === TOOL_SERVER);
+      standaloneCache.delete(key);
+      standaloneCache.set(key, { at: Date.now(), value });
+      while (standaloneCache.size > MAX_STANDALONE_CACHE_ENTRIES) {
+        const oldest = standaloneCache.keys().next().value;
+        if (oldest === undefined) break;
+        standaloneCache.delete(oldest);
+      }
+      return value;
     }
   } catch {
     // Codex diagnostics can include private MCP configuration.
@@ -660,10 +679,15 @@ async function spawnCodex(ctx: AgentStartContext): Promise<ChildProcessWithoutNu
   // exists: Codex rejects an enabled-only entry because it has no transport.
   const hasStandaloneServer = await hasStandaloneRegistration(ctx);
   ctx.abort.signal.throwIfAborted();
-  return spawn('codex', codexOptions(ctx, hasStandaloneServer), {
-    cwd: ctx.cwd,
-    env: { ...ctx.env, [TOKEN_ENV]: ctx.endpoint.token },
-    stdio: 'pipe',
-    windowsHide: true,
-  });
+  try {
+    return spawn('codex', codexOptions(ctx, hasStandaloneServer), {
+      cwd: ctx.cwd,
+      env: { ...ctx.env, [TOKEN_ENV]: ctx.endpoint.token },
+      stdio: 'pipe',
+      windowsHide: true,
+    });
+  } catch (err) {
+    standaloneCache.delete(standaloneCacheKey(ctx));
+    throw err;
+  }
 }

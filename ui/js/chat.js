@@ -6,7 +6,7 @@
 // differs is the source: /api/chat of web-latex-mcp ui, fed by the UI's agent backends, instead of
 // a transcript and a terminal.
 import { $, h, api, flash, ICONS, ago, when, sideStore, smooth, menuInit, menuOpen, menuClose, ANCHORED,
-  S } from "./dom.js";
+  S, TOKEN } from "./dom.js";
 import { uiConfirm, copyWithTick } from "./dialogs.js";
 import { md, mdInline, linkNodes, COPY_SVG, hydratePrs } from "./md.js";
 
@@ -17,6 +17,12 @@ export const chat = {
   /** @type {Map<string, any>} */ tools: new Map(),
   /** @type {any} */ last: null,
   /** @type {any} */ timer: null,
+  /** @type {AbortController | null} */ streamAbort: null,
+  /** @type {any} */ streamRetryTimer: null,
+  streamBackoff: 0,
+  streamActive: false,
+  liveText: "",
+  /** @type {number | null} */ liveRaf: null,
   gen: 0,
   /** @type {Array<{ text: string, el: any }>} */ pending: [],
   /** @type {string | null} */ spin: null,
@@ -443,54 +449,260 @@ function syncDown() {
   b.classList.toggle("busy", !$("#c-status").hidden);
 }
 
-// ---- polling
-function pollSoon() { for (const ms of [150, 500]) setTimeout(() => pollChat(), ms); }
+// ---- polling & SSE streaming
+/** @type {number[]} */
+let pollSoonTimers = [];
+function clearPollSoon() {
+  for (const id of pollSoonTimers) clearTimeout(id);
+  pollSoonTimers = [];
+}
+function pollSoon() {
+  if (chat.streamActive) return;
+  clearPollSoon();
+  for (const ms of [150, 500]) {
+    pollSoonTimers.push(setTimeout(() => pollChat(), ms));
+  }
+}
+
+function cancelLiveRaf() {
+  if (chat.liveRaf !== null) {
+    cancelAnimationFrame(chat.liveRaf);
+    chat.liveRaf = null;
+  }
+}
+
+function renderLive() {
+  cancelLiveRaf();
+  const log = $("#c-log");
+  let el = $("#c-log .m-text.live");
+  if (!chat.liveText) {
+    if (el) el.remove();
+    return;
+  }
+  if (!el) {
+    el = h("div", { class: "m-text live" });
+    log.append(el);
+  }
+  el.innerHTML = md(chat.liveText);  // md() escapes all of the text: see esc()
+  toEnd();
+}
+
+function scheduleLiveRender() {
+  if (chat.liveRaf !== null) return;
+  chat.liveRaf = requestAnimationFrame(renderLive);
+}
+
+/** @param {any} r */
+function applyChatState(r) {
+  const snap = { ...r, live: chat.liveText };
+  delete snap.items;
+  delete snap.next;
+  delete snap.epoch;
+  delete snap.restart;
+  chat.last = snap;
+  renderAsks(chat.last);
+  renderStatus(chat.last);
+  renderQueue(chat.last);
+  updateHead(chat.last);
+  updatePills(chat.last);
+  updateSendBtn();
+  updateBox(chat.last);
+  toEnd();
+}
+
+/** @param {any} r @param {boolean} [first] */
+function applyChatItems(r, first) {
+  if (r.restart && (chat.offset > 0 || $("#c-log").children.length > 0)) {
+    $("#c-log").replaceChildren();
+    chat.tools.clear();
+    if (first) chat.liveText = "";
+  }
+  if (r.epoch) chat.epoch = r.epoch;
+  const live = $("#c-log .m-text.live");
+  if (live) live.remove();
+  for (const it of r.items || []) addItem(it);
+  if (typeof r.next === "number") chat.offset = r.next;
+  if (chat.liveText) renderLive();
+  if (first) {
+    const sc = $("#c-scroll");
+    $("#c-log").scrollTop = 0;
+    sc.scrollTop = sc.scrollHeight;
+  }
+}
+
+function stopChatStream() {
+  clearPollSoon();
+  clearTimeout(chat.streamRetryTimer);
+  chat.streamRetryTimer = null;
+  chat.streamActive = false;
+  if (chat.streamAbort) {
+    const ctrl = chat.streamAbort;
+    chat.streamAbort = null;
+    ctrl.abort();
+  }
+}
+
+/** @param {string} eventName @param {string} dataStr @param {string} paper @param {number} gen */
+function handleStreamEvent(eventName, dataStr, paper, gen) {
+  if (gen !== chat.gen || chat.paper !== paper) return;
+  /** @type {any} */
+  let data = null;
+  try { data = JSON.parse(dataStr); } catch { return; }
+  if (eventName === "snapshot") {
+    chat.liveText = data.live || "";
+    cancelLiveRaf();
+    applyChatItems(data, false);
+    applyChatState(data);
+    if (!chat.liveText) renderLive();
+    if (!data.items?.length && !chat.liveText) showIntro(data);
+  } else if (eventName === "live-delta") {
+    if (typeof data.delta !== "string" || !data.delta) return;
+    chat.liveText += data.delta;
+    if (chat.last) chat.last.live = chat.liveText;
+    scheduleLiveRender();
+    if (chat.last) renderStatus(chat.last);
+  } else if (eventName === "live-reset") {
+    chat.liveText = "";
+    if (chat.last) chat.last.live = "";
+    renderLive();
+    if (chat.last) renderStatus(chat.last);
+  } else if (eventName === "items") {
+    applyChatItems(data, false);
+    toEnd();
+  } else if (eventName === "state") {
+    applyChatState(data);
+  }
+}
+
+async function startChatStream() {
+  const paper = chat.paper, gen = chat.gen;
+  if (!paper || document.hidden || chat.streamAbort) return;
+  clearTimeout(chat.streamRetryTimer);
+  chat.streamRetryTimer = null;
+  const ctrl = new AbortController();
+  chat.streamAbort = ctrl;
+  const url = "/api/chat/stream?paper=" + encodeURIComponent(paper) + "&offset=" + chat.offset +
+    (chat.epoch ? "&epoch=" + encodeURIComponent(chat.epoch) : "");
+  let nonRetryable = false;
+  let reader = null;
+  try {
+    const res = await fetch(url, {
+      method: "GET",
+      cache: "no-store",
+      headers: { "X-WLM-Token": TOKEN, Accept: "text/event-stream" },
+      signal: ctrl.signal,
+    });
+    if (!res.ok || !res.body) {
+      if (res.status === 401 || res.status === 404) nonRetryable = true;
+      throw new Error("HTTP " + res.status);
+    }
+    if (ctrl.signal.aborted || gen !== chat.gen || chat.paper !== paper) return;
+    chat.streamActive = true;
+    chat.streamBackoff = 0;
+    clearPollSoon();
+    clearTimeout(chat.timer);
+    reader = res.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let buf = "";
+    let trailingCr = false;
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (ctrl.signal.aborted || gen !== chat.gen || chat.paper !== paper) {
+        reader.cancel().catch(() => {});
+        return;
+      }
+      let chunk = decoder.decode(value, { stream: true });
+      if (trailingCr) {
+        chunk = chunk.startsWith("\n") ? chunk.slice(1) : chunk;
+        trailingCr = false;
+      }
+      if (chunk.endsWith("\r")) {
+        trailingCr = true;
+        chunk = chunk.slice(0, -1) + "\n";
+      }
+      buf = (buf + chunk).replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+      let idx;
+      while ((idx = buf.indexOf("\n\n")) !== -1) {
+        const block = buf.slice(0, idx);
+        buf = buf.slice(idx + 2);
+        let eventName = "message";
+        /** @type {string[]} */
+        const dataLines = [];
+        for (const line of block.split("\n")) {
+          if (!line || line.startsWith(":")) continue;
+          if (line.startsWith("event:")) eventName = line.slice(6).trim();
+          else if (line.startsWith("data:")) dataLines.push(line.slice(5).replace(/^ /, ""));
+        }
+        if (dataLines.length) handleStreamEvent(eventName, dataLines.join("\n"), paper, gen);
+      }
+    }
+  } catch {
+    // handled below unless aborted
+  } finally {
+    if (reader) reader.cancel().catch(() => {});
+    if (chat.streamAbort === ctrl) {
+      chat.streamAbort = null;
+      chat.streamActive = false;
+    }
+    if (!nonRetryable && !ctrl.signal.aborted && gen === chat.gen && chat.paper === paper && !document.hidden) {
+      const working = !!chat.last && (chat.last.status === "working" || chat.last.status === "starting" ||
+        chat.last.status === "waiting");
+      if (!chat.pollBackoff) {
+        clearTimeout(chat.timer);
+        chat.timer = setTimeout(() => pollChat(), working ? 500 : 1500);
+      }
+      const delay = Math.min(8000, chat.streamBackoff ? chat.streamBackoff * 2 : 1000);
+      chat.streamBackoff = delay;
+      chat.streamRetryTimer = setTimeout(() => startChatStream(), delay);
+    }
+  }
+}
 
 export async function pollChat(first) {
   // `from`: polls overlap (pollSoon's two beside the timer's, slow answers while an agent starts). One that comes
   // back after another moved the offset holds the same items again, and would show them twice.
   const paper = chat.paper, gen = chat.gen, from = chat.offset;
   if (!paper) return;
+  if (!first && (document.hidden || chat.streamActive)) return;
   clearTimeout(chat.timer);
   /** @type {any} */
   let r = null;
   try {
     r = await api("GET", "/api/chat?paper=" + encodeURIComponent(paper) + "&offset=" + chat.offset +
       (chat.epoch ? "&epoch=" + chat.epoch : ""));
+    chat.pollBackoff = false;
   } catch (e) {
-    if (gen === chat.gen) {
+    if (gen === chat.gen && !chat.streamActive) {
+      chat.pollBackoff = true;
       $("#c-badge").className = "badge bad"; $("#c-badge").textContent = "unreachable";
       chat.timer = setTimeout(() => pollChat(), 4000);
     }
     return;
   }
-  if (gen !== chat.gen || from !== chat.offset) return;
-  if (r.restart && chat.offset > 0) { $("#c-log").replaceChildren(); chat.tools.clear(); }
-  chat.epoch = r.epoch;
-  const sc = $("#c-scroll");
-  const live = $("#c-log .m-text.live");
-  if (live) live.remove();
-  for (const it of r.items) addItem(it);
-  chat.offset = r.next;
-  if (r.live) {
-    const el = h("div", { class: "m-text live" });
-    el.innerHTML = md(r.live);
-    $("#c-log").append(el);
-  }
-  if (first) { $("#c-log").scrollTop = 0; sc.scrollTop = sc.scrollHeight; }
-  chat.last = r;
-  renderAsks(r);
-  renderStatus(r);
-  renderQueue(r);
-  updateHead(r);
-  updatePills(r);
-  updateSendBtn();
-  updateBox(r);
-  toEnd();
-  if (first && !r.items.length && !r.live) showIntro(r);
+  if (gen !== chat.gen || from !== chat.offset || (!first && chat.streamActive)) return;
+  cancelLiveRaf();
+  chat.liveText = r.live || "";
+  applyChatItems(r, first);
+  applyChatState(r);
+  if (!chat.liveText) renderLive();
+  if ((first || r.restart) && !r.items.length && !r.live) showIntro(r);
   const working = r.status === "working" || r.status === "starting" || r.status === "waiting";
-  chat.timer = setTimeout(() => pollChat(), working ? 500 : 1500);
+  if (!document.hidden) {
+    if (!chat.streamAbort && !chat.streamRetryTimer) void startChatStream();
+    else if (!chat.streamActive) chat.timer = setTimeout(() => pollChat(), working ? 500 : 1500);
+  }
 }
+document.addEventListener("visibilitychange", () => {
+  if (!chat.paper) return;
+  if (document.hidden) {
+    stopChatStream();
+    cancelLiveRaf();
+    clearTimeout(chat.timer);
+  } else {
+    void pollChat();
+  }
+});
 
 /** The agents /api/state offers: id → { ok, label, models, efforts?, error? }. */
 function agentsInfo() { return (S.state && S.state.agents) || {}; }
@@ -1019,7 +1231,11 @@ function fmtTokens(n) { return n >= 1e6 ? (n / 1e6).toFixed(2) + "M" : n >= 1000
 export function openChat(paper) {
   saveDraft();
   chat.gen++;
+  stopChatStream();
   clearTimeout(chat.timer);
+  cancelLiveRaf();
+  chat.streamBackoff = 0;
+  chat.liveText = "";
   chat.paper = paper;
   chat.offset = 0;
   chat.epoch = null;

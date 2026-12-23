@@ -97,20 +97,25 @@ export async function unopenablePaths(
 ): Promise<WithheldPaths> {
   const distinct = new Set<string>();
   for (const d of diagnostics) if (d.file) distinct.add(d.file);
+  const distinctList = [...distinct];
+  const toCheck = distinctList.slice(0, MAX_REPORTED_PATH_CHECKS);
   const all = new Set<string>();
   let escaped = 0;
-  let unchecked = 0;
-  let checked = 0;
-  for (const file of distinct) {
-    if (checked >= MAX_REPORTED_PATH_CHECKS) {
-      all.add(file);
-      unchecked++;
-      continue;
-    }
-    checked++;
-    if (await files.leavesProjectThroughLink(projectDir, file)) {
-      all.add(file);
-      escaped++;
+  const unchecked = Math.max(0, distinctList.length - MAX_REPORTED_PATH_CHECKS);
+  for (let i = MAX_REPORTED_PATH_CHECKS; i < distinctList.length; i++) {
+    all.add(distinctList[i]!);
+  }
+  const LINK_CHECK_CONCURRENCY = 8;
+  for (let i = 0; i < toCheck.length; i += LINK_CHECK_CONCURRENCY) {
+    const batch = toCheck.slice(i, i + LINK_CHECK_CONCURRENCY);
+    const results = await Promise.all(
+      batch.map((file) => files.leavesProjectThroughLink(projectDir, file)),
+    );
+    for (let j = 0; j < batch.length; j++) {
+      if (results[j]) {
+        all.add(batch[j]!);
+        escaped++;
+      }
     }
   }
   return { all, escaped, unchecked };

@@ -687,7 +687,7 @@ export async function runCompile(
     // raw `spawn latexmk ENOENT`, naming neither the env var nor the backend that would work.
     const backend = await ctx.compiler.select(compiler);
     run.onProgress?.(`waiting for the project lock on ${quoteId(id)}`);
-    return await ctx.projectManager.runExclusive(id, async (lock) => {
+    const built = await ctx.projectManager.runExclusive(id, async (lock) => {
       run.onProgress?.(`compiling with ${backend.kind}`);
       // The caller's root, else the project's registered one, else auto-detection — the one
       // order every tool and the viewer use (resolveRootFile). The registered root is read
@@ -833,121 +833,31 @@ export async function runCompile(
           );
         }
       }
-      // The log's paths are relative to the directory the engine ran in (latexmk's `-cd`), not
-      // to the project root — rebase them there so a `file` is one the caller can open.
-      // Captured output (no engine .log found) has no header anything may rest on.
-      const logSource = { capturedOutput: outcome.capturedOutput === true };
-      const { errors: parsedErrors, warnings } = parseLog(outcome.log, {
-        baseDir: outcome.logBaseDir,
-        ...logSource,
-      });
-      // Errors carry their source context; warnings do not — a normal build has hundreds of
-      // them and attaching a snippet to each would bloat every successful compile's result.
-      const { errors: located, omittedLocations: omittedSnippetLocations } =
-        await attachErrorSnippets(
-          // An overlaid file's snippet comes from the text that was compiled, not the disk.
-          variant ? overlaySnippetReader(ctx.files, variant.contents) : ctx.files,
-          dir,
-          parsedErrors,
-        );
-      // A path out of the project through a symlink is not handed back as somewhere to read
-      // next — for warnings as much as errors, since both come off the same document-written
-      // log. Refusing only the snippet read would leave the guard one hop deep.
-      const withheld = await unopenablePaths(ctx.files, dir, [...located, ...warnings]);
-      // Note the order: `omittedSnippetLocations` was counted in the pass above, so a snippet
-      // taken away here is not added to it. Only a past-the-cap location can lose one (a path
-      // that escapes is refused the read, so it never had a snippet), and reaching that cap
-      // takes 200+ distinct paths — the count is in the hundreds by then, so the promise that
-      // matters, "0 means every located error has its source context", still holds: 0 is not
-      // reachable in the one case that undercounts.
-      const errors = located.map((e) => withoutUnopenableLocation(e, withheld.all));
-      const shownWarnings = warnings.map((w) => withoutUnopenableLocation(w, withheld.all));
-      // One judge, built once and handed to both channels — `warnings[]` here and `logTail`'s
-      // `keepWarning` below — so they can never disagree about a warning. `undefined` means
-      // the filter constrains nothing, and both channels skip the machinery entirely. See
-      // `makeWarningJudge` for why the withholding is applied inside the predicate rather
-      // than by the caller. Never filters errors: a failing document is not made to look
-      // cleaner by a filter meant for warning noise.
-      const judgeWarning = makeWarningJudge(withheld.all, warningsFilter);
-      const shownFilteredWarnings = judgeWarning
-        ? shownWarnings.filter(judgeWarning)
-        : shownWarnings;
-      const warningsOmitted = shownWarnings.length - shownFilteredWarnings.length;
-      const missingPackages = findMissingPackages(outcome.log);
-      // Never silently retry with shell escape — that would turn a compile into arbitrary code
-      // execution without consent. Surface a hint and let the caller opt in explicitly.
-      const hints: string[] = [];
-      // First: it reframes everything below it. A substituted backend means the caller is not
-      // reading the diagnostics they expected — under tectonic, notably, none of them carry a
-      // snippet — so say which engine spoke before explaining what it said.
-      if (backend.note) hints.push(backend.note);
-      // Next: a variant build that wrote the project is the one thing here the caller may
-      // have to undo.
-      if (changedSource !== undefined && changedSource.length > 0) {
-        hints.push(sourceChangedHint(changedSource));
-      }
-      // Then: an engine latexmk could not run explains a failure that otherwise reads as
-      // "FAILED — 0 error(s)" and nothing else. The gate (failed, nothing parsed) and the
-      // wording are the service's; this only places it.
-      const engineHint = engineNotFoundHint(outcome, parsedErrors.length);
-      if (engineHint) hints.push(engineHint);
-      // An overlaid file the build never opened changed nothing, and the variant would read as
-      // the main build without a word — say so, naming it. No .fls (tectonic): nothing claimed.
-      // A FAILED build may simply have stopped before reaching it, so it is not told to
-      // overlay another path.
-      if (variant) {
-        const unread = await overlayFilesNeverRead(variantPaths(dir, variant.handle), root, [
-          ...variant.contents.keys(),
-        ]);
-        if (unread !== undefined && unread.length > 0) {
-          hints.push(overlayNeverReadHint(unread, outcome.success));
-        }
-      }
-      // The service words it: shellEscape: true only, since TeX's restricted allow-list never
-      // holds the engine call externalization makes.
-      const tikzHint = tikzShellEscapeHint(outcome.log, {
-        ...logSource,
-        shellEscapeOn,
-        backend: backend.kind,
-      });
-      if (tikzHint) hints.push(tikzHint);
-      // Shell escape was off (above), so a command the installation's default would have run
-      // — repstopdf for an .eps figure, makeindex — was refused: say which switch brings it
-      // back and what flipping it costs. One hint for every compile; the service words it.
-      const refusedHint = shellEscapeRefusedHint(outcome.log, {
-        ...logSource,
-        shellEscapeOn,
-        overlay: variant !== undefined,
-        backend: backend.kind,
-      });
-      if (refusedHint) hints.push(refusedHint);
-      // The opposite surprise: the caller left shell escape off, and the engine's own banner
-      // says it was on anyway — for every compile, not only a variant's line below.
-      const overriddenHint = shellEscapeOverriddenHint(outcome.log, {
-        ...logSource,
-        shellEscapeOn,
-        backend: backend.kind,
-      });
-      if (overriddenHint) hints.push(overriddenHint);
-      if (missingPackages.length > 0) hints.push(missingPackageHint(missingPackages, backend.kind));
-      // Last: housekeeping, not this compile — an older variant that could not be removed.
-      if (evictionFailure !== undefined) hints.push(evictionFailure);
-      const hint = hints.length > 0 ? hints.join('\n') : undefined;
+      // Read the variant's .fls/.fdb_latexmk while the lock is held: a peer recompiling or
+      // evicting this same variant after release could rewrite or delete them mid-read.
+      const unreadOverlay = variant
+        ? await overlayFilesNeverRead(variantPaths(dir, variant.handle), root, [
+            ...variant.contents.keys(),
+          ])
+        : undefined;
       // Copy the PDF beside the clone (<workspace>/<id>.pdf) so the user can open the latest
       // build of every project from one folder instead of hunting the temp dir.
       // Never for a variant: the surfaced copy is the project's latest build, which an
       // overlay compile does not change.
+      // Kept inside the lock so a peer compile cannot overwrite the build PDF before the copy
+      // completes or race on the surfaced file.
       let pdfPath = outcome.pdfPath;
       if (pdfPath && ctx.config.surfacePdf && !variant) {
         pdfPath = await surfaceCompiledPdf(ctx.config.workspaceRoot, id, pdfPath);
       }
-      const pdfUrl = pdfPath ? toFileUrl(pdfPath) : undefined;
       // Read the page count off the PDF, not the log's "Output written on … (N pages" line:
       // that line is absent from a failed run that still produced a PDF, and the PDF is the
       // thing the caller actually has. Never fatal — a compile that produced a document must
       // not be reported as failed because a count could not be read (the count needs only
       // pdf.js, not the optional canvas backend, but a broken install or an unreadable PDF
       // can still make it fail).
+      // Kept inside the lock so a peer recompiling right after release cannot make pageCount
+      // describe a newer build than the one this call produced.
       let pageCount: number | undefined;
       if (pdfPath) {
         try {
@@ -956,235 +866,369 @@ export async function runCompile(
           pageCount = undefined;
         }
       }
-      // The response boundary, and it sits below everything above rather than one line
-      // earlier. `ctx.pdfRenderer.pageCount` opens the PDF off the real filesystem, so it needs
-      // the host's own spelling — that half is load-bearing. `toFileUrl` would accept either
-      // (`pathToFileURL` resolves through `path.win32.resolve`, so `C:\a\b` and `C:/a/b` give
-      // the same URL); it stays above the line because it takes a filesystem path rather than a
-      // string chosen for a reader, not because the URL would otherwise break. Past this point
-      // nothing touches a disk, and the paths are converted in one call so the text channel and
-      // structuredContent cannot disagree about a separator.
-      const { pdfPath: outPdfPath, logPath: outLogPath } = toPosixOut({
-        pdfPath,
-        logPath: outcome.logPath,
-      });
-      const lockWaitSec = Math.round(lock.waitedMs / 100) / 10;
-      const lockHeldBy = lock.waitedOn;
-      // ONE plan drives both channels (issue #162) and every document-controlled payload in
-      // them: `errors[]`, `warnings[]`, and the de-noised `logTail`, whose 80-line bound was
-      // never a character bound (each line is an un-wrapped logical line). The plan carries the
-      // text rendering of the errors it KEPT, so the text channel cannot re-render the full
-      // set behind the budget's back (the rule `diff.ts` and `searchFiles.ts` follow), and it
-      // fits `logTail` through the same `judgeWarning` that trimmed `warnings[]` above, so the
-      // two channels still cannot disagree about a warning. `rawLog: true` is not a lane:
-      // raw means raw, so it is neither charged nor cut, and the plan returns no tail for it.
-      const diagnostics = planDiagnosticsPayload(
-        errors,
-        shownFilteredWarnings,
-        rawLog
-          ? {}
-          : {
-              fitLogTail: (maxChars) =>
-                fitFilteredLog(outcome.log, {
-                  maxChars,
-                  ...(judgeWarning
-                    ? { baseDir: outcome.logBaseDir, keepWarning: judgeWarning }
-                    : {}),
-                }),
-            },
-      );
-      // Comments are closed only by a build that shows the fix: a successful build of the
-      // project itself. A variant is a what-if, not the project's text.
-      let resolvedComments: number | undefined;
-      let commentsLine = '';
-      if (resolveComments !== undefined) {
-        if (outcome.success && !variant) {
-          resolvedComments = ctx.comments.resolve(id, resolveComments);
-          commentsLine = `resolved ${resolvedComments} of ${resolveComments.length} comment(s)`;
-        } else {
-          resolvedComments = 0;
-          commentsLine =
-            `resolved none of ${resolveComments.length} comment(s): ` +
-            (variant ? 'a variant build does not change the project' : 'the build failed');
-        }
-      }
-      // What the model reads (Claude Code hands it structuredContent, not the text), so an
-      // empty list or a zero counter is left out rather than spelled — `omitEmpty`, against the
-      // fields the schema marks "absent means [] / 0".
-      const structuredContent = omitEmpty(
-        {
-          ...(defaultsApplied.length > 0 ? { defaultsApplied } : {}),
-          ...(resolvedComments !== undefined ? { resolvedComments } : {}),
-          success: outcome.success,
-          rootFile: root,
-          compiler: backend.kind,
-          pdfPath: outPdfPath,
-          pageCount,
-          durationSec: outcome.durationSec,
-          rebuilt: outcome.rebuilt,
-          pdfMtime: outcome.pdfMtime,
-          lockWaitSec,
-          lockHeldBy,
-          errors: diagnostics.errors,
-          warnings: diagnostics.warnings,
-          errorsOmittedByCap: diagnostics.errorsOmittedByCap,
-          warningsOmittedByCap: diagnostics.warningsOmittedByCap,
-          warningsOmitted,
-          missingPackages,
-          // The plan fitted a tail exactly when `rawLog` is off; otherwise this is the raw one.
-          logTail: diagnostics.logTail ?? logTail(outcome.log, RAW_TAIL_LINES),
-          logPath: outLogPath,
-          omittedSnippetLocations,
-          ...(diagnostics.note ? { note: diagnostics.note } : {}),
-          ...(variant ? { variant: variant.handle } : {}),
-          hint,
-        },
-        COMPILE_OMITTABLE,
-      );
-      // Name the backend in the text too, not only structuredContent: which engine spoke
-      // decides how to read what follows (tectonic attaches no snippets to anything), and the
-      // client this rendering exists for is the one that cannot read structuredContent at all.
-      let headline = outcome.timedOut
-        ? `compile${variant ? ` of variant ${variant.handle}` : ''} timed out after ${outcome.durationSec.toFixed(1)}s (${backend.kind})`
-        : `${outcome.success ? 'compiled' : 'FAILED'} ${variant ? `variant ${variant.handle} of ` : ''}${root} with ${backend.kind} in ${outcome.durationSec.toFixed(1)}s — ` +
-          `${pageCount !== undefined ? `${pageCount} page(s), ` : ''}` +
-          `${errors.length} error(s), ${shownFilteredWarnings.length} warning(s)` +
-          (warningsOmitted > 0 ? ` (${warningsOmitted} filtered out)` : '');
-      // A fast "success" right after a peer session compiled the same clone is easy to
-      // mistake for a rebuild from this call's own edits — say plainly when it wasn't one.
-      if (outcome.success && !outcome.rebuilt) headline += ' (up to date — not rebuilt)';
-      if (lockWaitSec >= 0.5) {
-        headline +=
-          `; waited ${lockWaitSec.toFixed(1)}s for the lock` +
-          (lockHeldBy ? ` held by "${lockHeldBy}"` : '');
-      }
-      // Render the source context into the text too, not only structuredContent: a client that
-      // strips structured output (see lib/outputSchemaCompat) would otherwise never see it.
-      // Errors sharing a location print the snippet once. Which errors the text lists, and
-      // what that costs, is one decision made in `diagnosticsBudget.ts` — rendered here from
-      // the errors the budget KEPT, never from the full array beside it.
-      const errorLines = diagnostics.errorLines;
-      const dropped = [
-        diagnostics.errors.length > diagnostics.errorsInText
-          ? `  … ${diagnostics.errors.length - diagnostics.errorsInText} more error(s) — see structuredContent or ${outLogPath ?? 'the log'}`
-          : '',
-        // Said in the text as well as in structuredContent, and charged there: the client this
-        // rendering exists for is the one that cannot read the counters at all, and a list
-        // silently missing two thirds of a build's warnings is exactly what a budget must not
-        // produce.
-        diagnostics.note ? `  … ${diagnostics.note}` : '',
-        omittedSnippetLocations > 0
-          ? `  … no source context for ${omittedSnippetLocations} error location(s) — the log ` +
-            `did not name the file and line outright (every diagnostic, under tectonic), or ` +
-            `they are unreadable, contradicted by the log, or past the 10-location cap`
-          : '',
-        withheld.escaped > 0
-          ? `  … ${withheld.escaped} path(s) the log named leave the project through a symlink; ` +
-            `reported without file/line, since a path the document chose is not one to open`
-          : '',
-        // Kept apart from the line above on purpose: past the cap nothing was resolved, so
-        // nothing is known — calling these escapes sends the caller after a link that is not
-        // there, and blames the document for the server's own bound.
-        withheld.unchecked > 0
-          ? `  … ${withheld.unchecked} path(s) past the ${MAX_REPORTED_PATH_CHECKS}-file limit ` +
-            `on resolving where a log's paths lead; reported without file/line because they ` +
-            `were never checked, not because anything is wrong with them`
-          : '',
-      ]
-        .filter(Boolean)
-        .join('\n');
-      // Surface the live viewer whenever there's something to look at: its URL if it's already
-      // running — saying whether it now shows THIS build, since it follows the project's root
-      // (registered, else auto-detected) and not `rootFile` — else a pointer that the tool
-      // exists, naming the root it would show when that is not this one.
-      // Not for a variant: the viewer shows the project's own build, which this did not touch.
-      // Judged whether or not the viewer runs: an idle one is still worth a line when it
-      // would open on another root than the one just built.
-      const viewerUrl =
-        pdfPath && !variant && ctx.viewer.isRunning() ? ctx.viewer.urlFor(id) : undefined;
-      // With no rootFile named, this compile's root IS the viewer's (registered, else
-      // detected): hand it over rather than detect it a second time. A named root is never the
-      // viewer's, so then the viewer's root is resolved on its own.
-      const viewerShows =
-        pdfPath && !variant
-          ? await viewerShowsForCompile(
-              ctx.files,
-              ctx.config,
-              id,
-              dir,
-              registeredRoot,
-              root,
-              resolvedRoot.source === 'argument' ? undefined : resolvedRoot,
-            )
-          : undefined;
-      const viewerLine = viewerShows
-        ? compileViewerHint(
-            viewerUrl
-              ? { url: viewerUrl, builtRoot: toPosix(root), shows: viewerShows }
-              : undefined,
-            { builtRoot: toPosix(root), shows: viewerShows },
-          )
-        : '';
-      // Every claim here is one the build's own record backs: the source's state from the
-      // before/after comparison, shell escape's from the engine's banner — the latexmk flag
-      // alone reaches the engine only through %O, which a project latexmkrc can override.
-      // The banner is read from the log's header only, which the engine writes before the
-      // document: one the document `\typeout`s into the body would blame a latexmkrc that
-      // does not exist. "Off" needs the header READ and holding no banner ('none'); with no
-      // header to read (no engine .log found — latexmk's captured output stood in) neither
-      // "on" nor "off" is claimed, whatever that output opens with. Tectonic reads no
-      // latexmkrc, so there the flag it was given is the whole answer.
-      const headerBanner = engineShellEscapeBanner(outcome.log, logSource);
-      const escapeReenabled =
-        !shellEscapeOn && (headerBanner === 'full' || headerBanner === 'restricted');
-      const escapeOffConfirmed = headerBanner === 'none' || backend.kind === 'tectonic';
-      const variantLine = variant
-        ? `variant ${variant.handle}: pass variant to render_pages / extract_text / ` +
-          'pdf_geometry to inspect it. ' +
-          (changedSource === undefined
-            ? 'The main build, the surfaced PDF and the viewer are untouched; whether the ' +
-              'build wrote a project file could not be checked this time' +
-              (uncheckedReason !== undefined ? ` (${uncheckedReason}).` : '.')
-            : changedSource.length > 0
-              ? `The build CHANGED ${changedSource.length} project file(s) (see hint); ` +
-                'the main build, the surfaced PDF and the viewer are untouched.'
-              : 'The source (checked: no project file changed while it built — of a .git ' +
-                'directory at the project root, if there is one, only what git runs or ' +
-                'reads its configuration from, such as hooks/ and config, is checked), the ' +
-                'main build, the surfaced PDF and the viewer are untouched.') +
-          (shellEscapeOn
-            ? " Shell escape was on, so the document's shell commands could write anywhere — " +
-              "the source included, through the variant's links to it."
-            : escapeReenabled
-              ? ' Shell escape was requested off, but the log shows it enabled: a ' +
-                "latexmkrc (the project's own, or a user or system one) overrode the flag, " +
-                "so the document's shell commands could run."
-              : escapeOffConfirmed
-                ? ' Shell escape was off for this build.'
-                : ' Whether shell escape was off for this build could not be confirmed: no ' +
-                  'engine log with a readable header was found for it (a latexmkrc that ' +
-                  'renames the job leaves the log where the server does not look).')
-        : '';
-      const text = [
-        headline,
-        defaultsApplied.length > 0
-          ? `project compile defaults applied: ${defaultsApplied.join(', ')}`
-          : '',
-        commentsLine,
-        variantLine,
-        pdfUrl ? `PDF: ${pdfUrl}` : '',
-        errorLines,
-        dropped,
-        hint ? `hint: ${hint}` : '',
-        viewerLine,
-      ]
-        .filter(Boolean)
-        .join('\n');
+      // Release the project lock here: every build-dir mutation, source-change check, variant
+      // record read (.fls/.fdb_latexmk), PDF surfacing, and PDF pageCount read is complete, and
+      // outcome.log is already an in-memory string. Everything below parses, checks project-side
+      // snippets/links, formats hints/diagnostics, and resolves the viewer hint without holding
+      // peer sessions out of the lock.
       return {
-        content: [{ type: 'text', text }],
-        structuredContent,
+        registeredRoot,
+        resolvedRoot,
+        root,
+        variant: variant ? { handle: variant.handle, contents: variant.contents } : undefined,
+        shellEscapeOn,
+        outcome,
+        changedSource,
+        uncheckedReason,
+        evictionFailure,
+        unreadOverlay,
+        pdfPath,
+        pageCount,
+        lockWaitSec: Math.round(lock.waitedMs / 100) / 10,
+        lockHeldBy: lock.waitedOn,
       };
     });
+    const {
+      registeredRoot,
+      resolvedRoot,
+      root,
+      variant,
+      shellEscapeOn,
+      outcome,
+      changedSource,
+      uncheckedReason,
+      evictionFailure,
+      unreadOverlay,
+      pdfPath,
+      pageCount,
+      lockWaitSec,
+      lockHeldBy,
+    } = built;
+    // The log's paths are relative to the directory the engine ran in (latexmk's `-cd`), not
+    // to the project root — rebase them there so a `file` is one the caller can open.
+    // Captured output (no engine .log found) has no header anything may rest on.
+    const logSource = { capturedOutput: outcome.capturedOutput === true };
+    const { errors: parsedErrors, warnings } = parseLog(outcome.log, {
+      baseDir: outcome.logBaseDir,
+      ...logSource,
+    });
+    // Errors carry their source context; warnings do not — a normal build has hundreds of
+    // them and attaching a snippet to each would bloat every successful compile's result.
+    // Runs outside the lock: it reads up to MAX_SNIPPET_FILE_READS project files (no baseline,
+    // strictLinks: true) or in-memory variant contents, never mutates the build dir (any case
+    // probe in overlaySnippetReader calls ensureBuildRoot/mkdirUnderBuildRoot first with a
+    // unique temp file), and echoContradicts withholds a snippet if a peer edited the error line.
+    const { errors: located, omittedLocations: omittedSnippetLocations } =
+      await attachErrorSnippets(
+        // An overlaid file's snippet comes from the text that was compiled, not the disk.
+        variant ? overlaySnippetReader(ctx.files, variant.contents) : ctx.files,
+        dir,
+        parsedErrors,
+      );
+    // A path out of the project through a symlink is not handed back as somewhere to read
+    // next — for warnings as much as errors, since both come off the same document-written
+    // log. Refusing only the snippet read would leave the guard one hop deep.
+    // Runs outside the lock: read-only symlink checks (up to MAX_REPORTED_PATH_CHECKS) that
+    // check the filesystem state right before returning the result; paired with strictLinks: true
+    // above, no escaping path or out-of-project snippet can leak under either race ordering.
+    const withheld = await unopenablePaths(ctx.files, dir, [...located, ...warnings]);
+    // Note the order: `omittedSnippetLocations` was counted in the pass above, so a snippet
+    // taken away here is not added to it. Only a past-the-cap location can lose one (a path
+    // that escapes is refused the read, so it never had a snippet), and reaching that cap
+    // takes 200+ distinct paths — the count is in the hundreds by then, so the promise that
+    // matters, "0 means every located error has its source context", still holds: 0 is not
+    // reachable in the one case that undercounts.
+    const errors = located.map((e) => withoutUnopenableLocation(e, withheld.all));
+    const shownWarnings = warnings.map((w) => withoutUnopenableLocation(w, withheld.all));
+    // One judge, built once and handed to both channels — `warnings[]` here and `logTail`'s
+    // `keepWarning` below — so they can never disagree about a warning. `undefined` means
+    // the filter constrains nothing, and both channels skip the machinery entirely. See
+    // `makeWarningJudge` for why the withholding is applied inside the predicate rather
+    // than by the caller. Never filters errors: a failing document is not made to look
+    // cleaner by a filter meant for warning noise.
+    const judgeWarning = makeWarningJudge(withheld.all, warningsFilter);
+    const shownFilteredWarnings = judgeWarning ? shownWarnings.filter(judgeWarning) : shownWarnings;
+    const warningsOmitted = shownWarnings.length - shownFilteredWarnings.length;
+    const missingPackages = findMissingPackages(outcome.log);
+    // Never silently retry with shell escape — that would turn a compile into arbitrary code
+    // execution without consent. Surface a hint and let the caller opt in explicitly.
+    const hints: string[] = [];
+    // First: it reframes everything below it. A substituted backend means the caller is not
+    // reading the diagnostics they expected — under tectonic, notably, none of them carry a
+    // snippet — so say which engine spoke before explaining what it said.
+    if (backend.note) hints.push(backend.note);
+    // Next: a variant build that wrote the project is the one thing here the caller may
+    // have to undo.
+    if (changedSource !== undefined && changedSource.length > 0) {
+      hints.push(sourceChangedHint(changedSource));
+    }
+    // Then: an engine latexmk could not run explains a failure that otherwise reads as
+    // "FAILED — 0 error(s)" and nothing else. The gate (failed, nothing parsed) and the
+    // wording are the service's; this only places it.
+    const engineHint = engineNotFoundHint(outcome, parsedErrors.length);
+    if (engineHint) hints.push(engineHint);
+    // An overlaid file the build never opened changed nothing, and the variant would read as
+    // the main build without a word — say so, naming it. No .fls (tectonic): nothing claimed.
+    // A FAILED build may simply have stopped before reaching it, so it is not told to
+    // overlay another path.
+    if (unreadOverlay !== undefined && unreadOverlay.length > 0) {
+      hints.push(overlayNeverReadHint(unreadOverlay, outcome.success));
+    }
+    // The service words it: shellEscape: true only, since TeX's restricted allow-list never
+    // holds the engine call externalization makes.
+    const tikzHint = tikzShellEscapeHint(outcome.log, {
+      ...logSource,
+      shellEscapeOn,
+      backend: backend.kind,
+    });
+    if (tikzHint) hints.push(tikzHint);
+    // Shell escape was off (above), so a command the installation's default would have run
+    // — repstopdf for an .eps figure, makeindex — was refused: say which switch brings it
+    // back and what flipping it costs. One hint for every compile; the service words it.
+    const refusedHint = shellEscapeRefusedHint(outcome.log, {
+      ...logSource,
+      shellEscapeOn,
+      overlay: variant !== undefined,
+      backend: backend.kind,
+    });
+    if (refusedHint) hints.push(refusedHint);
+    // The opposite surprise: the caller left shell escape off, and the engine's own banner
+    // says it was on anyway — for every compile, not only a variant's line below.
+    const overriddenHint = shellEscapeOverriddenHint(outcome.log, {
+      ...logSource,
+      shellEscapeOn,
+      backend: backend.kind,
+    });
+    if (overriddenHint) hints.push(overriddenHint);
+    if (missingPackages.length > 0) hints.push(missingPackageHint(missingPackages, backend.kind));
+    // Last: housekeeping, not this compile — an older variant that could not be removed.
+    if (evictionFailure !== undefined) hints.push(evictionFailure);
+    const hint = hints.length > 0 ? hints.join('\n') : undefined;
+    // The response boundary, and it sits below everything above rather than one line
+    // earlier. `ctx.pdfRenderer.pageCount` opens the PDF off the real filesystem, so it needs
+    // the host's own spelling — that half is load-bearing. `toFileUrl` would accept either
+    // (`pathToFileURL` resolves through `path.win32.resolve`, so `C:\a\b` and `C:/a/b` give
+    // the same URL); it stays above the line because it takes a filesystem path rather than a
+    // string chosen for a reader, not because the URL would otherwise break. Past this point
+    // nothing touches a disk, and the paths are converted in one call so the text channel and
+    // structuredContent cannot disagree about a separator.
+    const pdfUrl = pdfPath ? toFileUrl(pdfPath) : undefined;
+    const { pdfPath: outPdfPath, logPath: outLogPath } = toPosixOut({
+      pdfPath,
+      logPath: outcome.logPath,
+    });
+    // ONE plan drives both channels (issue #162) and every document-controlled payload in
+    // them: `errors[]`, `warnings[]`, and the de-noised `logTail`, whose 80-line bound was
+    // never a character bound (each line is an un-wrapped logical line). The plan carries the
+    // text rendering of the errors it KEPT, so the text channel cannot re-render the full
+    // set behind the budget's back (the rule `diff.ts` and `searchFiles.ts` follow), and it
+    // fits `logTail` through the same `judgeWarning` that trimmed `warnings[]` above, so the
+    // two channels still cannot disagree about a warning. `rawLog: true` is not a lane:
+    // raw means raw, so it is neither charged nor cut, and the plan returns no tail for it.
+    const diagnostics = planDiagnosticsPayload(
+      errors,
+      shownFilteredWarnings,
+      rawLog
+        ? {}
+        : {
+            fitLogTail: (maxChars) =>
+              fitFilteredLog(outcome.log, {
+                maxChars,
+                ...(judgeWarning ? { baseDir: outcome.logBaseDir, keepWarning: judgeWarning } : {}),
+              }),
+          },
+    );
+    // Comments are closed only by a build that shows the fix: a successful build of the
+    // project itself. A variant is a what-if, not the project's text.
+    let resolvedComments: number | undefined;
+    let commentsLine = '';
+    if (resolveComments !== undefined) {
+      if (outcome.success && !variant) {
+        resolvedComments = ctx.comments.resolve(id, resolveComments);
+        commentsLine = `resolved ${resolvedComments} of ${resolveComments.length} comment(s)`;
+      } else {
+        resolvedComments = 0;
+        commentsLine =
+          `resolved none of ${resolveComments.length} comment(s): ` +
+          (variant ? 'a variant build does not change the project' : 'the build failed');
+      }
+    }
+    // What the model reads (Claude Code hands it structuredContent, not the text), so an
+    // empty list or a zero counter is left out rather than spelled — `omitEmpty`, against the
+    // fields the schema marks "absent means [] / 0".
+    const structuredContent = omitEmpty(
+      {
+        ...(defaultsApplied.length > 0 ? { defaultsApplied } : {}),
+        ...(resolvedComments !== undefined ? { resolvedComments } : {}),
+        success: outcome.success,
+        rootFile: root,
+        compiler: backend.kind,
+        pdfPath: outPdfPath,
+        pageCount,
+        durationSec: outcome.durationSec,
+        rebuilt: outcome.rebuilt,
+        pdfMtime: outcome.pdfMtime,
+        lockWaitSec,
+        lockHeldBy,
+        errors: diagnostics.errors,
+        warnings: diagnostics.warnings,
+        errorsOmittedByCap: diagnostics.errorsOmittedByCap,
+        warningsOmittedByCap: diagnostics.warningsOmittedByCap,
+        warningsOmitted,
+        missingPackages,
+        // The plan fitted a tail exactly when `rawLog` is off; otherwise this is the raw one.
+        logTail: diagnostics.logTail ?? logTail(outcome.log, RAW_TAIL_LINES),
+        logPath: outLogPath,
+        omittedSnippetLocations,
+        ...(diagnostics.note ? { note: diagnostics.note } : {}),
+        ...(variant ? { variant: variant.handle } : {}),
+        hint,
+      },
+      COMPILE_OMITTABLE,
+    );
+    // Name the backend in the text too, not only structuredContent: which engine spoke
+    // decides how to read what follows (tectonic attaches no snippets to anything), and the
+    // client this rendering exists for is the one that cannot read structuredContent at all.
+    let headline = outcome.timedOut
+      ? `compile${variant ? ` of variant ${variant.handle}` : ''} timed out after ${outcome.durationSec.toFixed(1)}s (${backend.kind})`
+      : `${outcome.success ? 'compiled' : 'FAILED'} ${variant ? `variant ${variant.handle} of ` : ''}${root} with ${backend.kind} in ${outcome.durationSec.toFixed(1)}s — ` +
+        `${pageCount !== undefined ? `${pageCount} page(s), ` : ''}` +
+        `${errors.length} error(s), ${shownFilteredWarnings.length} warning(s)` +
+        (warningsOmitted > 0 ? ` (${warningsOmitted} filtered out)` : '');
+    // A fast "success" right after a peer session compiled the same clone is easy to
+    // mistake for a rebuild from this call's own edits — say plainly when it wasn't one.
+    if (outcome.success && !outcome.rebuilt) headline += ' (up to date — not rebuilt)';
+    if (lockWaitSec >= 0.5) {
+      headline +=
+        `; waited ${lockWaitSec.toFixed(1)}s for the lock` +
+        (lockHeldBy ? ` held by "${lockHeldBy}"` : '');
+    }
+    // Render the source context into the text too, not only structuredContent: a client that
+    // strips structured output (see lib/outputSchemaCompat) would otherwise never see it.
+    // Errors sharing a location print the snippet once. Which errors the text lists, and
+    // what that costs, is one decision made in `diagnosticsBudget.ts` — rendered here from
+    // the errors the budget KEPT, never from the full array beside it.
+    const errorLines = diagnostics.errorLines;
+    const dropped = [
+      diagnostics.errors.length > diagnostics.errorsInText
+        ? `  … ${diagnostics.errors.length - diagnostics.errorsInText} more error(s) — see structuredContent or ${outLogPath ?? 'the log'}`
+        : '',
+      // Said in the text as well as in structuredContent, and charged there: the client this
+      // rendering exists for is the one that cannot read the counters at all, and a list
+      // silently missing two thirds of a build's warnings is exactly what a budget must not
+      // produce.
+      diagnostics.note ? `  … ${diagnostics.note}` : '',
+      omittedSnippetLocations > 0
+        ? `  … no source context for ${omittedSnippetLocations} error location(s) — the log ` +
+          `did not name the file and line outright (every diagnostic, under tectonic), or ` +
+          `they are unreadable, contradicted by the log, or past the 10-location cap`
+        : '',
+      withheld.escaped > 0
+        ? `  … ${withheld.escaped} path(s) the log named leave the project through a symlink; ` +
+          `reported without file/line, since a path the document chose is not one to open`
+        : '',
+      // Kept apart from the line above on purpose: past the cap nothing was resolved, so
+      // nothing is known — calling these escapes sends the caller after a link that is not
+      // there, and blames the document for the server's own bound.
+      withheld.unchecked > 0
+        ? `  … ${withheld.unchecked} path(s) past the ${MAX_REPORTED_PATH_CHECKS}-file limit ` +
+          `on resolving where a log's paths lead; reported without file/line because they ` +
+          `were never checked, not because anything is wrong with them`
+        : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+    // Surface the live viewer whenever there's something to look at: its URL if it's already
+    // running — saying whether it now shows THIS build, since it follows the project's root
+    // (registered, else auto-detected) and not `rootFile` — else a pointer that the tool
+    // exists, naming the root it would show when that is not this one.
+    // Not for a variant: the viewer shows the project's own build, which this did not touch.
+    // Judged whether or not the viewer runs: an idle one is still worth a line when it
+    // would open on another root than the one just built.
+    const viewerUrl =
+      pdfPath && !variant && ctx.viewer.isRunning() ? ctx.viewer.urlFor(id) : undefined;
+    // With no rootFile named, this compile's root IS the viewer's (registered, else
+    // detected): hand it over rather than detect it a second time. A named root is never the
+    // viewer's, so then the viewer's root is resolved on its own.
+    // Runs outside the lock: advisory hint only, never throws, and avoids holding the lock
+    // during a second root auto-detection (tree walk + .tex reads) when rootFile was passed.
+    const viewerShows =
+      pdfPath && !variant
+        ? await viewerShowsForCompile(
+            ctx.files,
+            ctx.config,
+            id,
+            dir,
+            registeredRoot,
+            root,
+            resolvedRoot.source === 'argument' ? undefined : resolvedRoot,
+          )
+        : undefined;
+    const viewerLine = viewerShows
+      ? compileViewerHint(
+          viewerUrl ? { url: viewerUrl, builtRoot: toPosix(root), shows: viewerShows } : undefined,
+          { builtRoot: toPosix(root), shows: viewerShows },
+        )
+      : '';
+    // Every claim here is one the build's own record backs: the source's state from the
+    // before/after comparison, shell escape's from the engine's banner — the latexmk flag
+    // alone reaches the engine only through %O, which a project latexmkrc can override.
+    // The banner is read from the log's header only, which the engine writes before the
+    // document: one the document `\typeout`s into the body would blame a latexmkrc that
+    // does not exist. "Off" needs the header READ and holding no banner ('none'); with no
+    // header to read (no engine .log found — latexmk's captured output stood in) neither
+    // "on" nor "off" is claimed, whatever that output opens with. Tectonic reads no
+    // latexmkrc, so there the flag it was given is the whole answer.
+    const headerBanner = engineShellEscapeBanner(outcome.log, logSource);
+    const escapeReenabled =
+      !shellEscapeOn && (headerBanner === 'full' || headerBanner === 'restricted');
+    const escapeOffConfirmed = headerBanner === 'none' || backend.kind === 'tectonic';
+    const variantLine = variant
+      ? `variant ${variant.handle}: pass variant to render_pages / extract_text / ` +
+        'pdf_geometry to inspect it. ' +
+        (changedSource === undefined
+          ? 'The main build, the surfaced PDF and the viewer are untouched; whether the ' +
+            'build wrote a project file could not be checked this time' +
+            (uncheckedReason !== undefined ? ` (${uncheckedReason}).` : '.')
+          : changedSource.length > 0
+            ? `The build CHANGED ${changedSource.length} project file(s) (see hint); ` +
+              'the main build, the surfaced PDF and the viewer are untouched.'
+            : 'The source (checked: no project file changed while it built — of a .git ' +
+              'directory at the project root, if there is one, only what git runs or ' +
+              'reads its configuration from, such as hooks/ and config, is checked), the ' +
+              'main build, the surfaced PDF and the viewer are untouched.') +
+        (shellEscapeOn
+          ? " Shell escape was on, so the document's shell commands could write anywhere — " +
+            "the source included, through the variant's links to it."
+          : escapeReenabled
+            ? ' Shell escape was requested off, but the log shows it enabled: a ' +
+              "latexmkrc (the project's own, or a user or system one) overrode the flag, " +
+              "so the document's shell commands could run."
+            : escapeOffConfirmed
+              ? ' Shell escape was off for this build.'
+              : ' Whether shell escape was off for this build could not be confirmed: no ' +
+                'engine log with a readable header was found for it (a latexmkrc that ' +
+                'renames the job leaves the log where the server does not look).')
+      : '';
+    const text = [
+      headline,
+      defaultsApplied.length > 0
+        ? `project compile defaults applied: ${defaultsApplied.join(', ')}`
+        : '',
+      commentsLine,
+      variantLine,
+      pdfUrl ? `PDF: ${pdfUrl}` : '',
+      errorLines,
+      dropped,
+      hint ? `hint: ${hint}` : '',
+      viewerLine,
+    ]
+      .filter(Boolean)
+      .join('\n');
+    return {
+      content: [{ type: 'text', text }],
+      structuredContent,
+    };
   } catch (err) {
     return errorResult(err, ctx.credentials.allSecrets());
   }

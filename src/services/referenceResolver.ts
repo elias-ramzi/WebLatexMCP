@@ -242,6 +242,20 @@ export class ReferenceResolver {
   }
 
   /**
+   * The backend that `search(query, { source })` will contact first — or `undefined` when an
+   * unpinned search would be refused because the configured source is invalid.
+   *
+   * Used by `search_references_batch` to pace requests per backend host without duplicating the
+   * pin/default ordering rules outside this class.
+   */
+  primarySource(perCall?: ReferenceSourceId): ReferenceSourceId | undefined {
+    const pinned = this.pin(perCall);
+    if (pinned) return pinned.source;
+    if (this.invalidSource !== undefined) return undefined;
+    return this.unpinnedOrder()[0];
+  }
+
+  /**
    * Search for publications.
    *
    * Pinned: that backend alone runs, and its failure is an error. Unpinned: the default order
