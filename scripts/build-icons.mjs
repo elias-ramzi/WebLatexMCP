@@ -1,7 +1,8 @@
-// Renders ui/icon.svg into the icons a desktop shortcut needs (`web-latex-mcp shortcut`):
-// ui/icons/icon-256.png (Linux), icon.ico (Windows) and icon.icns (macOS). Both containers hold
-// PNGs as they are, which Windows Vista+ and macOS 10.7+ read. Run `npm run build:icons` after
-// changing ui/icon.svg, and commit the results: the canvas backend is a dev dependency here.
+// Renders ui/icon.svg into the icons a desktop shortcut needs (`web-latex-mcp shortcut`) and the
+// iOS app icons: ui/icons/icon-256.png (Linux), icon.ico (Windows), icon.icns (macOS),
+// ios/WebLatexMCP/Assets.xcassets/AppIcon.appiconset/icon.png (1024×1024, opaque square), and
+// Logo.imageset/logo.png (264×264, opaque square). Run `npm run build:icons` after changing
+// ui/icon.svg, and commit the results: the canvas backend is a dev dependency here.
 import { Buffer } from 'node:buffer';
 import console from 'node:console';
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
@@ -13,13 +14,18 @@ const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const out = path.join(root, 'ui', 'icons');
 const svg = await readFile(path.join(root, 'ui', 'icon.svg'));
 
-async function png(size) {
+async function png(size, { square = false } = {}) {
   // Sized in the SVG itself: without it, the image is drawn at its viewBox size and scaled up.
-  const image = await loadImage(
-    Buffer.from(svg.toString('utf8').replace('<svg ', `<svg width="${size}" height="${size}" `)),
-  );
+  let source = svg.toString('utf8').replace('<svg ', `<svg width="${size}" height="${size}" `);
+  if (square) source = source.replace('rx="11"', 'rx="0"');
+  const image = await loadImage(Buffer.from(source));
   const canvas = createCanvas(size, size);
-  canvas.getContext('2d').drawImage(image, 0, 0, size, size);
+  const ctx = canvas.getContext('2d');
+  if (square) {
+    ctx.fillStyle = '#1A1A2E';
+    ctx.fillRect(0, 0, size, size);
+  }
+  ctx.drawImage(image, 0, 0, size, size);
   return canvas.encode('png');
 }
 
@@ -77,4 +83,16 @@ await writeFile(
     { type: 'ic09', data: sizes[512] },
   ]),
 );
-console.log(`Wrote ${path.relative(root, out)}/icon-256.png, icon.ico, icon.icns`);
+const iosAssets = path.join(root, 'ios', 'WebLatexMCP', 'Assets.xcassets');
+await writeFile(
+  path.join(iosAssets, 'AppIcon.appiconset', 'icon.png'),
+  await png(1024, { square: true }),
+);
+await writeFile(
+  path.join(iosAssets, 'Logo.imageset', 'logo.png'),
+  await png(264, { square: true }),
+);
+console.log(
+  `Wrote ${path.relative(root, out)}/icon-256.png, icon.ico, icon.icns, ` +
+    'and iOS AppIcon/Logo PNGs',
+);

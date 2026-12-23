@@ -9,6 +9,15 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
 
 ## [Unreleased]
 
+### Fixed
+
+- **Updated the iOS app icons and busted the web tab favicon cache** to show the `#7C5CFF`
+  robot/agent mark instead of the old starburst. Regenerated
+  `ios/WebLatexMCP/Assets.xcassets/AppIcon.appiconset/icon.png` (1024×1024) and
+  `Logo.imageset/logo.png` (264×264) from `ui/icon.svg` via `scripts/build-icons.mjs` (opaque
+  square `#1A1A2E` background), updated `ui/manifest.webmanifest` `theme_color` to `#7c5cff`, and
+  appended `?v=2` to the favicon link in `ui/index.html`.
+
 ### Added
 
 - **Coding-agent-only web UI (`Antigravity`, `Claude`, `Mistral Vibe`, `Codex`).** Replaced the

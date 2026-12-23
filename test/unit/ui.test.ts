@@ -1647,7 +1647,7 @@ describe('the page', () => {
   it('ships every file its page names', async () => {
     const { html } = await sources();
     const names = [...html.matchAll(/(?:href|src)="\/static\/([^"]+)"/g)].map(
-      (m) => m[1] as string,
+      (m) => (m[1] as string).split('?')[0] as string,
     );
     expect(names).toContain('icon.svg');
     for (const n of names)
