@@ -11,6 +11,15 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
 
 ### Fixed
 
+- **Kept user transcriptions visible in Voice Mode (Gemini Live).** Restarted browser live user captions
+  on `output.audio.stop` and `output.interrupted` (not only on `interaction.status_update: "idle"`),
+  prevented empty/whitespace-only transcript events from wiping client preview text or prematurely
+  setting `hasServerTranscript`, matched late `transcript_id` deltas/stops to their existing turn
+  instead of sealing the active model turn, stopped retry loops on `not-allowed` /
+  `service-not-allowed` speech-recognition errors, accepted `user`/`human` substrings and nested
+  `transcript.text` shapes, and marked `.v-turns` `flex: none` so turns never shrink inside the
+  scrollable transcript box.
+
 - **Updated the iOS app icons, stop button icon, and busted the web tab favicon cache** to show the `#7C5CFF`
   robot/agent mark instead of the old starburst/creature. Regenerated
   `ios/WebLatexMCP/Assets.xcassets/AppIcon.appiconset/icon.png` (1024×1024) and

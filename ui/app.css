@@ -1172,7 +1172,7 @@ body.resizing-rows { cursor: row-resize; }
 .v-transcript { flex: 1; display: flex; flex-direction: column; justify-content: flex-start; gap: 10px;
   max-height: 260px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
 .v-empty { font-size: 1.0625rem; font-weight: 450; color: var(--muted); line-height: 1.55; }
-.v-turns { display: flex; flex-direction: column; gap: 10px; }
+.v-turns { flex: none; display: flex; flex-direction: column; gap: 10px; }
 .v-turn { display: flex; flex-direction: column; gap: 3px; }
 .v-turn-switch { margin-top: 4px; }
 .v-turn-history { opacity: .82; font-size: .875rem; line-height: 1.48; }

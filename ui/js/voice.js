@@ -160,7 +160,7 @@ export function applyTranscriptDelta(turn, chunk, kind, segmentId) {
     return;
   }
   if (kind === "interim") {
-    if (!chunk) return;
+    if (!chunk || !chunk.trim()) return;
     if (turn.fromClientPreview) {
       turn.committed = "";
       turn.interim = "";
@@ -178,7 +178,7 @@ export function applyTranscriptDelta(turn, chunk, kind, segmentId) {
     return;
   }
   if (kind === "final") {
-    if (!chunk) return;
+    if (!chunk || !chunk.trim()) return;
     if (turn.fromClientPreview) {
       turn.committed = "";
       turn.interim = "";
@@ -726,6 +726,7 @@ function startGeminiUserCaptions() {
   const SR = /** @type {any} */ (window).SpeechRecognition || /** @type {any} */ (window).webkitSpeechRecognition;
   if (!SR) return;
   try {
+    let fatalError = false;
     const rec = new SR();
     rec.continuous = true;
     rec.interimResults = true;
@@ -751,14 +752,19 @@ function startGeminiUserCaptions() {
       turn.text = appendTranscriptSegment(turn.committed, turn.interim);
       renderTranscript();
     };
-    rec.onerror = () => undefined;
+    rec.onerror = (/** @type {any} */ ev) => {
+      const code = String(ev?.error || "");
+      if (code === "not-allowed" || code === "service-not-allowed") fatalError = true;
+    };
     rec.onend = () => {
       if (voice.geminiRec !== rec) return;
       voice.geminiRec = null;
-      if (voice.active && voice.provider === "gemini" && !voice.muted) {
+      if (!fatalError && voice.active && voice.provider === "gemini" && !voice.muted && voice.phase !== "speaking") {
         voice.geminiRecRestartTimer = window.setTimeout(() => {
           voice.geminiRecRestartTimer = 0;
-          if (voice.active && voice.provider === "gemini" && !voice.muted) startGeminiUserCaptions();
+          if (voice.active && voice.provider === "gemini" && !voice.muted && voice.phase !== "speaking") {
+            startGeminiUserCaptions();
+          }
         }, 350);
       }
     };
@@ -803,6 +809,7 @@ function handleGeminiPacket(raw) {
 function extractTranscriptText(ev) {
   if (typeof ev.text === "string") return ev.text;
   if (typeof ev.transcript === "string") return ev.transcript;
+  if (ev.transcript && typeof ev.transcript.text === "string") return ev.transcript.text;
   if (typeof ev.delta === "string") return ev.delta;
   if (ev.delta && typeof ev.delta.text === "string") return ev.delta.text;
   if (ev.delta && typeof ev.delta.transcript === "string") return ev.delta.transcript;
@@ -841,11 +848,17 @@ function handleGeminiEvent(ev) {
     if (voice.phase === "speaking") {
       setPhase(isAgentBusy() ? "working" : hasPendingAsk() ? "waiting" : "listening");
     }
+    if (voice.provider === "gemini" && !voice.muted && !voice.geminiRec && voice.phase !== "speaking") {
+      startGeminiUserCaptions();
+    }
     return;
   }
   if (type === "output.interrupted") {
     sealLiveTurns("model");
     setPhase(isAgentBusy() ? "working" : "listening");
+    if (voice.provider === "gemini" && !voice.muted && !voice.geminiRec && voice.phase !== "speaking") {
+      startGeminiUserCaptions();
+    }
     return;
   }
   if (type === "interaction.status_update") {
@@ -875,20 +888,36 @@ function handleGeminiEvent(ev) {
     const isInput = type.startsWith("input.");
     const srcRaw = String(ev.source || ev.role || ev.speaker || (isInput ? "user" : "model")).toLowerCase();
     /** @type {"user" | "model"} */
-    const role = srcRaw === "user" || srcRaw === "human" || srcRaw === "input" ? "user" : "model";
+    const role = srcRaw.includes("user") || srcRaw.includes("human") || srcRaw === "input" ? "user" : "model";
     const chunk = extractTranscriptText(ev);
+    const hasText = Boolean(chunk && chunk.trim());
     const isInterim = ev.transcription_type === "interim";
+    const isStop = type.endsWith(".stop");
     const segmentId = ev.transcript_id ? String(ev.transcript_id) : undefined;
     const preferredId = segmentId ? role + ":" + segmentId : undefined;
-    const turn = activeTurnForRole(role, preferredId);
+    const existing = segmentId
+      ? voice.turns.find(
+          (t) => t.role === role && (t.id === preferredId || t.lastSegmentId === segmentId),
+        )
+      : undefined;
+
+    // Never let an empty/whitespace-only event create a blank turn, seal the other role,
+    // or mark a turn as server-transcribed (which would suppress browser user captions).
+    if (!hasText) {
+      if (isStop && existing) {
+        applyTranscriptDelta(existing, chunk, "stop", segmentId);
+        renderTranscript();
+      }
+      return;
+    }
+
+    const turn = existing || activeTurnForRole(role, preferredId);
     turn.hasServerTranscript = true;
 
-    if (type.endsWith(".start")) {
-      if (chunk) applyTranscriptDelta(turn, chunk, isInterim ? "interim" : "final", segmentId);
-    } else if (type.endsWith(".delta")) {
-      applyTranscriptDelta(turn, chunk, isInterim ? "interim" : "final", segmentId);
-    } else {
+    if (isStop) {
       applyTranscriptDelta(turn, chunk, "stop", segmentId);
+    } else {
+      applyTranscriptDelta(turn, chunk, isInterim ? "interim" : "final", segmentId);
     }
     renderTranscript();
     if (role === "model" && (voice.phase === "listening" || voice.phase === "thinking")) {
