@@ -216,7 +216,8 @@ describe('runReferenceBatch', () => {
       'search 0@0', // crossref @ 0, fell back to openalex (anchored @ 300)
       `sleep ${BATCH_SPACING_MS}`, // openalex anchored @ 300 -> full spacing
       'search 1@1300', // ends @ 1600
-      'search 2@1600', // crossref started @ 0 -> elapsed 1600 >= 1000 -> no sleep
+      `sleep ${BATCH_SPACING_MS - 300}`, // crossref last fell back to openalex (started @ 1300)
+      'search 2@2300',
     ]);
   });
 
@@ -282,24 +283,16 @@ describe('pacing helpers', () => {
   });
 
   it('paces fallback host when targetHost stays constant on the primary', async () => {
-    const h = makeHarness();
-    const run = await runReferenceBatch(['a', 'b'], {
+    const h = harness(() => ({ source: 'openalex', fallbackFrom: 'crossref', hits: [] }), {
       targetHost: () => 'crossref',
-      search: async (query) => {
-        h.log.push(`search:${query}@${h.clock}`);
-        h.clock += query === 'a' ? 1300 : 50;
-        return { source: 'openalex', fallbackFrom: 'crossref', hits: [] };
-      },
-      now: h.now,
-      sleep: h.sleep,
-      isFatal: () => false,
-      redact: (s) => s,
+      searchTakesMs: (query) => (query === 'a' ? 1300 : 50),
     });
+    const run = await runReferenceBatch(['a', 'b'], h.deps);
     expect(run.items.map((i) => i.status)).toEqual(['ok', 'ok']);
     expect(h.log).toEqual([
-      'search:a@0',
-      `sleep:${BATCH_SPACING_MS}`,
-      `search:b@${1300 + BATCH_SPACING_MS}`,
+      'search a@0',
+      `sleep ${BATCH_SPACING_MS}`,
+      `search b@${1300 + BATCH_SPACING_MS}`,
     ]);
   });
 

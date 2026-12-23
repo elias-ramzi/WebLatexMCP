@@ -494,8 +494,12 @@ function scheduleLiveRender() {
 
 /** @param {any} r */
 function applyChatState(r) {
-  const { items: _i, next: _n, epoch: _e, restart: _r, ...snap } = r;
-  chat.last = { ...snap, live: chat.liveText };
+  const snap = { ...r, live: chat.liveText };
+  delete snap.items;
+  delete snap.next;
+  delete snap.epoch;
+  delete snap.restart;
+  chat.last = snap;
   renderAsks(chat.last);
   renderStatus(chat.last);
   renderQueue(chat.last);
