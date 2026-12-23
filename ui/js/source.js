@@ -163,7 +163,9 @@ async function openDefault() {
     if (gen !== src.gen || src.cur || tabs !== src.tabs || !inSource()) return;
     const has = (/** @type {string} */ p) => all.some((/** @type {any} */ f) => f.path === p);
     const tex = all.filter((/** @type {any} */ f) => /\.tex$/i.test(f.path)).map((/** @type {any} */ f) => f.path);
-    const pick = has("main.tex") ? "main.tex" : tex.find((/** @type {string} */ p) => !p.includes("/")) || tex[0];
+    const root = viewerHooks.rootFile();
+    const pick = (root && has(root)) ? root
+      : has("main.tex") ? "main.tex" : tex.find((/** @type {string} */ p) => !p.includes("/")) || tex[0];
     if (!pick) { status("This paper has no LaTeX file yet."); return; }
     await openSource(pick, undefined, false);
   } catch (e) { if (gen === src.gen) status(/** @type {Error} */ (e).message); }
@@ -475,8 +477,9 @@ export async function compile() {
       said = "✓ Compiled";
       cx.timer = setTimeout(() => { if (!cx.running) b.textContent = "Compile"; }, 2500);
     }
-    b.title = (r.success ? "Last compile: " + (r.pages ? r.pages + " pages, " : "") + r.warnings + " warnings"
-      + (r.durationSec ? ", " + r.durationSec.toFixed(1) + " s" : "") : "The last compile failed") + " · Ctrl+S";
+    const root = viewerHooks.rootFile();
+    b.title = (r.success ? "Last compile" + (root ? " (" + root + ")" : "") + ": " + (r.pages ? r.pages + " pages, " : "") + r.warnings + " warnings"
+      + (r.durationSec ? ", " + r.durationSec.toFixed(1) + " s" : "") : "The last compile failed" + (root ? " (" + root + ")" : "")) + " · Ctrl+S";
   } catch (e) {
     flash("Compile: " + /** @type {Error} */ (e).message, 10000);
   } finally {
@@ -668,6 +671,12 @@ export function wireSource() {
   });
   setInterval(follow, FOLLOW);
   viewerHooks.compile = compile;
+  viewerHooks.rootChanged = (rootFile) => {
+    const b = $("#cx-btn");
+    if (!cx.running) {
+      b.title = rootFile ? "Save and compile " + rootFile + " (Ctrl+S)" : "Save and compile (Ctrl+S)";
+    }
+  };
   viewerHooks.source = async (at) => {
     const paper = src.paper, tabs = src.tabs, jump = ++src.jump;
     if (!paper) return;

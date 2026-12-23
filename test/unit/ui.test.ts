@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { mkdtemp, readdir, readFile, rm, mkdir, writeFile } from 'node:fs/promises';
+import { ProjectRegistry } from '../../src/services/projectRegistry.js';
 import {
   PaperMetaStore,
   UiInputError,
@@ -915,7 +916,7 @@ describe('UiServer', () => {
       });
       expect(unknown.status).toBe(404);
       const v = await req(port, { path: '/api/viewer?paper=p', headers: auth });
-      expect(v.body).toEqual({ path: '/p/p', rootFile: 'main.tex' });
+      expect(v.body).toEqual({ path: '/p/p', rootFile: 'main.tex', rootSource: null });
       expect(calls).toContain('viewer {"project":"p","target":"vscode"}');
       const chat = await req(port, { path: '/api/chat?paper=p', headers: auth });
       expect(chat.body).toMatchObject({ items: [], status: 'off', asks: [] });
@@ -943,6 +944,118 @@ describe('UiServer', () => {
       expect(unreg.body).toMatchObject({ ok: true });
       expect(calls).toContain('unregister_project {"project":"p"}');
       expect(await srv.paperDir('p')).toBeTruthy();
+    } finally {
+      await srv.close();
+    }
+  });
+
+  it('persists the selected root file in registry.json via POST /api/root', async () => {
+    const ws = await tmp();
+    const reg = new ProjectRegistry(ws);
+    await reg.upsert(
+      { id: 'p', mode: 'local', path: ws, rootFile: 'main.tex', followSymlinks: true },
+      { makeDefault: true },
+    );
+    await reg.upsert({ id: 'other', mode: 'git', gitUrl: 'https://example.com/o.git' });
+    const staticDir = path.join(ws, 'static');
+    await mkdir(path.join(staticDir, 'js'), { recursive: true });
+    await writeFile(path.join(staticDir, 'index.html'), '<script nonce="__NONCE__"></script>');
+    const srv = new UiServer({
+      token: 'tok',
+      staticDir,
+      workspaceRoot: ws,
+      papers: new PaperMetaStore(ws),
+      chats: new ChatManager({
+        workspaceRoot: ws,
+        store: new ChatStore(ws),
+        endpoint: async () => ({ url: 'u', token: 't' }),
+        backends: [testBackend('claude', { error: 'no sdk here' }).backend],
+        log: () => undefined,
+      }),
+      backend: {
+        async call(name) {
+          if (name === 'list_projects') {
+            return {
+              structured: { projects: [{ project: 'p', path: ws, mode: 'local', cloned: true }] },
+              text: '',
+              isError: false,
+            };
+          }
+          if (name === 'viewer') {
+            const root = reg.read().find((x) => x.id === 'p')?.rootFile;
+            return {
+              structured: {
+                url: 'http://127.0.0.1:9/p/p',
+                rootFile: root ?? 'main.tex',
+                rootSource: root ? 'registered' : 'detected',
+              },
+              text: '',
+              isError: false,
+            };
+          }
+          return { structured: {}, text: '', isError: false };
+        },
+      },
+    });
+    const port = await srv.start(0);
+    try {
+      const set = await req(port, {
+        path: '/api/root',
+        method: 'POST',
+        headers: auth,
+        body: { paper: 'p', rootFile: 'slides.tex' },
+      });
+      expect(set.status).toBe(200);
+      expect(set.body).toEqual({ path: '/p/p', rootFile: 'slides.tex', rootSource: 'registered' });
+      // Persisted across reloads and preserves default, followSymlinks, and unrelated entries.
+      const fresh = new ProjectRegistry(ws);
+      expect(fresh.readDefault()).toBe('p');
+      expect(fresh.read().find((x) => x.id === 'p')).toEqual({
+        id: 'p',
+        mode: 'local',
+        path: ws,
+        rootFile: 'slides.tex',
+        followSymlinks: true,
+      });
+      expect(fresh.read().find((x) => x.id === 'other')).toEqual({
+        id: 'other',
+        gitUrl: 'https://example.com/o.git',
+      });
+
+      // Reset to auto-detection with null.
+      const cleared = await req(port, {
+        path: '/api/root',
+        method: 'POST',
+        headers: auth,
+        body: { paper: 'p', rootFile: null },
+      });
+      expect(cleared.status).toBe(200);
+      expect(cleared.body).toEqual({ path: '/p/p', rootFile: 'main.tex', rootSource: 'detected' });
+      expect(fresh.read().find((x) => x.id === 'p')?.rootFile).toBeUndefined();
+      expect(fresh.readDefault()).toBe('p');
+
+      // Refuses unsafe or empty spellings without overwriting the registry.
+      const bad = await req(port, {
+        path: '/api/root',
+        method: 'POST',
+        headers: auth,
+        body: { paper: 'p', rootFile: '../escape.tex' },
+      });
+      expect(bad.status).toBe(400);
+      const empty = await req(port, {
+        path: '/api/root',
+        method: 'POST',
+        headers: auth,
+        body: { paper: 'p', rootFile: '   ' },
+      });
+      expect(empty.status).toBe(400);
+      const ctrl = await req(port, {
+        path: '/api/root',
+        method: 'POST',
+        headers: auth,
+        body: { paper: 'p', rootFile: 'a\nb.tex' },
+      });
+      expect(ctrl.status).toBe(400);
     } finally {
       await srv.close();
     }

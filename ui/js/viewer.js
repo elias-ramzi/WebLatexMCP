@@ -2,17 +2,57 @@
 // The live PDF beside the chat: the server's own viewer (the `viewer` tool's page), framed, as
 // cc-servers frames it in its LaTeX tab. The page's colours go to it as cc-servers sends them to
 // its embedded apps (`cc-theme`), once it says it is ready.
-import { $, h, api } from "./dom.js";
+import { $, h, api, flash, menuInit, menuOpen, menuClose, ANCHORED } from "./dom.js";
 import { chat, chatSay } from "./chat.js";
 import { allCommentsMessage, openComments } from "./comments.js";
 
-const view = { /** @type {string | null} */ paper: null, /** @type {string | null} */ url: null, gen: 0, slow: 0, what: "" };
+const view = {
+  /** @type {string | null} */ paper: null,
+  /** @type {string | null} */ url: null,
+  gen: 0,
+  slow: 0,
+  what: "",
+  /** @type {string | null} */ rootFile: null,
+  /** @type {string | null} */ rootSource: null,
+  /** @type {{ path: string }[]} */ texFiles: [],
+};
 
-/** What the Source tab does for the PDF (source.js sets them): open the line at a point, compile. */
+/** What the Source tab does for the PDF (source.js sets them): open the line at a point, compile, root updates. */
 export const viewerHooks = {
   /** @type {((at: { page: number, x: number, y: number }) => void) | null} */ source: null,
   /** @type {(() => void) | null} */ compile: null,
+  /** @type {((rootFile: string | null, rootSource: string | null) => void) | null} */ rootChanged: null,
+  /** @returns {string | null} */ rootFile: () => view.rootFile,
 };
+
+/** @param {string} label @param {string} title @param {boolean} interactive */
+function setWhat(label, title, interactive) {
+  const btn = $("#tx-what"), lbl = $("#tx-what-label"), chev = btn.querySelector(".tx-chev");
+  lbl.textContent = label;
+  btn.title = title;
+  btn.disabled = !interactive;
+  if (chev) chev.hidden = !interactive;
+}
+
+/** @param {any} r @param {string} paper */
+function applyRoot(r, paper) {
+  view.rootFile = typeof r.rootFile === "string" ? r.rootFile : null;
+  view.rootSource = r.rootSource === "registered" || r.rootSource === "detected" ? r.rootSource : null;
+  view.what = view.rootFile ? view.rootFile : paper;
+  const srcNote = view.rootSource === "registered" ? " (selected)" : view.rootSource === "detected" ? " (auto-detected)" : "";
+  setWhat(
+    view.what,
+    "Root file: " + (view.rootFile || "auto-detected") + srcNote + " — click to change",
+    true,
+  );
+  if (viewerHooks.rootChanged) viewerHooks.rootChanged(view.rootFile, view.rootSource);
+}
+
+function reloadFrame() {
+  const f = $("#tx-frame");
+  if (view.url) { f.src = "about:blank"; setTimeout(() => { f.src = view.url; waitReady(); }, 30); }
+  else if (view.paper) showViewer(view.paper);
+}
 
 /** @param {string} path */
 async function ask(path) {
@@ -50,8 +90,10 @@ function embedUrl(url) {
 function waitReady() {
   clearTimeout(view.slow);
   view.slow = window.setTimeout(() => {
-    $("#tx-what").textContent = "No answer yet from " + new URL(view.url || location.href).host +
+    const label = "No answer yet from " + new URL(view.url || location.href).host +
       ", where the PDF comes from: the browser has to reach both localhost and 127.0.0.1";
+    $("#tx-what-label").textContent = label;
+    $("#tx-what").title = label;
   }, 10000);
 }
 
@@ -59,17 +101,27 @@ function waitReady() {
 export async function showViewer(paper) {
   const gen = ++view.gen;
   view.paper = paper;
+  view.texFiles = [];
+  menuClose($("#tx-root-menu"));
   const frame = $("#tx-frame"), none = $("#tx-none");
   clearTimeout(view.slow);
-  if (!paper) { frame.hidden = true; frame.removeAttribute("src"); view.url = null; return; }
-  $("#tx-what").textContent = "Starting the viewer…";
+  if (!paper) {
+    frame.hidden = true;
+    frame.removeAttribute("src");
+    view.url = null;
+    view.rootFile = null;
+    view.rootSource = null;
+    view.what = "";
+    setWhat("", "", false);
+    if (viewerHooks.rootChanged) viewerHooks.rootChanged(null, null);
+    return;
+  }
+  setWhat("Starting the viewer…", "", false);
   try {
     const r = await api("GET", "/api/viewer?paper=" + encodeURIComponent(paper));
     if (gen !== view.gen) return;
     const open = viewerOrigin() + r.path, url = embedUrl(open);
-    view.what = r.rootFile ? r.rootFile : paper;
-    $("#tx-what").textContent = view.what;
-    $("#tx-what").title = "The viewer follows " + (r.rootFile || "the detected root file") + "; it reloads on each compile";
+    applyRoot(r, paper);
     $("#tx-open").href = open;
     none.hidden = true;
     frame.hidden = false;
@@ -78,10 +130,123 @@ export async function showViewer(paper) {
     if (gen !== view.gen) return;
     frame.hidden = true;
     view.url = null;
-    $("#tx-what").textContent = "";
+    view.rootFile = null;
+    view.rootSource = null;
+    view.what = "";
+    setWhat("", "", false);
+    if (viewerHooks.rootChanged) viewerHooks.rootChanged(null, null);
     none.hidden = false;
     none.replaceChildren(h("b", {}, "No viewer for this paper. "), /** @type {Error} */ (e).message);
   }
+}
+
+/** Persist a new root file for the current paper, then reload the PDF viewer to follow it.
+ *  @param {string | null} nextRoot */
+async function pickRoot(nextRoot) {
+  const paper = view.paper, gen = view.gen;
+  if (!paper) return;
+  const menu = $("#tx-root-menu");
+  menuClose(menu);
+  if (nextRoot !== null && nextRoot === view.rootFile && view.rootSource === "registered") return;
+  if (nextRoot === null && view.rootSource !== "registered") return;
+  try {
+    const r = await api("POST", "/api/root", { paper, rootFile: nextRoot });
+    if (gen !== view.gen || paper !== view.paper) return;
+    const open = viewerOrigin() + r.path, url = embedUrl(open);
+    applyRoot(r, paper);
+    $("#tx-open").href = open;
+    $("#tx-none").hidden = true;
+    $("#tx-frame").hidden = false;
+    view.url = url;
+    reloadFrame();
+    flash(nextRoot === null
+      ? "Root file reset to auto-detection" + (view.rootFile ? " (" + view.rootFile + ")." : ".")
+      : "Root file set to " + (view.rootFile || nextRoot) + " — ready to compile.", 4000);
+  } catch (e) {
+    if (gen === view.gen) flash("Could not change root file: " + /** @type {Error} */ (e).message, 8000);
+  }
+}
+
+/** Keep the non-anchored popover fallback tethered under its trigger and inside the viewport. */
+function placeRootMenu() {
+  if (ANCHORED) return;
+  const btn = $("#tx-what"), m = $("#tx-root-menu");
+  const r = btn.getBoundingClientRect(), w = m.offsetWidth || 320, hgt = m.offsetHeight || 220;
+  const left = Math.max(8, Math.min(innerWidth - w - 8, r.left));
+  const below = r.bottom + 4;
+  const top = below + hgt <= innerHeight - 8 ? below : Math.max(8, r.top - hgt - 4);
+  m.style.left = left + "px";
+  m.style.top = top + "px";
+}
+
+function rootMenu() {
+  const paper = view.paper, btn = $("#tx-what"), m = $("#tx-root-menu"), q = $("#tx-root-find"), ul = $("#tx-root-list");
+  if (!paper || btn.disabled) return;
+  if (m.matches(":popover-open")) { menuClose(m); return; }
+  let loading = true;
+  let listNote = "";
+  const draw = () => {
+    const want = q.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const hits = view.texFiles.filter((f) => want.every((w) => f.path.toLowerCase().includes(w)));
+    /** @type {any[]} */
+    const rows = hits.length ? hits.map((f) => {
+      const active = f.path === view.rootFile;
+      return h("button", {
+        type: "button",
+        role: "menuitem",
+        class: active ? "on" : "",
+        onclick: () => pickRoot(f.path),
+      }, h("span", { class: "ck", "aria-hidden": "true" }, active ? "✓" : ""), h("span", { class: "nm" }, f.path));
+    }) : [h("div", { class: "small" }, view.texFiles.length ? "No .tex file matches." : loading ? "Loading…" : "No .tex files found.")];
+    if (listNote) rows.push(h("div", { class: "small" }, listNote));
+    if (view.rootSource === "registered") {
+      rows.push(h("hr", { "aria-hidden": "true" }));
+      rows.push(h("button", {
+        type: "button",
+        role: "menuitem",
+        class: "tx-auto",
+        onclick: () => pickRoot(null),
+      }, h("span", { class: "ck", "aria-hidden": "true" }, ""), h("span", { class: "nm" }, "Auto-detect root file")));
+    }
+    ul.replaceChildren(...rows);
+  };
+  const focusable = () => [...ul.querySelectorAll("button")];
+  q.value = "";
+  q.oninput = draw;
+  q.onkeydown = (/** @type {KeyboardEvent} */ e) => {
+    const items = focusable();
+    if (e.key === "Enter" && items.length) { e.preventDefault(); items[0].click(); }
+    else if (e.key === "ArrowDown" && items.length) { e.preventDefault(); items[0].focus(); }
+    else if (e.key === "End" && items.length) { e.preventDefault(); items[items.length - 1].focus(); }
+  };
+  ul.onkeydown = (/** @type {KeyboardEvent} */ e) => {
+    const items = focusable();
+    const i = items.indexOf(/** @type {HTMLButtonElement} */ (document.activeElement));
+    if (i < 0) return;
+    if (e.key === "ArrowDown") { e.preventDefault(); items[(i + 1) % items.length].focus(); }
+    else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      if (i === 0) q.focus(); else items[i - 1].focus();
+    } else if (e.key === "Home") { e.preventDefault(); items[0].focus(); }
+    else if (e.key === "End") { e.preventDefault(); items[items.length - 1].focus(); }
+  };
+  draw();
+  menuOpen(m, btn, "--tx-root");
+  placeRootMenu();
+  q.focus();
+  const gen = view.gen;
+  api("GET", "/api/files?paper=" + encodeURIComponent(paper) + "&filter=tex").then((r) => {
+    if (gen !== view.gen || paper !== view.paper) return;
+    loading = false;
+    view.texFiles = Array.isArray(r.files) ? r.files : [];
+    listNote = typeof r.note === "string" ? r.note : "";
+    draw();
+    placeRootMenu();
+  }, (e) => {
+    if (gen !== view.gen || paper !== view.paper) return;
+    loading = false;
+    ul.replaceChildren(h("div", { class: "small" }, /** @type {Error} */ (e).message));
+  });
 }
 
 /** The page's colours, as cc-servers sends them to the apps it frames (its jobsTheme). */
@@ -138,15 +303,20 @@ export function wireViewer() {
     if (frame && e.source === frame.contentWindow && e.data &&
         (e.data.type === "wlm-ready" || e.data.type === "jz-ready")) {
       clearTimeout(view.slow);
-      if (view.url) $("#tx-what").textContent = view.what;
+      if (view.url) $("#tx-what-label").textContent = view.what;
       sendTheme();
       if (view.url) frame.contentWindow.postMessage({ type: "wlm-host", claude: true, source: !!viewerHooks.source }, new URL(view.url).origin);
     }
   });
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => setTimeout(sendTheme, 50));
-  $("#tx-reload").onclick = () => {
-    const f = $("#tx-frame");
-    if (view.url) { f.src = "about:blank"; setTimeout(() => { f.src = view.url; waitReady(); }, 30); }
-    else if (view.paper) showViewer(view.paper);
-  };
+  const menu = $("#tx-root-menu"), btn = $("#tx-what");
+  menuInit(menu, () => { btn.setAttribute("aria-expanded", "false"); });
+  menu.addEventListener("toggle", (/** @type {any} */ e) => {
+    btn.setAttribute("aria-expanded", e.newState === "open" ? "true" : "false");
+  });
+  btn.onclick = rootMenu;
+  btn.addEventListener("keydown", (/** @type {KeyboardEvent} */ e) => {
+    if (e.key === "ArrowDown" && !menu.matches(":popover-open")) { e.preventDefault(); rootMenu(); }
+  });
+  $("#tx-reload").onclick = reloadFrame;
 }

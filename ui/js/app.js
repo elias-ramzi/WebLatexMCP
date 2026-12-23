@@ -107,7 +107,6 @@ function routeDev() {
   showViewer(null);
   showSource(null);
   setWorkspace(false);
-  $("#tx-what").textContent = "";
   $("#tx-none").hidden = false;
   $("#tx-none").textContent = "The dev chat has no PDF: pick a paper at the left to see one.";
 }

@@ -138,18 +138,26 @@ export class SourceFiles {
     return rev;
   }
 
-  async list(paper: string): Promise<{ files: SourceEntry[]; note?: string }> {
-    const r = await this.backend(paper).call('list_files', { project: paper, filter: 'all' });
+  async list(
+    paper: string,
+    filter: 'all' | 'tex' = 'all',
+  ): Promise<{ files: SourceEntry[]; note?: string }> {
+    const r = await this.backend(paper).call('list_files', { project: paper, filter });
     if (r.isError) throw new UiInputError(r.text || 'The files could not be listed.');
     const files = (Array.isArray(r.structured?.files) ? r.structured.files : []) as Array<{
       path?: unknown;
     }>;
     const left = r.structured?.omittedByType as Record<string, number> | undefined;
-    const cut = (left?.tex ?? 0) + (left?.bib ?? 0) + (left?.doc ?? 0);
+    const cut =
+      filter === 'tex'
+        ? (left?.tex ?? 0)
+        : (left?.tex ?? 0) + (left?.bib ?? 0) + (left?.doc ?? 0);
     return {
       files: files
         .filter(
-          (f): f is { path: string } => typeof f.path === 'string' && SOURCE_FILE.test(f.path),
+          (f): f is { path: string } =>
+            typeof f.path === 'string' &&
+            (filter === 'tex' ? /\.tex$/i.test(f.path) : SOURCE_FILE.test(f.path)),
         )
         .map((f) => ({ path: f.path, ...(isBibFile(f.path) ? { readOnly: true } : {}) })),
       ...(cut ? { note: `${cut} more files are not listed.` } : {}),

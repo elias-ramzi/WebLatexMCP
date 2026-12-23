@@ -11,6 +11,14 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
 
 ### Added
 
+- **Clickable root `.tex` file selector in the web UI PDF header.** The filename next to **PDF**
+  (`#tx-what`) opens a filterable dropdown of the paper's `.tex` files (`GET /api/files?filter=tex`)
+  with keyboard navigation and an **Auto-detect root file** option. Selections are persisted in
+  `registry.json` via `POST /api/root` (`ProjectRegistry.setRootFile`), preserving `default` and all
+  other fields/entries, so reopening the UI keeps the same root file selected, reloads the PDF
+  viewer immediately, updates the Compile button tooltip, and uses that root when opening the LaTeX
+  pane with no saved tabs.
+
 - **`search_arxiv` tool.** Look up papers directly on arXiv (`export.arxiv.org`) by title/keywords
   or arXiv id to retrieve their complete author list, submission date, comments, and any
   `journal_ref` or DOI recorded by the authors. Designed as a separate author-verification stream

@@ -6,6 +6,7 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { forwardedRequestRefusal } from '../lib/loopbackHost.js';
 import { sendStaticFile } from '../lib/staticFiles.js';
 import { getServerVersion } from '../lib/version.js';
+import { ProjectRegistry } from '../services/projectRegistry.js';
 import { ChatError, type AgentState, type ChatManager, type ChatStreamEvent } from './chatEngine.js';
 import { DEFAULT_AGENT } from './agents.js';
 import { cleanCodeDir, orderedIds, UiInputError, type PaperMetaStore } from './paperMeta.js';
@@ -377,13 +378,49 @@ export class UiServer {
   }
 
   /** The daemon's viewer on a paper, started if need be: where it is, and what it follows. */
-  private async openViewer(paper: string): Promise<{ url: string; rootFile: unknown }> {
+  private async openViewer(
+    paper: string,
+  ): Promise<{ url: string; rootFile: unknown; rootSource: string | null }> {
     if (paper === DEV_CHAT) throw new HttpError(404, 'The dev chat has no paper to show.');
     const r = await this.opts.backend.call('viewer', { project: paper, target: 'vscode' });
     if (r.isError || typeof r.structured?.url !== 'string') {
       throw new HttpError(502, r.text || 'The viewer did not start.');
     }
-    return { url: r.structured.url, rootFile: r.structured.rootFile ?? null };
+    const rootSource =
+      r.structured.rootSource === 'registered' || r.structured.rootSource === 'detected'
+        ? r.structured.rootSource
+        : null;
+    return { url: r.structured.url, rootFile: r.structured.rootFile ?? null, rootSource };
+  }
+
+  /** Persist a paper's active root file in `registry.json`, then report what the viewer follows. */
+  private async setRootFile(
+    paper: string,
+    raw: unknown,
+  ): Promise<{ path: string; rootFile: unknown; rootSource: string | null }> {
+    if (paper === DEV_CHAT) throw new HttpError(404, 'The dev chat has no root file.');
+    let nextRoot: string | undefined;
+    if (raw === null) {
+      nextRoot = undefined;
+    } else if (typeof raw === 'string') {
+      const trimmed = raw.trim();
+      if (!trimmed) throw new HttpError(400, 'Choose a root .tex file (or pass null to auto-detect).');
+      if (trimmed.length > 1024) throw new HttpError(400, 'The root file path is too long.');
+      // eslint-disable-next-line no-control-regex
+      if (/[\u0000-\u001f\u007f]/.test(trimmed)) {
+        throw new HttpError(400, 'The root file path holds a control character.');
+      }
+      nextRoot = trimmed;
+    } else {
+      throw new HttpError(400, 'rootFile must be a path string or null.');
+    }
+    try {
+      await new ProjectRegistry(this.opts.workspaceRoot).setRootFile(paper, nextRoot);
+    } catch (err) {
+      throw new HttpError(400, (err as Error).message);
+    }
+    const v = await this.openViewer(paper);
+    return { path: this.viewer.learn(v.url), rootFile: v.rootFile, rootSource: v.rootSource };
   }
 
   /** Stream incremental chat events (SSE) to avoid O(N²) polling of the live buffer. */
@@ -605,8 +642,10 @@ export class UiServer {
         case 'GET /api/viewer': {
           const paper = await this.requirePaper(url.searchParams.get('paper'));
           const v = await this.openViewer(paper);
-          return { path: this.viewer.learn(v.url), rootFile: v.rootFile };
+          return { path: this.viewer.learn(v.url), rootFile: v.rootFile, rootSource: v.rootSource };
         }
+        case 'POST /api/root':
+          return await this.setRootFile(await this.requirePaper(body.paper), body.rootFile);
         case 'POST /api/comments/send':
           return await this.sendComments(await this.requirePaper(body.paper), body.ids);
         case 'GET /api/remote':
@@ -620,7 +659,10 @@ export class UiServer {
           return { ok: true };
         }
         case 'GET /api/files':
-          return await this.sources().list(await this.requireSources(url.searchParams.get('paper')));
+          return await this.sources().list(
+            await this.requireSources(url.searchParams.get('paper')),
+            url.searchParams.get('filter') === 'tex' ? 'tex' : 'all',
+          );
         // An open file is asked after every couple of seconds, with the revision the page has.
         case 'GET /api/file':
           return await this.sources().read(

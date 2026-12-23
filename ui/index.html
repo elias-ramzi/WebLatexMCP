@@ -124,7 +124,14 @@ try {
         </div></div>
       </div>
       <div id="texv" role="region" aria-label="PDF" hidden>
-        <div class="tx-top"><span class="pane-name">PDF</span><span id="tx-what"></span>
+        <div class="tx-top"><span class="pane-name">PDF</span><button type="button" class="ghost tx-root" id="tx-what"
+            aria-haspopup="menu" aria-expanded="false" disabled><span id="tx-what-label"></span><span
+            class="tx-chev" aria-hidden="true" hidden>▾</span></button>
+          <div id="tx-root-menu" hidden role="menu" aria-label="Select root LaTeX file">
+            <input type="text" id="tx-root-find" placeholder="Find a .tex file" autocomplete="off" spellcheck="false"
+              aria-label="Find a .tex file">
+            <div id="tx-root-list"></div>
+          </div>
           <button type="button" class="ghost" id="tx-reload" title="Reload the viewer">↻</button>
           <a class="ghost" id="tx-open" target="_blank" rel="noopener noreferrer" title="Open in a new tab">↗</a>
           <button type="button" class="ghost pane-close" id="pdf-close" title="Close PDF panel" aria-label="Close PDF panel">×</button></div>

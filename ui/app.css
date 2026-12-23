@@ -143,7 +143,31 @@ body:not(.arts-on) #c-arts { display: none; }
 #texv[hidden] { display: none; }
 .tx-top { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-bottom: 1px solid var(--line);
   font-size: .7812rem; color: var(--muted); }
-#tx-what { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#tx-what { flex: 0 1 auto; margin-right: auto; min-width: 0; display: inline-flex; align-items: center; gap: 4px;
+  text-align: left; max-width: 100%; border-radius: 6px; padding: 2px 7px; font: inherit; color: var(--muted); }
+#tx-what:disabled { opacity: 1; cursor: default; background: transparent; }
+#tx-what:not(:disabled):hover, #tx-what[aria-expanded="true"] { background: var(--soft); color: var(--fg); }
+#tx-what-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#tx-what .tx-chev { flex: none; font-size: .6875rem; opacity: .75; }
+#tx-what .tx-chev[hidden] { display: none; }
+#tx-root-menu { position: fixed; inset: auto; margin: 0; padding: 8px; color: var(--fg); background: var(--card);
+  border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 8px 28px rgba(0, 0, 0, .22);
+  width: min(360px, 92vw); }
+@supports (position-area: block-end) {
+  #tx-root-menu { position-anchor: --tx-root; position-area: block-end span-inline-end; margin-top: 4px;
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline; }
+}
+#tx-root-find { width: 100%; font: .8125rem var(--ui-font); color: var(--fg); background: var(--bg);
+  border: 1px solid var(--line); border-radius: 7px; padding: 6px 8px; }
+#tx-root-list { margin-top: 6px; max-height: min(420px, 60vh); overflow: auto; display: flex; flex-direction: column; }
+#tx-root-list button { display: flex; align-items: center; gap: 8px; border: 0; background: transparent; text-align: left;
+  padding: 5px 8px; border-radius: 6px; font: .7812rem/1.5 var(--term-font); overflow-wrap: anywhere; color: var(--fg); }
+#tx-root-list button:hover, #tx-root-list button:focus-visible, #tx-root-list button.on { background: var(--soft); }
+#tx-root-list button .ck { flex: none; width: 14px; color: var(--busy); text-align: center; }
+#tx-root-list button .nm { flex: 1; min-width: 0; }
+#tx-root-list button.tx-auto { font-family: var(--ui-font); color: var(--muted); }
+#tx-root-list hr { border: none; border-top: 1px solid var(--line); margin: 5px 4px; }
+#tx-root-list .small { padding: 5px 8px; color: var(--muted); font-size: .75rem; white-space: nowrap; }
 .tx-top .ghost { padding: 1px 7px; text-decoration: none; color: var(--muted); }
 .tx-frame { flex: 1; width: 100%; border: 0; background: #3b3e41; }
 .tx-frame[hidden] { display: none; }

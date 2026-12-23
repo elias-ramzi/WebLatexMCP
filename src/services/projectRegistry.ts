@@ -3,6 +3,7 @@ import { readFileSync, writeFileSync, renameSync, statSync } from 'node:fs';
 import { z } from 'zod';
 import { withFileLock } from '../lib/fileLock.js';
 import { isLocalProject } from '../lib/projectMode.js';
+import { assertRegistrableRootFile } from '../lib/rootFileSpelling.js';
 import { readStoredGitUrl } from '../lib/gitCloneLine.js';
 import { stripGitUrlCredentials } from '../lib/gitUrlCredentials.js';
 import {
@@ -357,6 +358,69 @@ export class ProjectRegistry {
         }
         map[cfg.id] = entry;
         this.writeAtomic(map);
+      },
+      { owner: 'registry' },
+    );
+  }
+
+  /**
+   * Update only `rootFile` on an already-registered project entry, keeping every other field
+   * (`default`, `gitUrl`/`path`, `branch`, `username`, `tokenEnv`, `followSymlinks`, and every
+   * unrelated or skipped entry) intact. Pass `undefined` to clear back to auto-detection.
+   */
+  async setRootFile(id: string, rootFile: string | undefined): Promise<ProjectConfig> {
+    assertValidProjectId(id);
+    return withFileLock(
+      this.lockPath,
+      async () => {
+        const read = readRawRegistry(this.filePath);
+        if (!read.ok) {
+          throw new Error(
+            `Refusing to update the project registry ${this.filePath}: it is not valid (` +
+              `${read.reason}), and rewriting it would drop every registration in it. Fix or ` +
+              'move the file, then try again.',
+          );
+        }
+        const map = read.raw;
+        if (!Object.hasOwn(map, id)) {
+          throw new Error(
+            `Project ${quoteId(id)} is not in the workspace registry (it may be configured in ` +
+              'WEB_LATEX_MCP_PROJECTS); change its rootFile there.',
+          );
+        }
+        const existing = map[id];
+        if (!isPlainObject(existing)) {
+          throw new Error(
+            `Project ${quoteId(id)} has an invalid entry in ${this.filePath}; fix it before ` +
+              'changing rootFile.',
+          );
+        }
+        const parsed = entrySchema.safeParse(existing);
+        if (!parsed.success) {
+          const problem = parsed.error.issues
+            .map((issue) => `${issue.path.join('.') || 'entry'}: ${issue.message}`)
+            .join('; ');
+          throw new Error(
+            `Project ${quoteId(id)} has an invalid entry in ${this.filePath} (${problem}); fix ` +
+              'it before changing rootFile.',
+          );
+        }
+        if (rootFile !== undefined) {
+          assertRegistrableRootFile(
+            rootFile,
+            parsed.data.mode === 'local' ? { projectDir: parsed.data.path } : {},
+          );
+        }
+        const next: Record<string, unknown> = { ...existing };
+        if (rootFile === undefined) delete next.rootFile;
+        else next.rootFile = rootFile;
+        map[id] = next as RegistryEntry;
+        this.writeAtomic(map);
+        const { default: _default, ...rest } = parsed.data;
+        const result = { id, ...rest } as ProjectConfig;
+        if (rootFile === undefined) delete result.rootFile;
+        else result.rootFile = rootFile;
+        return result;
       },
       { owner: 'registry' },
     );

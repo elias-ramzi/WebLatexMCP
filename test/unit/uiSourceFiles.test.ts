@@ -85,6 +85,15 @@ describe('SourceFiles', () => {
     });
   });
 
+  it('lists only .tex files when filter is tex', async () => {
+    const { files, calls } = await setup();
+    expect(await files.list('p', 'tex')).toEqual({
+      files: [{ path: 'main.tex' }],
+      note: '2 more files are not listed.',
+    });
+    expect(calls[0]).toMatchObject({ name: 'list_files', args: { project: 'p', filter: 'tex' } });
+  });
+
   it('reads a file once, then only when it changed on disk', async () => {
     const { files, abs, calls } = await setup();
     const first = await files.read('p', 'main.tex');
