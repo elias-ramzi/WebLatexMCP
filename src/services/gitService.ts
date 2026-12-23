@@ -1093,20 +1093,29 @@ export class GitService {
     // `update-index`, the same way the two-spellings check above runs before touching the index:
     // refusing from inside the staging loop left every earlier file of this call staged, and
     // `scope: "all"` commits the index as it stands, so those blobs would ride into it.
+    const normalizeRel = (raw: string): string => {
+      const norm = path.posix.normalize(toPosix(raw));
+      return norm.startsWith('./') ? norm.slice(2) : norm;
+    };
     const modePaths = opts.files
       .filter((f) => f.content !== null)
       .map((f) => {
-        const posixPath = toPosix(f.path);
+        const posixPath = normalizeRel(f.path);
         return canonical ? canonical.resolve(posixPath) : posixPath;
       });
     const modes = await this.indexModes(git, modePaths);
 
-    const plan: Array<{ rel: string; content: string | Buffer | null; mode: string }> = [];
+    // Deduplicate keeping last entry per normalized path so later writes/deletes win even after
+    // hashing writes ahead of staging removals.
+    const planByRel = new Map<
+      string,
+      { rel: string; content: string | Buffer | null; mode: string }
+    >();
     for (const file of opts.files) {
-      const posixPath = toPosix(file.path);
+      const posixPath = normalizeRel(file.path);
       const rel = canonical ? canonical.resolve(posixPath) : posixPath;
       if (file.content === null) {
-        plan.push({ rel, content: null, mode: '' });
+        planByRel.set(rel, { rel, content: null, mode: '' });
         continue;
       }
       let mode = modes.get(rel) ?? '100644';
@@ -1135,23 +1144,34 @@ export class GitService {
         }
         mode = '100644';
       }
-      plan.push({ rel, content: file.content, mode });
+      planByRel.set(rel, { rel, content: file.content, mode });
     }
-    const removals = plan.filter((p) => p.content === null).map((p) => p.rel);
-    for (const chunk of chunkPathspecs(removals)) {
-      await git.raw(['--literal-pathspecs', 'update-index', '--force-remove', '--', ...chunk]);
-    }
+    const plan = [...planByRel.values()];
     const writes = plan.filter(
       (p): p is { rel: string; content: string | Buffer; mode: string } => p.content !== null,
     );
+    // Hash all writes BEFORE touching the index (draining every batch via allSettled so no
+    // child `git hash-object -w` survives unawaited after a rejection).
     const HASH_CONCURRENCY = 8;
     const hashed: Array<{ rel: string; mode: string; sha: string }> = [];
     for (let i = 0; i < writes.length; i += HASH_CONCURRENCY) {
       const batch = writes.slice(i, i + HASH_CONCURRENCY);
-      const shas = await Promise.all(batch.map((w) => this.hashObject(dir, w.rel, w.content)));
+      const results = await Promise.allSettled(
+        batch.map((w) => this.hashObject(dir, w.rel, w.content)),
+      );
+      const failed = results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+      if (failed) throw failed.reason;
       for (let j = 0; j < batch.length; j++) {
-        hashed.push({ rel: batch[j]!.rel, mode: batch[j]!.mode, sha: shas[j]! });
+        hashed.push({
+          rel: batch[j]!.rel,
+          mode: batch[j]!.mode,
+          sha: (results[j] as PromiseFulfilledResult<string>).value,
+        });
       }
+    }
+    const removals = plan.filter((p) => p.content === null).map((p) => p.rel);
+    for (const chunk of chunkPathspecs(removals)) {
+      await git.raw(['--literal-pathspecs', 'update-index', '--force-remove', '--', ...chunk]);
     }
     for (const { rel, mode, sha } of hashed) {
       await git.raw(['update-index', '--add', '--cacheinfo', `${mode},${sha},${rel}`]);

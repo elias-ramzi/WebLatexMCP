@@ -281,6 +281,28 @@ describe('pacing helpers', () => {
     ).toBe('openalex');
   });
 
+  it('paces fallback host when targetHost stays constant on the primary', async () => {
+    const h = makeHarness();
+    const run = await runReferenceBatch(['a', 'b'], {
+      targetHost: () => 'crossref',
+      search: async (query) => {
+        h.log.push(`search:${query}@${h.clock}`);
+        h.clock += query === 'a' ? 1300 : 50;
+        return { source: 'openalex', fallbackFrom: 'crossref', hits: [] };
+      },
+      now: h.now,
+      sleep: h.sleep,
+      isFatal: () => false,
+      redact: (s) => s,
+    });
+    expect(run.items.map((i) => i.status)).toEqual(['ok', 'ok']);
+    expect(h.log).toEqual([
+      'search:a@0',
+      `sleep:${BATCH_SPACING_MS}`,
+      `search:b@${1300 + BATCH_SPACING_MS}`,
+    ]);
+  });
+
   it('leaves a short message whole', () => {
     expect(capBatchMessage('short')).toBe('short');
   });

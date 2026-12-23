@@ -145,6 +145,7 @@ export function remainingHostSpacing(
 
 function recordHostTimestamps(
   lastStartedByHost: Map<string, number>,
+  lastFallbackByPrimary: Map<string, string>,
   found: ResolvedSearch,
   requestStarted: number,
   finishedAt: number,
@@ -154,8 +155,10 @@ function recordHostTimestamps(
     // The fallback backend started only after the first backend failed, so anchor at completion
     // rather than `requestStarted` to avoid under-spacing a subsequent call to that host.
     lastStartedByHost.set(found.source, Math.max(requestStarted, finishedAt));
+    lastFallbackByPrimary.set(found.fallbackFrom, found.source);
   } else {
     lastStartedByHost.set(found.source, requestStarted);
+    lastFallbackByPrimary.delete(found.source);
   }
 }
 
@@ -167,6 +170,7 @@ export async function runReferenceBatch(
   const started = deps.now();
   const items: BatchItem[] = [];
   const lastStartedByHost = new Map<string, number>();
+  const lastFallbackByPrimary = new Map<string, string>();
   let lastObservedHost: string | undefined;
   let failuresInARow = 0;
   let stopped: BatchStop | undefined;
@@ -180,10 +184,17 @@ export async function runReferenceBatch(
       }
       targetHost = deps.targetHost?.(query, index);
       const now = deps.now();
-      const pause =
-        failuresInARow > 0
-          ? pauseBefore(failuresInARow)
-          : remainingHostSpacing(lastStartedByHost, targetHost ?? lastObservedHost, now);
+      let pause: number;
+      if (failuresInARow > 0) {
+        pause = pauseBefore(failuresInARow);
+      } else {
+        const primary = targetHost ?? lastObservedHost;
+        pause = remainingHostSpacing(lastStartedByHost, primary, now);
+        const fallback = primary ? lastFallbackByPrimary.get(primary) : undefined;
+        if (fallback) {
+          pause = Math.max(pause, remainingHostSpacing(lastStartedByHost, fallback, now));
+        }
+      }
       // Judged before the pause, so a call never sleeps only to start nothing.
       if (now - started + pause >= BATCH_START_DEADLINE_MS) {
         stopped = 'deadline';
@@ -201,7 +212,13 @@ export async function runReferenceBatch(
 
     try {
       const found = await deps.search(query);
-      recordHostTimestamps(lastStartedByHost, found, requestStarted, deps.now());
+      recordHostTimestamps(
+        lastStartedByHost,
+        lastFallbackByPrimary,
+        found,
+        requestStarted,
+        deps.now(),
+      );
       lastObservedHost = found.source;
       items.push({
         query,

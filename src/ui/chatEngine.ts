@@ -769,6 +769,8 @@ export class ChatManager {
   private skillsPromise: Promise<Skill[]> | undefined;
   private agentsCache: { at: number; value: Record<string, AgentState> } | undefined;
   private agentsInflight: Promise<Record<string, AgentState>> | undefined;
+  private agentsGen = 0;
+  private agentsCacheGen = 0;
 
   constructor(opts: ChatManagerOptions) {
     this.opts = opts;
@@ -810,12 +812,20 @@ export class ChatManager {
       return this.agentsCache.value;
     }
     if (!fresh && this.agentsInflight) return this.agentsInflight;
+    const gen = ++this.agentsGen;
     const run = (async () => {
+      let degraded = false;
       const entries = await Promise.all(
         [...this.backends.values()].map(async (b) => {
           const error = await b.unavailable().catch((err: unknown) => (err as Error).message);
+          if (error) degraded = true;
           const models =
-            !error && b.listModels ? await b.listModels().catch(() => b.models) : b.models;
+            !error && b.listModels
+              ? await b.listModels().catch(() => {
+                  degraded = true;
+                  return b.models;
+                })
+              : b.models;
           return [
             b.id,
             {
@@ -829,7 +839,10 @@ export class ChatManager {
         }),
       );
       const value = Object.fromEntries(entries);
-      this.agentsCache = { at: Date.now(), value };
+      if (gen >= this.agentsCacheGen && !degraded) {
+        this.agentsCacheGen = gen;
+        this.agentsCache = { at: Date.now(), value };
+      }
       return value;
     })().finally(() => {
       if (this.agentsInflight === run) this.agentsInflight = undefined;
@@ -938,6 +951,7 @@ export class ChatManager {
       this.log(`[${paper}] state broadcast error: ${(err as Error).message}`);
     } finally {
       this.stateInflight.delete(paper);
+      this.stateDirty.delete(paper);
     }
   }
 

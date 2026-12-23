@@ -414,7 +414,7 @@ export class UiServer {
       unsub?.();
       unsub = undefined;
       this.streams.delete(cleanup);
-      if (!res.writableEnded) {
+      if (res.headersSent && !res.writableEnded) {
         try {
           res.end();
         } catch {
@@ -449,6 +449,7 @@ export class UiServer {
           }
         } while (itemsDirty && !closed);
       } catch (err) {
+        itemsDirty = true;
         if (!closed) {
           console.error(`[web-latex-mcp ui] stream items error: ${(err as Error).message}`);
         }
@@ -503,6 +504,7 @@ export class UiServer {
     snap.live = this.opts.chats.live(paper);
     cursor = { offset: read.next, epoch: read.epoch };
     writeEvent('snapshot', { ...read, ...snap });
+    if (closed) return;
     ready = true;
 
     keepAlive = setInterval(() => {

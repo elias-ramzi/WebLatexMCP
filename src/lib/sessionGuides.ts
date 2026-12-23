@@ -39,7 +39,7 @@ interface CacheEntry {
 const guidesCache = new Map<string, CacheEntry>();
 
 function formatStat(s: BigIntStats): string {
-  return `${s.ino}:${s.size}:${s.mtimeNs}:${s.ctimeNs}`;
+  return `${s.dev}:${s.ino}:${s.size}:${s.mtimeNs}:${s.ctimeNs}`;
 }
 
 function resolveGuidePaths(
@@ -51,7 +51,7 @@ function resolveGuidePaths(
   const skillsOverride = env.WEB_LATEX_MCP_SKILLS_DIR?.trim();
   return {
     writingGuidePath: writingOverride ? resolve(writingOverride) : BUNDLED_WRITING_GUIDE_PATH,
-    extraWritingGuidePath: extraWritingGuidePath || undefined,
+    extraWritingGuidePath: extraWritingGuidePath ? resolve(extraWritingGuidePath) : undefined,
     concurrencyGuidePath: concurrencyOverride
       ? resolve(concurrencyOverride)
       : BUNDLED_CONCURRENCY_GUIDE_PATH,
@@ -107,7 +107,7 @@ async function computeSignature(paths: GuidePaths): Promise<string | null> {
 }
 
 function cloneGuides(guides: SessionGuides): SessionGuides {
-  return { ...guides, skills: guides.skills.slice() };
+  return { ...guides, skills: guides.skills.map((s) => ({ ...s })) };
 }
 
 /**
