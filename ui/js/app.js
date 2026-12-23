@@ -4,10 +4,11 @@
 import { $, h, api, fillIcons, flash, sideStore, S } from "./dom.js";
 import { side, renderSide, toggleSide, openAdd, newGroup, paperMenu, papersOp, paperTitle, linkCodeRepo } from "./side.js";
 import { chat, openChat, wireChat, resetChat } from "./chat.js";
+import { wireVoice, onChatPoll, onPaperChange } from "./voice.js";
 import { showViewer, wireViewer } from "./viewer.js";
 import { showSource, wireSource, flushAll } from "./source.js";
 import { wireLayout, setWorkspace } from "./layout.js";
-import { wireSettings, openCreds, openDoctor } from "./settings.js";
+import { wireSettings, openApiKeys, openCreds, openDoctor, settingsHooks } from "./settings.js";
 import { wirePhone } from "./phone.js";
 import { DEV, openDev, restoreDev, updateDev, wireDev } from "./dev.js";
 
@@ -33,6 +34,9 @@ async function refresh() {
 }
 side.refresh = refresh;
 side.resetPaper = resetChat;
+settingsHooks.onKeysChanged = refresh;
+chat.onPoll = onChatPoll;
+chat.onPaperChange = onPaperChange;
 
 function current() {
   return S.state && S.state.papers.find((/** @type {any} */ p) => p.id === S.paper);
@@ -136,6 +140,7 @@ function route() {
         "beside a live PDF."),
       h("div", { class: "home-actions" },
         h("button", { type: "button", class: "primary", onclick: openAdd }, "+ Add paper"),
+        h("button", { type: "button", onclick: openApiKeys }, "API keys"),
         h("button", { type: "button", onclick: openCreds }, "Git credentials"),
         h("button", { type: "button", onclick: openDoctor }, "System check"))));
   }
@@ -147,6 +152,7 @@ wirePhone();
 wireViewer();
 wireSource();
 wireChat();
+wireVoice();
 wireDev();
 $("#s-fold").onclick = toggleSide;
 $("#c-side-btn").onclick = toggleSide;

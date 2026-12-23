@@ -114,4 +114,4 @@ export interface AgentBackend {
 }
 
 /** The agent a paper chats through when none was chosen. */
-export const DEFAULT_AGENT = 'claude';
+export const DEFAULT_AGENT = 'antigravity';

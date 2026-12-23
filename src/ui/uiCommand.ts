@@ -23,7 +23,9 @@ import {
   uiInfoPath,
   writeUiInfo,
 } from './uiFiles.js';
+import { ApiKeyStore } from './apiKeyStore.js';
 import { UiServer, type UiDevState } from './uiServer.js';
+import { VoiceService } from './voice.js';
 import {
   CHILD_ENV,
   DEV_CHAT,
@@ -460,6 +462,10 @@ export async function runUi(args: string[], io: UiIo): Promise<number> {
     found.repo && parsed.live !== undefined && parsed.live !== ''
       ? path.resolve(io.cwd, parsed.live)
       : undefined;
+  const apiKeys = new ApiKeyStore({ env: io.env });
+  await apiKeys.load().catch((err: unknown) => {
+    io.err(`web-latex-mcp ui: could not load saved API keys: ${(err as Error).message}\n`);
+  });
   const holder: { server?: UiServer; reloader?: DevReloader } = {};
   const chats = new ChatManager({
     workspaceRoot,
@@ -467,6 +473,7 @@ export async function runUi(args: string[], io: UiIo): Promise<number> {
     endpoint: () => daemon.endpoint(),
     paperDir: (paper) => holder.server?.paperDir(paper) ?? Promise.resolve(undefined),
     paperCodeDir: (paper) => holder.server?.paperCodeDir(paper) ?? Promise.resolve(undefined),
+    apiKeys,
     ...(found.repo
       ? {
           dev: liveDir
@@ -533,6 +540,8 @@ export async function runUi(args: string[], io: UiIo): Promise<number> {
     chats,
     sources,
     workspaceRoot,
+    apiKeys,
+    voice: new VoiceService({ env: io.env, apiKeys }),
     rev: sourceRev(watch ?? fileURLToPath(new URL('../index.js', import.meta.url))),
     ...(dev ? { dev } : {}),
     ...(remote ? { remote } : {}),

@@ -92,6 +92,44 @@ try {
             ><path d="M8 3v10M4 9l4 4 4-4"/></svg></button>
           <button type="button" id="c-needs-jump" hidden title="Go to what the agent asks"><span class="dot"></span>Needs your
             input <span aria-hidden="true">⌄</span></button>
+          <div id="c-voice" class="voice-panel" role="region" aria-label="Voice mode" hidden>
+            <div class="v-head">
+              <div class="v-brand">
+                <span class="v-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+                <span id="v-state" class="v-state" role="status" aria-live="polite">Antigravity</span>
+                <span id="v-timer" class="v-timer">0:00</span>
+                <span id="v-sub" class="v-sub"></span>
+              </div>
+              <div class="v-controls" role="toolbar" focusgroup="toolbar wrap" aria-label="Voice controls">
+                <button type="button" id="v-mute" class="v-circle" aria-pressed="false"
+                  aria-label="Mute microphone" title="Mute microphone"><span data-icon="mic"></span></button>
+                <button type="button" id="v-spk" class="v-circle" aria-pressed="false"
+                  aria-label="Mute speaker" title="Mute audio output"><span data-icon="speaker"></span></button>
+                <button type="button" id="v-prov" class="v-pill-btn" title="Voice provider, voice, and speed"
+                  aria-label="Voice settings" aria-haspopup="menu" aria-expanded="false">
+                  <span data-icon="tune"></span><span class="v-chev" data-icon="chevDown"></span></button>
+                <button type="button" id="v-stop" class="v-circle" aria-label="Interrupt speech"
+                  title="Stop speaking" hidden><span data-icon="stopSpeak"></span></button>
+                <button type="button" id="v-collapse" class="v-ghost-ico" aria-expanded="true"
+                  aria-controls="v-body" aria-label="Collapse voice transcript" title="Collapse transcript">
+                  <span data-icon="chevDown"></span></button>
+                <button type="button" id="v-end" class="v-end" aria-label="End voice mode"
+                  title="End voice mode (Esc)"><span data-icon="close"></span><span>End</span></button>
+              </div>
+            </div>
+            <div id="v-body" class="v-body">
+              <div id="v-transcript" class="v-transcript" role="log" aria-label="Live voice transcript" aria-live="polite">
+                <div id="v-empty" class="v-empty">Listening — speak naturally…</div>
+                <div id="v-turns" class="v-turns"></div>
+              </div>
+              <div id="v-hint" class="v-hint" role="alert" hidden>
+                <span id="v-hint-txt"></span>
+                <button type="button" id="v-hint-keys" class="v-hint-act" hidden>Open API keys…</button>
+              </div>
+            </div>
+            <div id="v-pop" hidden role="menu"></div>
+            <audio id="v-audio" autoplay playsinline hidden></audio>
+          </div>
           <ul id="c-picker" role="listbox" aria-label="Slash commands" hidden></ul>
           <ul id="c-queue" hidden></ul>
           <form id="c-box">
@@ -101,6 +139,8 @@ try {
               aria-label="Message to the agent" aria-autocomplete="list"></textarea>
             <div class="sendcol">
               <div class="sendrow">
+                <button type="button" id="c-voice-btn" class="ghost" aria-pressed="false"
+                  aria-label="Voice mode" title="Start voice mode"><span data-icon="voice"></span></button>
                 <button type="submit" class="primary" id="c-send" title="Send (Enter)" aria-label="Send">
                   <span data-icon="enter"></span></button>
               </div>
@@ -178,6 +218,8 @@ try {
   <button type="button" class="set-sec" id="set-size-head" aria-expanded="false" aria-controls="set-size">
     <span class="lbl">Text size</span><span class="cur" id="set-size-cur"></span><span class="chev">›</span></button>
   <div class="menu-list" id="set-size" role="menu" hidden></div>
+  <button type="button" class="set-sec" id="set-keys" aria-haspopup="dialog">
+    <span class="lbl">API keys</span><span class="cur">Voice &amp; agents…</span><span class="chev">›</span></button>
   <button type="button" class="set-sec" id="set-creds" aria-haspopup="dialog">
     <span class="lbl">Credentials</span><span class="cur">Keychain…</span><span class="chev">›</span></button>
   <button type="button" class="set-sec" id="set-doctor" aria-haspopup="dialog">
@@ -208,6 +250,22 @@ try {
   </div>
   <div class="dlg-err" id="phone-err"></div>
   <div class="dlg-buttons"><button type="button" id="phone-close">Close</button></div>
+</dialog>
+<dialog id="keys-dlg" closedby="any" aria-labelledby="ak-title">
+  <h3 id="ak-title">API keys</h3>
+  <div class="ak-sec">
+    <div class="ak-sec-title">How your keys are protected</div>
+    <ul>
+      <li><b>Encrypted at rest:</b> stored with AES-256-GCM in an owner-only (<code>0600</code>) vault outside your paper folders and git repositories, so they persist across restarts.</li>
+      <li><b>Isolated from agents:</b> never placed in <code>process.env</code> and never exposed to Claude, Codex, Bash, or TeX tools — read in-process only by the UI server for each provider.</li>
+      <li><b>Write-only &amp; local-only:</b> never sent back to the browser, never stored in browser storage, blocked from paired phones, and redacted from errors and logs.</li>
+    </ul>
+    <div class="small" id="ak-storage"></div>
+  </div>
+  <div id="ak-list" class="ak-list"></div>
+  <div class="info" id="ak-ok" role="status" aria-live="polite" hidden></div>
+  <div class="dlg-err" id="ak-err" role="alert"></div>
+  <div class="dlg-buttons"><button type="button" id="ak-close">Close</button></div>
 </dialog>
 <dialog id="creds-dlg" closedby="any" aria-labelledby="cr-title">
   <form id="cr-form">

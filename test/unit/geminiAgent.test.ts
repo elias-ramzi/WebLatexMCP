@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   API_KEY_VAR,
+  DEFAULT_GEMINI_EFFORT,
   DEFAULT_GEMINI_MODEL,
   FALLBACK_API_KEY_VAR,
   GEMINI_API_BASE,
@@ -258,7 +259,11 @@ describe('the Gemini backend', () => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any -- the API's JSON, untyped here
     const body = JSON.parse(bodies[0]!) as any;
     expect(body.systemInstruction).toEqual({ parts: [{ text: 'you help with the paper' }] });
-    expect(body.generationConfig).toBeUndefined();
+    expect(DEFAULT_GEMINI_MODEL).toBe('gemini-4-hydrogen');
+    expect(DEFAULT_GEMINI_EFFORT).toBe('medium');
+    expect(body.generationConfig).toEqual({
+      thinkingConfig: { thinkingLevel: 'MEDIUM', includeThoughts: true },
+    });
     expect(body.contents).toEqual([{ role: 'user', parts: [{ text: 'hello' }] }]);
     expect(body.tools).toEqual([
       {
@@ -600,6 +605,34 @@ describe('the Gemini backend', () => {
     expect(errText).toContain('401');
     expect(errText).not.toContain('secret-key-999');
     expect(errText).toContain('[redacted]');
+    session.close?.();
+  });
+
+  it('retries transient 503 UNAVAILABLE spikes before succeeding', async () => {
+    let attempts = 0;
+    const fetchFn: typeof fetch = (async () => {
+      attempts++;
+      if (attempts < 3) {
+        return new Response(
+          JSON.stringify({ error: { code: 503, message: 'high demand', status: 'UNAVAILABLE' } }),
+          { status: 503, statusText: 'Service Unavailable' },
+        );
+      }
+      return sseResponse([textChunk('Recovered after spike.')]);
+    }) as typeof fetch;
+    const { connect } = fakeMcp([]);
+    const backend = geminiBackend({
+      env: { [API_KEY_VAR]: 'k' },
+      fetchFn,
+      connect,
+      retryDelayMs: 0,
+    });
+    const { ctx, input } = makeCtx();
+    const session = await backend.start(ctx);
+    input.push(userMsg('hi'));
+    const msgs = await until(session, idle);
+    expect(attempts).toBe(3);
+    expect(msgs.some((m) => m.type === 'assistant')).toBe(true);
     session.close?.();
   });
 

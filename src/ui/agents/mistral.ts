@@ -95,6 +95,8 @@ export interface McpTools {
 
 export interface MistralBackendDeps {
   env?: NodeJS.ProcessEnv;
+  /** Optional dynamic key resolver (e.g. encrypted UI API key vault). */
+  resolveKey?: () => string;
   /** Test seam: the HTTP call to Mistral. */
   fetchFn?: typeof fetch;
   /** Test seam: the MCP connection to the daemon. */
@@ -638,23 +640,21 @@ function rebuildHistory(items: ChatItem[] | undefined): MistralMessage[] {
 /** The Mistral backend: `id: 'mistral'`. */
 export function mistralBackend(deps: MistralBackendDeps = {}): AgentBackend {
   const env = deps.env ?? process.env;
-  let checked: Promise<string | undefined> | undefined;
+  const keyNow = (ctxEnv?: NodeJS.ProcessEnv): string =>
+    deps.resolveKey?.().trim() || (ctxEnv?.[API_KEY_VAR] ?? env[API_KEY_VAR] ?? '').trim();
   return {
     id: 'mistral',
     label: 'Mistral',
     models: MISTRAL_MODELS,
     efforts: MISTRAL_EFFORTS,
-    unavailable: () => {
-      checked ??= Promise.resolve(
-        env[API_KEY_VAR]?.trim()
+    unavailable: () =>
+      Promise.resolve(
+        keyNow()
           ? undefined
-          : `${API_KEY_VAR} is not set: add it to the environment the UI runs in (it is read ` +
-              'there, never sent anywhere but Mistral), then restart the UI.',
-      );
-      return checked;
-    },
+          : `${API_KEY_VAR} is not set: add it in Settings → API keys (or set ${API_KEY_VAR} in the UI environment).`,
+      ),
     start(ctx) {
-      const apiKey = (ctx.env[API_KEY_VAR] ?? env[API_KEY_VAR] ?? '').trim();
+      const apiKey = keyNow(ctx.env);
       if (!apiKey) {
         return Promise.reject(new Error(`${API_KEY_VAR} is not set.`));
       }

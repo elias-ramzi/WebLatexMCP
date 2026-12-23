@@ -88,6 +88,12 @@ Each paper's conversation runs through an **agent**, chosen per paper with the *
 (next to **model** and **mode**). The UI offers the agents it can run, and says why it cannot run
 one (the page still lists the papers and shows their PDFs):
 
+- **Antigravity** (default) drives the signed-in Google Antigravity CLI (`agy acp --stdio`) using
+  your Google AI Ultra / Pro / Workspace subscription (no Gemini API key needed for chat). It
+  connects to the shared server's `/mcp`, defaults to **Gemini Neon · Medium effort**, supports
+  model and reasoning effort selection, streams replies and tool calls, and resumes sessions across
+  UI restarts.
+
 - **Claude** runs through the
   [Claude Agent SDK](https://www.npmjs.com/package/@anthropic-ai/claude-agent-sdk), an **optional**
   dependency: npm installs it with web-latex-mcp unless optional packages are skipped. It uses your
@@ -114,12 +120,15 @@ one (the page still lists the papers and shows their PDFs):
   model menu discovers the chat-capable Gemini models available to your key (falling back to a
   built-in list), and the **effort** pill sets `thinkingConfig.thinkingLevel` (low, medium, high).
 
-All four connect to the shared server's `/mcp` with the paper as their default project. Each
+All five connect to the shared server's `/mcp` with the paper as their default project. Each
 backend translates its conversation into chat messages and permission cards. The interface lives
 in `src/ui/agents.ts` and the registry in `src/ui/agents/registry.ts`.
 
 Differences that matter:
 
+- **Antigravity** runs in the paper's folder via `agy acp --stdio`, streams thoughts, tool calls,
+  and replies, resumes sessions across UI restarts, and uses your Antigravity subscription quota.
+  Manual and Plan modes prompt via cards; Accept edits and Auto allow workspace edits.
 - **Claude** is a full Claude Code session: it runs in the paper's folder, loads your Claude Code
   settings, `CLAUDE.md` files, hooks and permission rules, has its own tools (Bash, Read, Edit, web
   search…) beside the web-latex-mcp ones, and offers the skills, commands and agents — type `/` in
@@ -138,6 +147,34 @@ Differences that matter:
   (low, medium, high); after a restart of the UI its conversation is rebuilt from what the page
   shows, so it carries on from there. Read-only tools (file edits too in Accept edits, and
   everything in Auto mode) run without a card; the rest ask.
+
+## Voice mode
+
+Click the waveform button beside **Send** (or press **Alt+V**) to open an Antigravity-style live
+voice card docked directly above the chat bar. The chat bar stays usable underneath for typing,
+`/` skills, agent/model/mode pills, and permission cards, while the live voice card shows your
+spoken words and the assistant's full-sentence replies in real time with a live call timer, mic
+and speaker mute toggles, provider/voice/speed selector, collapse toggle, and red **End** pill.
+
+Two voice providers are supported (switch between them and pick a voice from the provider pill in
+the voice panel):
+
+- **Gemini Live** (`GEMINI_API_KEY` or `GOOGLE_API_KEY`): real-time two-way WebRTC voice powered
+  by `gemini-live-1` (`v1beta` Live Interactions). It talks with you directly, delegates paper
+  reading, LaTeX edits, compilation, and review tasks to the paper's selected agent (Claude,
+  Gemini, Mistral, or Codex), speaks replies back as they finish, and lets you approve or deny
+  permission cards hands-free.
+- **Mistral Voxtral** (`MISTRAL_API_KEY`): hands-free voice loop using client-side voice activity
+  detection, Mistral Voxtral speech-to-text (`/v1/audio/transcriptions`), the paper's selected
+  working agent, and Mistral Voxtral text-to-speech (`/v1/audio/speech`) with barge-in and spoken
+  permission approval ("allow", "always allow", "deny").
+
+All API keys can be entered safely in **Settings → API keys** (without opening a terminal) or set
+in the environment. Keys saved in the UI are encrypted with AES-256-GCM in an owner-only (`0600`)
+vault outside paper workspaces (`~/.web-latex-mcp/.secrets/`), are never written to `process.env`,
+never passed to Claude/Codex/Bash/TeX child processes, never returned to the browser, and blocked
+from paired phones. Changes take effect immediately without restarting the UI. You can also check
+voice provider readiness in **Settings → System check**.
 
 ## What the agent can do in it
 

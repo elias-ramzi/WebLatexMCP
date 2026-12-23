@@ -157,10 +157,11 @@ export class ChatStore {
     paper: string,
     patch: Partial<Omit<ChatMeta, 'paper'>>,
     expectedAgent?: string,
+    defaultAgent = DEFAULT_AGENT,
   ): Promise<ChatMeta> {
     const c = await this.load(paper);
     // A turn finishing after an agent switch must not restore the previous agent's session ID.
-    if (expectedAgent !== undefined && (c.meta.agent ?? DEFAULT_AGENT) !== expectedAgent) {
+    if (expectedAgent !== undefined && (c.meta.agent ?? defaultAgent) !== expectedAgent) {
       return { ...c.meta };
     }
     for (const [k, v] of Object.entries(patch) as Array<[keyof ChatMeta, string | undefined]>) {

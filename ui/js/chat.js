@@ -32,6 +32,8 @@ export const chat = {
   askKey: "",
   /** @type {any[] | null} */ commands: null,
   picker: { on: false, sel: 0, /** @type {any[]} */ rows: [] },
+  /** @type {((paper: string, r: any, items: any[], first: boolean) => void) | null} */ onPoll: null,
+  /** @type {((paper: string | null) => void) | null} */ onPaperChange: null,
 };
 
 const VIEW = { stepsOpen: sideStore("steps-open") === true };
@@ -216,6 +218,11 @@ function toolInput(it) {
 const ASK_VERB = { Bash: "run a command", Edit: "edit a file", MultiEdit: "edit a file", Write: "write a file",
   NotebookEdit: "edit a notebook", WebFetch: "fetch a page", WebSearch: "search the web", Read: "read a file",
   Glob: "list files", Grep: "search files" };
+
+/** @param {string} id @param {any} body @returns {Promise<void>} */
+export async function answerAsk(id, body) {
+  return sendAnswer(id, body);
+}
 
 /** @param {string} id @param {any} body @returns {Promise<void>} */
 async function sendAnswer(id, body) {
@@ -554,6 +561,7 @@ function handleStreamEvent(eventName, dataStr, paper, gen) {
     applyChatItems(data, false);
     applyChatState(data);
     if (!chat.liveText) renderLive();
+    if (chat.onPoll && chat.last) chat.onPoll(paper, chat.last, data.items || [], false);
     if (!data.items?.length && !chat.liveText) showIntro(data);
   } else if (eventName === "live-delta") {
     if (typeof data.delta !== "string" || !data.delta) return;
@@ -569,8 +577,10 @@ function handleStreamEvent(eventName, dataStr, paper, gen) {
   } else if (eventName === "items") {
     applyChatItems(data, false);
     toEnd();
+    if (chat.onPoll && chat.last) chat.onPoll(paper, chat.last, data.items || [], false);
   } else if (eventName === "state") {
     applyChatState(data);
+    if (chat.onPoll && chat.last) chat.onPoll(paper, chat.last, [], false);
   }
 }
 
@@ -686,6 +696,7 @@ export async function pollChat(first) {
   applyChatItems(r, first);
   applyChatState(r);
   if (!chat.liveText) renderLive();
+  if (chat.onPoll) chat.onPoll(paper, r, r.items || [], Boolean(first));
   if ((first || r.restart) && !r.items.length && !r.live) showIntro(r);
   const working = r.status === "working" || r.status === "starting" || r.status === "waiting";
   if (!document.hidden) {
@@ -709,7 +720,7 @@ function agentsInfo() { return (S.state && S.state.agents) || {}; }
 /** The label of an agent id, as the page names it. @param {string | undefined} id */
 function agentLabel(id) { return (id && agentsInfo()[id] && agentsInfo()[id].label) || id || "Agent"; }
 /** The id of the agent this paper chats through now. @param {any} r */
-function curAgent(r) { return (r && r.agent) || "claude"; }
+function curAgent(r) { return (r && r.agent) || "antigravity"; }
 
 /** Human-friendly label for a bundled skill slug (e.g. `verify-citations` → `Verify citations`). @param {string} name */
 function skillLabel(name) {
@@ -1230,6 +1241,7 @@ function fmtTokens(n) { return n >= 1e6 ? (n / 1e6).toFixed(2) + "M" : n >= 1000
 /** @param {string | null} paper */
 export function openChat(paper) {
   saveDraft();
+  if (chat.onPaperChange) chat.onPaperChange(paper);
   chat.gen++;
   stopChatStream();
   clearTimeout(chat.timer);

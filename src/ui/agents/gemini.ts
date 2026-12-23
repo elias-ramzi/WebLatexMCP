@@ -41,7 +41,8 @@ import { toolResultText, type ChatItem } from '../chatItems.js';
 export const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 export const API_KEY_VAR = 'GEMINI_API_KEY';
 export const FALLBACK_API_KEY_VAR = 'GOOGLE_API_KEY';
-export const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash';
+export const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
+export const DEFAULT_GEMINI_EFFORT = 'medium';
 /** Tool names as the page knows them carry the MCP prefix; the model sees them with it. */
 const TOOL_PREFIX = 'mcp__web-latex-mcp__';
 /** One conversation's bound on tool rounds, as a runaway loop's. */
@@ -55,11 +56,11 @@ const NON_CHAT_MODEL_RE =
   /(?:^|-)(?:embedding|tts|live|audio|image|imagen|veo|lyria|aqa|decision)(?:-|$)/i;
 
 export const GEMINI_MODELS: AgentModel[] = [
-  { id: '', label: 'Default', desc: "Gemini's default model" },
-  { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash' },
+  { id: '', label: 'Default', desc: 'Gemini 4 Hydrogen · Medium effort (Free tier eligible)' },
   { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen' },
-  { id: 'gemini-4-neon', label: 'Gemini 4 Neon' },
-  { id: 'gemini-4-carbon', label: 'Gemini 4 Carbon' },
+  { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash' },
+  { id: 'gemini-4-neon', label: 'Gemini 4 Neon', desc: 'Paid API tier' },
+  { id: 'gemini-4-carbon', label: 'Gemini 4 Carbon', desc: 'Paid API tier' },
   { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite' },
 ];
 
@@ -103,14 +104,23 @@ export interface McpTools {
   close(): Promise<void>;
 }
 
+/** Transient upstream errors worth a brief retry before surfacing an error to the user. */
+const RETRYABLE_HTTP_STATUS = new Set([500, 502, 503, 504]);
+const MAX_HTTP_ATTEMPTS = 3;
+const DEFAULT_RETRY_DELAY_MS = 1000;
+
 export interface GeminiBackendDeps {
   env?: NodeJS.ProcessEnv;
+  /** Optional dynamic key resolver (e.g. encrypted UI API key vault). */
+  resolveKey?: () => string;
   /** Test seam: the HTTP call to Gemini. */
   fetchFn?: typeof fetch;
   /** Test seam: the MCP connection to the daemon. */
   connect?: (endpoint: DaemonEndpoint, headers: Record<string, string>) => Promise<McpTools>;
   /** Test seam: discover models available to the API key. */
   fetchModels?: (apiKey: string) => Promise<AgentModel[]>;
+  /** Test seam: base backoff delay in ms for transient 5xx retries (default 1000). */
+  retryDelayMs?: number;
 }
 
 function resolveApiKey(primary: NodeJS.ProcessEnv, fallback?: NodeJS.ProcessEnv): string {
@@ -128,6 +138,22 @@ function redactKey(text: string, apiKey: string): string {
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+/** Abort-aware delay used between transient HTTP 5xx retries. */
+function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
+  if (ms <= 0 || signal.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 /** The real MCP connection: a client on the daemon's `/mcp`, with the chat's session headers. */
@@ -251,11 +277,12 @@ class GeminiSession implements AgentSession {
     private readonly ctx: AgentStartContext,
     private readonly deps: Required<Pick<GeminiBackendDeps, 'fetchFn' | 'connect'>> & {
       apiKey: string;
+      retryDelayMs: number;
     },
   ) {
     this.sessionId = ctx.meta.sessionId ?? randomUUID();
     this.model = ctx.meta.model?.trim() || DEFAULT_GEMINI_MODEL;
-    this.effort = ctx.meta.effort?.trim() ?? '';
+    this.effort = ctx.meta.effort?.trim() || DEFAULT_GEMINI_EFFORT;
     this.mode = ctx.meta.mode ?? 'default';
     this.history = rebuildHistory(ctx.history);
     void this.pump();
@@ -576,15 +603,25 @@ class GeminiSession implements AgentSession {
           }
         : {}),
     };
-    const res = await this.deps.fetchFn(url, {
-      method: 'POST',
-      headers: {
-        'x-goog-api-key': this.deps.apiKey,
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify(body),
-      signal,
-    });
+    const serializedBody = JSON.stringify(body);
+    let res!: Response;
+    for (let attempt = 1; attempt <= MAX_HTTP_ATTEMPTS; attempt++) {
+      res = await this.deps.fetchFn(url, {
+        method: 'POST',
+        headers: {
+          'x-goog-api-key': this.deps.apiKey,
+          'content-type': 'application/json',
+        },
+        body: serializedBody,
+        signal,
+      });
+      if (res.ok || !RETRYABLE_HTTP_STATUS.has(res.status) || attempt === MAX_HTTP_ATTEMPTS) {
+        break;
+      }
+      await res.text().catch(() => '');
+      await sleepAbortable(this.deps.retryDelayMs * attempt, signal);
+      if (signal.aborted) break;
+    }
     if (!res.ok) {
       const detail = await res.text().catch(() => '');
       throw new Error(
@@ -796,9 +833,10 @@ function rebuildHistory(items: ChatItem[] | undefined): GeminiContent[] {
 /** The Gemini backend: `id: 'gemini'`. */
 export function geminiBackend(deps: GeminiBackendDeps = {}): AgentBackend {
   const env = deps.env ?? process.env;
+  const keyNow = (ctxEnv?: NodeJS.ProcessEnv): string =>
+    deps.resolveKey?.().trim() || resolveApiKey(ctxEnv ?? env, env);
   const fetchFn = deps.fetchFn ?? fetch;
   const fetchModels = deps.fetchModels ?? ((key: string) => discoverGeminiModels(key, fetchFn));
-  let checked: Promise<string | undefined> | undefined;
   let catalog: AgentModel[] = GEMINI_MODELS;
   let refresh: Promise<AgentModel[]> | undefined;
   let refreshAfter = 0;
@@ -807,7 +845,7 @@ export function geminiBackend(deps: GeminiBackendDeps = {}): AgentBackend {
     label: 'Gemini',
     models: GEMINI_MODELS,
     listModels() {
-      const apiKey = resolveApiKey(env);
+      const apiKey = keyNow();
       if (!apiKey) return Promise.resolve(GEMINI_MODELS);
       if (Date.now() < refreshAfter) return Promise.resolve(catalog);
       refresh ??= fetchModels(apiKey)
@@ -826,18 +864,14 @@ export function geminiBackend(deps: GeminiBackendDeps = {}): AgentBackend {
       return refresh;
     },
     efforts: GEMINI_EFFORTS,
-    unavailable: () => {
-      checked ??= Promise.resolve(
-        resolveApiKey(env)
+    unavailable: () =>
+      Promise.resolve(
+        keyNow()
           ? undefined
-          : `${API_KEY_VAR} is not set: add ${API_KEY_VAR} (or ${FALLBACK_API_KEY_VAR}) to the ` +
-              "environment the UI runs in (it is read there, never sent anywhere but Google's " +
-              'Gemini API), then restart the UI.',
-      );
-      return checked;
-    },
+          : `${API_KEY_VAR} is not set: add it in Settings → API keys (or set ${API_KEY_VAR} / ${FALLBACK_API_KEY_VAR} in the UI environment).`,
+      ),
     start(ctx) {
-      const apiKey = resolveApiKey(ctx.env, env);
+      const apiKey = keyNow(ctx.env);
       if (!apiKey) {
         return Promise.reject(new Error(`${API_KEY_VAR} is not set.`));
       }
@@ -846,6 +880,7 @@ export function geminiBackend(deps: GeminiBackendDeps = {}): AgentBackend {
           fetchFn,
           connect: deps.connect ?? defaultConnect,
           apiKey,
+          retryDelayMs: deps.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS,
         }),
       );
     },

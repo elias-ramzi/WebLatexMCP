@@ -11,6 +11,32 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
 
 ### Added
 
+- **Antigravity (`agy`) agent in the web UI (default, Gemini Neon · Medium effort).** Runs paper
+  conversations directly on your signed-in Google Antigravity CLI (`agy acp --stdio`) using your
+  Google AI Ultra / Pro / Workspace subscription (no Gemini API key needed for chat), connected to
+  the shared WebLatexMCP daemon over HTTP MCP with live streaming, model/effort switching,
+  permission cards, and session resume. The direct **Gemini** API backend defaults to
+  `gemini-4-hydrogen` (`medium` effort) with automatic retry on transient `5xx` spikes so Free-tier
+  AI Studio keys also work reliably out of the box.
+
+- **Voice mode (Gemini Live & Mistral Voxtral) in the web UI.** Click the waveform button beside
+  Send (or press `Alt+V`) to open an Antigravity-style live voice card docked directly above the
+  chat bar with real-time word-by-word user captions, full-sentence assistant replies, a live call
+  timer, mic/speaker mute toggles, provider/voice/speed menu, collapse toggle, and red **End** pill
+  while keeping the chat bar, conversation log, and PDF active. Supports **Gemini Live**
+  (`gemini-live-1` over WebRTC, with tools that delegate tasks to the paper's working agent and
+  answer permission cards hands-free) and **Mistral Voxtral** (client-side VAD with live interim
+  captions, Voxtral STT, and Voxtral TTS with synchronized speech progress, barge-in, and spoken
+  permission approval).
+
+- **Encrypted Settings → API keys vault in the web UI.** Enter or remove `GEMINI_API_KEY` and
+  `MISTRAL_API_KEY` directly from **Settings → API keys** (or the voice panel shortcut) without
+  using a terminal. Keys are encrypted at rest with AES-256-GCM in an owner-only (`0600`) vault
+  outside paper workspaces (`~/.web-latex-mcp/.secrets/`), never placed in `process.env` or
+  exposed to Claude/Codex/shell agents, never sent back to the browser, blocked from paired
+  phones, redacted from errors/logs, and activate voice mode and the Gemini/Mistral chat agents
+  immediately with no restart.
+
 - **Clickable root `.tex` file selector in the web UI PDF header.** The filename next to **PDF**
   (`#tx-what`) opens a filterable dropdown of the paper's `.tex` files (`GET /api/files?filter=tex`)
   with keyboard navigation and an **Auto-detect root file** option. Selections are persisted in
@@ -24,6 +50,13 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
   `journal_ref` or DOI recorded by the authors. Designed as a separate author-verification stream
   alongside `search_references` (Crossref / OpenAlex), which handles published venues, DOIs, and
   canonical BibTeX via `add_citation`.
+
+- **Linked experiment repository per paper in the web UI.** Store a local code/experiments folder
+  (`codeDir`) per paper in `.ui/papers.json` from the chat header's **Link repo** button or the
+  paper `⋯` menu (**Code repo…**, `L`). Claude and Codex sessions start directly in that folder so
+  they read code, scripts, and experiment results natively while keeping paper reads, edits, compiles,
+  and commits on `web-latex-mcp` tools. Changing the repo restarts the session with a note (once
+  idle if a turn is running), and a missing folder falls back to the paper folder with a note.
 
 ### Changed
 
@@ -68,13 +101,6 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
   `search_references` defaults to Crossref → OpenAlex.
 
 ### Added
-
-- **Linked experiment repository per paper in the web UI.** Store a local code/experiments folder
-  (`codeDir`) per paper in `.ui/papers.json` from the chat header's **Link repo** button or the
-  paper `⋯` menu (**Code repo…**, `L`). Claude and Codex sessions start directly in that folder so
-  they read code, scripts, and experiment results natively while keeping paper reads, edits, compiles,
-  and commits on `web-latex-mcp` tools. Changing the repo restarts the session with a note (once
-  idle if a turn is running), and a missing folder falls back to the paper folder with a note.
 
 - **Web UI skills for every agent.** Bundled skills are loaded immediately in `/api/commands`
   (before any agent turn), displayed as clickable **Skills** quick-action chips on empty paper

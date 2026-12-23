@@ -14,8 +14,10 @@ import type { CallOptions, ToolAnswer } from './daemonClient.js';
 import { DEV_CHAT, type PageRev } from './devMode.js';
 import type { BuildState, LiveStatus } from './liveMode.js';
 import type { RemoteAccess } from './remoteAccess.js';
+import { ApiKeyError, ApiKeyStore, isApiKeyId } from './apiKeyStore.js';
 import { isViewerPath, ViewerProxy } from './viewerProxy.js';
 import type { SaveRequest, SourceFiles } from './sourceFiles.js';
+import { VoiceError, VoiceService } from './voice.js';
 
 /**
  * The web UI's listener (`web-latex-mcp ui`): the page, its static files, and a JSON API under
@@ -59,6 +61,10 @@ export interface UiServerOptions {
   dev?: UiDevState;
   /** `ui --remote`: the phones' listener, for the page to pair and remove them. */
   remote?: RemoteAccess;
+  /** Voice mode service (Gemini Live WebRTC + Mistral Voxtral STT/TTS). */
+  voice?: VoiceService;
+  /** Encrypted server-side API key vault (Settings → API keys). */
+  apiKeys?: ApiKeyStore;
 }
 
 /**
@@ -132,6 +138,7 @@ export function pageCsp(nonce: string): string {
     `script-src 'self' 'nonce-${nonce}'`,
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data:",
+    "media-src 'self' blob: data:",
     "connect-src 'self'",
     'frame-src http://127.0.0.1:* http://localhost:*',
     // cc-servers may frame this page one day (it runs on loopback too); nothing else may.
@@ -169,7 +176,13 @@ export class UiServer {
     return (await this.openViewer(await this.requirePaper(id))).url;
   });
 
-  constructor(private readonly opts: UiServerOptions) {}
+  private readonly apiKeys: ApiKeyStore;
+  private readonly voice: VoiceService;
+
+  constructor(private readonly opts: UiServerOptions) {
+    this.apiKeys = opts.apiKeys ?? new ApiKeyStore();
+    this.voice = opts.voice ?? new VoiceService({ apiKeys: this.apiKeys });
+  }
 
   get port(): number {
     const a = this.server?.address();
@@ -180,8 +193,11 @@ export class UiServer {
     const server = http.createServer((req, res) => {
       this.handle(req, res).catch((err: unknown) => {
         const status = err instanceof HttpError ? err.status : 500;
-        if (status === 500) console.error(`[web-latex-mcp ui] ${(err as Error).stack ?? String(err)}`);
-        send(res, status, { error: (err as Error).message });
+        const safeMsg = this.apiKeys.redact((err as Error).message);
+        if (status === 500) {
+          console.error(`[web-latex-mcp ui] ${this.apiKeys.redact((err as Error).stack ?? String(err))}`);
+        }
+        send(res, status, { error: safeMsg });
       });
     });
     await new Promise<void>((resolve, reject) => {
@@ -197,6 +213,7 @@ export class UiServer {
 
   async close(): Promise<void> {
     for (const cleanup of [...this.streams]) cleanup();
+    this.voice.closeAll();
     const s = this.server;
     this.server = undefined;
     if (!s) return;
@@ -239,7 +256,11 @@ export class UiServer {
         await this.streamChat(req, res, url);
         return;
       }
-      const body = req.method === 'POST' ? await readJson(req, url.pathname === '/api/file' ? MAX_FILE_BODY : MAX_BODY) : {};
+      const bodyLimit =
+        url.pathname === '/api/file' || url.pathname === '/api/voice/mistral/transcribe'
+          ? MAX_FILE_BODY
+          : MAX_BODY;
+      const body = req.method === 'POST' ? await readJson(req, bodyLimit) : {};
       send(res, 200, await this.api(req.method ?? 'GET', url, body));
       return;
     }
@@ -266,7 +287,7 @@ export class UiServer {
         const agents = st.agents as Record<string, AgentState>;
         const computer = this.opts.remote?.computer;
         // `sdk` stays for the app's older builds: the default agent's state, under its old name.
-        const def = agents[DEFAULT_AGENT];
+        const def = agents[DEFAULT_AGENT] ?? agents.claude;
         send(res, 200, {
           version,
           ...(computer ? { computer } : {}),
@@ -683,10 +704,46 @@ export class UiServer {
           return await this.doctorReport();
         case 'POST /api/credentials':
           return await this.saveCredential(body);
+        case 'GET /api/keys':
+          await this.apiKeys.load();
+          return this.apiKeys.status();
+        case 'POST /api/keys':
+          return await this.keysOp(body);
+        case 'GET /api/voice':
+          return this.voice.state();
+        case 'POST /api/voice/session':
+          return await this.startVoiceSession(body);
+        case 'POST /api/voice/webrtc': {
+          const sessionId = typeof body.sessionId === 'string' ? body.sessionId : '';
+          const offerSdp = typeof body.offerSdp === 'string' ? body.offerSdp : '';
+          if (!sessionId || !offerSdp) {
+            throw new HttpError(400, 'sessionId and offerSdp are required.');
+          }
+          return await this.voice.exchangeGeminiWebrtc(sessionId, offerSdp);
+        }
+        case 'POST /api/voice/close': {
+          const sessionId = typeof body.sessionId === 'string' ? body.sessionId : '';
+          if (sessionId) await this.voice.closeGeminiSession(sessionId);
+          return { ok: true };
+        }
+        case 'POST /api/voice/mistral/transcribe':
+          return await this.voice.transcribeMistral({
+            audioBase64: typeof body.audioBase64 === 'string' ? body.audioBase64 : '',
+            ...(typeof body.mimeType === 'string' ? { mimeType: body.mimeType } : {}),
+            ...(typeof body.language === 'string' ? { language: body.language } : {}),
+          });
+        case 'POST /api/voice/mistral/speak':
+          return await this.voice.speakMistral({
+            text: typeof body.text === 'string' ? body.text : '',
+            ...(typeof body.voiceId === 'string' ? { voiceId: body.voiceId } : {}),
+          });
         default:
           throw new HttpError(404, `No such call: ${route}`);
       }
     } catch (err) {
+      if (err instanceof VoiceError || err instanceof ApiKeyError) {
+        throw new HttpError(err.status, err.message);
+      }
       if (err instanceof UiInputError || err instanceof ChatError) {
         throw new HttpError(400, err.message);
       }
@@ -717,13 +774,56 @@ export class UiServer {
     return { ok: true, ids: picked.map((c) => c.id) };
   }
 
+  private async keysOp(body: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const op = body.op;
+    if (!isApiKeyId(body.id)) {
+      throw new HttpError(400, 'Choose a supported API key provider (gemini or mistral).');
+    }
+    if (op === 'set') {
+      const value = typeof body.value === 'string' ? body.value : '';
+      const key = await this.apiKeys.set(body.id, value);
+      await this.opts.chats.agentsState(true).catch(() => undefined);
+      return { ok: true, key, status: this.apiKeys.status(), voice: this.voice.state() };
+    }
+    if (op === 'delete') {
+      const key = await this.apiKeys.delete(body.id);
+      await this.opts.chats.agentsState(true).catch(() => undefined);
+      return { ok: true, key, status: this.apiKeys.status(), voice: this.voice.state() };
+    }
+    throw new HttpError(400, 'op must be set or delete.');
+  }
+
+  private async startVoiceSession(body: Record<string, unknown>): Promise<unknown> {
+    const paper = await this.requirePaper(body.paper);
+    const provider = typeof body.provider === 'string' ? body.provider : 'gemini';
+    if (provider !== 'gemini') {
+      throw new HttpError(400, `Unsupported WebRTC voice session provider: ${provider}.`);
+    }
+    const [chatRead, meta, snap, agents] = await Promise.all([
+      this.opts.chats.store.read(paper, 0),
+      this.opts.papers.read(),
+      this.opts.chats.snapshot(paper),
+      this.opts.chats.agentsState(),
+    ]);
+    const paperTitle = Object.hasOwn(meta.papers, paper) ? meta.papers[paper]?.title : undefined;
+    const agentLabel = agents[snap.agent]?.label ?? snap.agent;
+    return await this.voice.createGeminiSession({
+      paper,
+      ...(paperTitle ? { paperTitle } : {}),
+      agentLabel,
+      ...(typeof body.voice === 'string' ? { voice: body.voice } : {}),
+      ...(typeof body.language === 'string' ? { language: body.language } : {}),
+      history: chatRead.items,
+    });
+  }
+
   private async doctorReport(): Promise<Record<string, unknown>> {
     const [r, agents] = await Promise.all([
       this.opts.backend.call('doctor', {}),
       this.opts.chats.agentsState(true),
     ]);
     if (r.isError) throw new HttpError(502, r.text || 'Could not run toolchain check.');
-    return { ...(r.structured ?? {}), text: r.text, agents };
+    return { ...(r.structured ?? {}), text: r.text, agents, voice: this.voice.state() };
   }
 
   private async saveCredential(body: Record<string, unknown>): Promise<Record<string, unknown>> {
@@ -794,6 +894,7 @@ export class UiServer {
       groups: meta.groups,
       labels,
       agents,
+      voice: this.voice.state(),
     };
   }
 

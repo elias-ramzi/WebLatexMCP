@@ -25,7 +25,10 @@ import {
   type PermissionContext,
   type UserInput,
 } from './agents.js';
-import { AGENT_BACKENDS } from './agents/registry.js';
+import { AGENT_BACKENDS, createAgentBackends } from './agents/registry.js';
+import { DEFAULT_ANTIGRAVITY_EFFORT, DEFAULT_ANTIGRAVITY_MODEL } from './agents/antigravity.js';
+import { DEFAULT_GEMINI_EFFORT, DEFAULT_GEMINI_MODEL } from './agents/gemini.js';
+import type { ApiKeyStore } from './apiKeyStore.js';
 import { loadSkills, type Skill } from '../lib/skills.js';
 import { buildSkillMessage } from '../prompts/skills.js';
 
@@ -249,6 +252,8 @@ export interface ChatManagerOptions {
   dev?: { repo: string; prompt: string };
   /** Test seam: the agents to offer, instead of the registry's. */
   backends?: AgentBackend[];
+  /** Encrypted UI API key vault (scoped only to in-process Gemini & Mistral backends). */
+  apiKeys?: ApiKeyStore;
   /** Test seam: the bundled skills to expose in the UI picker and expand on send. */
   skills?: Skill[] | (() => Promise<Skill[]>);
   log?: (line: string) => void;
@@ -287,19 +292,34 @@ class PaperChat {
   ) {}
 
   snapshot(meta: { model?: string; effort?: string; mode?: string; agent?: string }): ChatSnapshot {
+    const agent = meta.agent ?? this.mgr.defaultAgent();
+    const model =
+      meta.model ||
+      (agent === 'antigravity'
+        ? DEFAULT_ANTIGRAVITY_MODEL
+        : agent === 'gemini'
+          ? DEFAULT_GEMINI_MODEL
+          : undefined);
+    const effort =
+      meta.effort ||
+      (agent === 'antigravity'
+        ? DEFAULT_ANTIGRAVITY_EFFORT
+        : agent === 'gemini'
+          ? DEFAULT_GEMINI_EFFORT
+          : undefined);
     return {
       status: this.status,
       live: this.live,
       asks: this.asks.map(({ resolve: _r, full: _f, suggestions: _s, ...a }) => a),
       mode: meta.mode ?? 'default',
       ...(this.busySince ? { busySince: this.busySince } : {}),
-      ...(meta.model ? { model: meta.model } : {}),
-      ...(meta.effort ? { effort: meta.effort } : {}),
+      ...(model ? { model } : {}),
+      ...(effort ? { effort } : {}),
       ...(this.context ? { context: this.context } : {}),
       ...(this.costUsd ? { costUsd: this.costUsd } : {}),
       queued: this.queued.map((q) => q.text),
       ...(this.error ? { error: this.error } : {}),
-      agent: meta.agent ?? DEFAULT_AGENT,
+      agent,
     };
   }
 
@@ -549,7 +569,7 @@ class PaperChat {
         stateChanged = true;
       }
       const meta = await this.mgr.store.meta(this.paper);
-      if ((meta.agent ?? DEFAULT_AGENT) === agent && typeof msg.model === 'string') {
+      if ((meta.agent ?? this.mgr.defaultAgent()) === agent && typeof msg.model === 'string') {
         this.mgr.models.set(this.paper, msg.model);
         stateChanged = true;
       }
@@ -558,7 +578,7 @@ class PaperChat {
     if (sid && msg.type !== 'stream_event') {
       const meta = await this.mgr.store.meta(this.paper);
       if (meta.sessionId !== sid) {
-        await this.mgr.store.setMeta(this.paper, { sessionId: sid }, agent);
+        await this.mgr.store.setMeta(this.paper, { sessionId: sid }, agent, this.mgr.defaultAgent());
         stateChanged = true;
       }
     }
@@ -584,7 +604,7 @@ class PaperChat {
       this.mgr.notifyState(this.paper);
       return;
     }
-    if (agent === DEFAULT_AGENT && msg.type === 'system' && msg.subtype === 'compact_boundary') {
+    if (agent === 'claude' && msg.type === 'system' && msg.subtype === 'compact_boundary') {
       // Claude reports the pre-compaction count. Wait for usage from the next model reply.
       this.context = undefined;
       stateChanged = true;
@@ -598,7 +618,7 @@ class PaperChat {
       }
       const tokens = contextTokens(msg);
       if (tokens) {
-        this.context = { tokens, window: this.window || (agent === DEFAULT_AGENT ? 200_000 : 0) };
+        this.context = { tokens, window: this.window || (agent === 'claude' ? 200_000 : 0) };
         stateChanged = true;
       }
     }
@@ -776,7 +796,9 @@ export class ChatManager {
     this.opts = opts;
     this.workspaceRoot = opts.workspaceRoot;
     this.store = opts.store;
-    this.backends = new Map((opts.backends ?? AGENT_BACKENDS).map((b) => [b.id, b]));
+    const list =
+      opts.backends ?? (opts.apiKeys ? createAgentBackends({ apiKeys: opts.apiKeys }) : AGENT_BACKENDS);
+    this.backends = new Map(list.map((b) => [b.id, b]));
   }
 
   log(line: string): void {
@@ -788,9 +810,15 @@ export class ChatManager {
     return this.backends.get(id)?.label ?? id;
   }
 
+  /** The default agent for papers without an explicit choice (`DEFAULT_AGENT` when registered). */
+  defaultAgent(): string {
+    if (this.backends.has(DEFAULT_AGENT)) return DEFAULT_AGENT;
+    return this.backends.keys().next().value ?? DEFAULT_AGENT;
+  }
+
   /** The backend a paper chats through, checked it can run now. */
   async backendFor(paper: string, agent?: string): Promise<AgentBackend> {
-    const id = agent ?? DEFAULT_AGENT;
+    const id = agent ?? this.defaultAgent();
     const b = this.backends.get(id);
     if (!b) {
       throw new ChatError(
@@ -1028,7 +1056,7 @@ export class ChatManager {
   async setAgent(paper: string, agent: string): Promise<void> {
     const b = await this.backendFor(paper, agent);
     const meta = await this.store.meta(paper);
-    if ((meta.agent ?? DEFAULT_AGENT) === b.id) return;
+    if ((meta.agent ?? this.defaultAgent()) === b.id) return;
     await this.store.setMeta(paper, {
       agent: b.id,
       sessionId: undefined,
@@ -1042,7 +1070,7 @@ export class ChatManager {
 
   async settings(paper: string, patch: { model?: string; effort?: string }): Promise<void> {
     const meta = await this.store.meta(paper);
-    const efforts = agentEfforts(this.backends.get(meta.agent ?? DEFAULT_AGENT));
+    const efforts = agentEfforts(this.backends.get(meta.agent ?? this.defaultAgent()));
     if (patch.effort !== undefined && patch.effort !== '' && !efforts.includes(patch.effort)) {
       throw new ChatError(
         efforts.length ? `effort must be one of ${efforts.join(', ')}.` : 'This agent has no effort levels.',

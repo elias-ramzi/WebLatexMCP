@@ -1,8 +1,13 @@
 // @ts-check
 // Settings (theme, font, text size) and the bars' widths, ported from cc-servers: the same
 // themes, the same menus that open beside the settings, the same drag handles.
-import { $, h, api, flash, sideStore, menuInit, menuOpen, menuClose, ANCHORED } from "./dom.js";
+import { $, h, api, flash, sideStore, menuInit, menuOpen, menuClose, ANCHORED, S } from "./dom.js";
 import { sendTheme } from "./viewer.js";
+
+/** Optional hook registered by app.js to refresh `/api/state` after saving/removing keys. */
+export const settingsHooks = {
+  /** @type {(() => Promise<void>) | null} */ onKeysChanged: null,
+};
 
 const THEMES = [["", "System", "#888", "#ccc", "#e07a55"], ["light", "Light", "#f5f6f8", "#ffffff", "#ba5737"],
   ["dark", "Dark", "#15171c", "#1e2128", "#e07a55"], ["claude-dark", "Claude dark", "#262624", "#1f1e1d", "#d97757"],
@@ -144,8 +149,140 @@ export function wireSettings() {
   });
   el.addEventListener("dblclick", () => { sideStore("side-w", null); setWidth(null); });
 
+  wireApiKeys();
   wireCredentials();
   wireDoctor();
+}
+
+/** @param {any} data */
+function renderApiKeys(data) {
+  const list = $("#ak-list");
+  const storage = $("#ak-storage");
+  if (!list) return;
+  storage.textContent = data.storageDir ? "Vault path: " + data.storageDir : (data.storage || "");
+  const keys = Array.isArray(data.keys) ? data.keys : [];
+  list.replaceChildren(
+    ...keys.map((/** @type {any} */ k) => {
+      const inputId = "ak-in-" + k.id;
+      const input = h("input", {
+        type: "password",
+        id: inputId,
+        placeholder: k.hasVaultKey ? "Paste a new key to replace the saved one" : "Paste " + k.envVar + " (never shown again)",
+        autocomplete: "off",
+        spellcheck: "false",
+        "aria-label": k.label,
+      });
+      const saveBtn = h("button", { type: "submit", class: "primary" }, k.hasVaultKey ? "Replace" : "Save key");
+      const removeBtn = k.hasVaultKey
+        ? h("button", {
+            type: "button",
+            class: "danger",
+            onclick: async () => {
+              removeBtn.disabled = true;
+              saveBtn.disabled = true;
+              $("#ak-err").textContent = "";
+              $("#ak-ok").hidden = true;
+              try {
+                const r = await api("POST", "/api/keys", { op: "delete", id: k.id });
+                if (S.state && r.voice) S.state.voice = r.voice;
+                renderApiKeys(r.status);
+                $("#ak-ok").textContent = k.label + " removed from the vault.";
+                $("#ak-ok").hidden = false;
+                flash(k.label + " removed", 3000);
+                if (settingsHooks.onKeysChanged) void settingsHooks.onKeysChanged();
+              } catch (err) {
+                $("#ak-err").textContent = /** @type {Error} */ (err).message;
+              } finally {
+                removeBtn.disabled = false;
+                saveBtn.disabled = false;
+              }
+            },
+          }, "Remove")
+        : null;
+
+      const form = h("form", {
+        class: "ak-form",
+        onsubmit: async (/** @type {Event} */ e) => {
+          e.preventDefault();
+          const value = input.value.trim();
+          $("#ak-err").textContent = "";
+          $("#ak-ok").hidden = true;
+          if (!value) {
+            $("#ak-err").textContent = "Paste an API key for " + k.label + " first.";
+            input.focus();
+            return;
+          }
+          saveBtn.disabled = true;
+          if (removeBtn) removeBtn.disabled = true;
+          try {
+            const r = await api("POST", "/api/keys", { op: "set", id: k.id, value });
+            input.value = "";
+            if (S.state && r.voice) S.state.voice = r.voice;
+            renderApiKeys(r.status);
+            $("#ak-ok").textContent = k.label + " saved to encrypted vault (active immediately, no restart needed).";
+            $("#ak-ok").hidden = false;
+            flash(k.label + " saved securely", 3500);
+            if (settingsHooks.onKeysChanged) void settingsHooks.onKeysChanged();
+          } catch (err) {
+            $("#ak-err").textContent = /** @type {Error} */ (err).message;
+          } finally {
+            saveBtn.disabled = false;
+            if (removeBtn) removeBtn.disabled = false;
+          }
+        },
+      }, input, saveBtn, removeBtn);
+
+      const badgeCls = k.source === "vault" ? "ok" : k.source === "env" ? "busy" : "idle";
+      const badgeText = k.source === "vault"
+        ? "Saved · " + (k.maskedPreview || "••••")
+        : k.source === "env"
+          ? "From env · " + (k.maskedPreview || "••••")
+          : "Not set";
+
+      return h("div", { class: "ak-card" },
+        h("div", { class: "ak-head" },
+          h("label", { for: inputId, class: "ak-name" }, k.label),
+          h("span", { class: "badge " + badgeCls }, badgeText)),
+        h("div", { class: "ak-meta" },
+          h("span", { class: "ak-uses" }, "Powers: " + (k.usedBy || []).join(" · ")),
+          k.helpUrl ? h("a", { href: k.helpUrl, target: "_blank", rel: "noopener noreferrer" }, "Get key ↗") : null),
+        h("p", { class: "ak-desc" }, k.description),
+        form);
+    }),
+  );
+}
+
+async function loadApiKeys() {
+  const list = $("#ak-list");
+  $("#ak-err").textContent = "";
+  list.replaceChildren(h("p", { class: "small" }, "Loading vault status…"));
+  try {
+    const data = await api("GET", "/api/keys");
+    renderApiKeys(data);
+  } catch (err) {
+    list.replaceChildren();
+    $("#ak-err").textContent = /** @type {Error} */ (err).message;
+  }
+}
+
+export function openApiKeys() {
+  menuClose($("#set-pop"));
+  $("#ak-err").textContent = "";
+  $("#ak-ok").hidden = true;
+  $("#ak-ok").textContent = "";
+  $("#keys-dlg").showModal();
+  void loadApiKeys();
+}
+
+function wireApiKeys() {
+  $("#set-keys").onclick = openApiKeys;
+  $("#ak-close").onclick = () => $("#keys-dlg").close();
+  // Never leave unsaved password input text in the DOM after closing the dialog.
+  $("#keys-dlg").addEventListener("close", () => {
+    document.querySelectorAll("#keys-dlg input[type='password']").forEach((el) => {
+      /** @type {HTMLInputElement} */ (el).value = "";
+    });
+  });
 }
 
 export function openCreds() {
@@ -208,6 +345,16 @@ async function loadDoctor() {
       })));
     }
     const checks = Array.isArray(r.checks) ? r.checks : [];
+    const voiceMap = (r.voice && r.voice.providers) || {};
+    const voiceRows = Object.values(voiceMap);
+    if (voiceRows.length) {
+      kids.push(h("div", { class: "doc-sec" }, "Voice mode"));
+      kids.push(h("ul", { class: "doc-list" }, ...voiceRows.map((/** @type {any} */ v) =>
+        h("li", { class: "doc-row" },
+          h("span", { class: "doc-st " + (v.ok ? "ok" : "warn") }, v.ok ? "ok" : "off"),
+          h("span", { class: "doc-nm" }, v.label || v.id),
+          h("span", { class: "doc-dt" }, v.ok ? (v.protocol === "webrtc" ? "WebRTC · " : "STT/TTS · ") + v.model : (v.error || "Not configured"))))));
+    }
     if (checks.length) {
       kids.push(h("div", { class: "doc-sec" }, "LaTeX & Git toolchain"));
       kids.push(h("ul", { class: "doc-list" }, ...checks.map((/** @type {any} */ c) =>
