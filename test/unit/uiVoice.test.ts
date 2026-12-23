@@ -194,6 +194,48 @@ describe('VoiceService', () => {
     });
   });
 
+  it('defaults Gemini Live to auto multilingual mode and normalizes Mistral STT language codes', async () => {
+    let geminiBody: Record<string, unknown> | undefined;
+    const mistralLangs: Array<string | null> = [];
+    const fetchFn: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === `${GEMINI_LIVE_API_BASE}/interactions`) {
+        geminiBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        return mockResponse({ id: 'inter_auto' });
+      }
+      if (url.endsWith('/auth_tokens')) return mockResponse({ auth_token: 'tok' });
+      if (url === `${MISTRAL_AUDIO_API_BASE}/transcriptions`) {
+        const form = init?.body as FormData;
+        const lang = form.get('language');
+        mistralLangs.push(typeof lang === 'string' ? lang : null);
+        return mockResponse({ text: 'ok' });
+      }
+      return mockResponse({ error: 'unexpected ' + url }, 500);
+    };
+
+    const svc = new VoiceService({
+      env: { GEMINI_API_KEY: 'g-key', MISTRAL_API_KEY: 'm-key' },
+      fetchFn,
+    });
+    const created = await svc.createGeminiSession({ paper: 'my-paper', language: 'auto' });
+    expect(created.language).toBe('auto');
+    expect(geminiBody?.generation_config).toEqual({
+      thinking_level: 'low',
+      speech_config: [{ voice: 'Fola' }],
+    });
+    expect(String(geminiBody?.system_instruction)).toContain('Automatically detect the language');
+
+    await svc.transcribeMistral({
+      audioBase64: Buffer.from('a').toString('base64'),
+      language: 'auto',
+    });
+    await svc.transcribeMistral({
+      audioBase64: Buffer.from('a').toString('base64'),
+      language: 'fr-FR',
+    });
+    expect(mistralLangs).toEqual([null, 'fr']);
+  });
+
   it('synthesizes speech with Mistral Voxtral TTS for JSON audio_data and binary audio fallback', async () => {
     const seenModels: string[] = [];
     const fetchFn: typeof fetch = async (input, init) => {

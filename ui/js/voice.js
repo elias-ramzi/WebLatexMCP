@@ -26,6 +26,10 @@ const VAD_MAX_UTTERANCE_MS = 28000;
 const ICE_WAIT_MS = 1500;
 const MAX_SPOKEN_FORWARD = 2800;
 const MAX_VISIBLE_TURNS = 24;
+const VOICE_LANGUAGES = [
+  { id: "en-US", label: "English" },
+  { id: "fr-FR", label: "Français" },
+];
 const textDecoder = typeof TextDecoder !== "undefined" ? new TextDecoder() : null;
 
 export const voice = {
@@ -100,6 +104,12 @@ function savedVoiceName(prov) {
   const v = sideStore("voice-name-" + prov);
   if (typeof v === "string") return v;
   return prov === "gemini" ? "Fola" : "";
+}
+
+/** Saved voice language BCP-47 tag (persisted English or French; defaults to English). @returns {string} */
+function savedVoiceLanguage() {
+  const v = sideStore("voice-language");
+  return typeof v === "string" && VOICE_LANGUAGES.some((l) => l.id === v) ? v : "en-US";
 }
 
 /** Saved speech playback rate (used for Mistral TTS playback). @returns {number} */
@@ -706,7 +716,7 @@ async function startGemini() {
     provider: "gemini",
     paper: voice.paper,
     voice: savedVoiceName("gemini") || "Fola",
-    language: navigator.language && navigator.language.includes("-") ? navigator.language : "en-US",
+    language: savedVoiceLanguage(),
   });
   if (!voice.active) {
     void api("POST", "/api/voice/close", { sessionId: created.sessionId }).catch(() => undefined);
@@ -730,7 +740,7 @@ function startGeminiUserCaptions() {
     const rec = new SR();
     rec.continuous = true;
     rec.interimResults = true;
-    rec.lang = navigator.language || "en-US";
+    rec.lang = savedVoiceLanguage();
     rec.onresult = (/** @type {any} */ ev) => {
       if (!voice.active || voice.provider !== "gemini" || voice.muted || voice.phase === "speaking") return;
       let committed = "";
@@ -1049,7 +1059,7 @@ function startInterimPreview(turnId) {
     const rec = new SR();
     rec.continuous = true;
     rec.interimResults = true;
-    rec.lang = navigator.language || "en-US";
+    rec.lang = savedVoiceLanguage();
     rec.onresult = (/** @type {any} */ ev) => {
       if (!voice.active || voice.activeMistralTurnId !== turnId) return;
       let text = "";
@@ -1208,7 +1218,11 @@ async function finishMistralUtterance(turnId, blob, mimeType) {
   setPhase("transcribing");
   try {
     const audioBase64 = await blobToBase64(blob);
-    const res = await api("POST", "/api/voice/mistral/transcribe", { audioBase64, mimeType });
+    const res = await api("POST", "/api/voice/mistral/transcribe", {
+      audioBase64,
+      mimeType,
+      language: savedVoiceLanguage(),
+    });
     if (!voice.active) return;
     const text = typeof res.text === "string" ? res.text.trim() : "";
     voice.activeMistralTurnId = null;
@@ -1648,6 +1662,31 @@ function openVoicePop() {
         ),
       );
     }
+  }
+
+  const curLang = savedVoiceLanguage();
+  kids.push(h("hr", {}), h("div", { class: "ph" }, "Language"));
+  for (const lang of VOICE_LANGUAGES) {
+    kids.push(
+      h(
+        "button",
+        {
+          type: "button",
+          class: "row",
+          role: "menuitemradio",
+          "aria-checked": String(curLang === lang.id),
+          onclick: (/** @type {Event} */ e) => {
+            e.stopPropagation();
+            closeVoicePop();
+            sideStore("voice-language", lang.id);
+            if (voice.active && voice.provider === "gemini") void startVoice("gemini");
+            else flash("Language: " + lang.label, 2500);
+          },
+        },
+        h("span", { class: "what" }, lang.label),
+        h("span", { class: "ck" }, curLang === lang.id ? "✓" : ""),
+      ),
+    );
   }
 
   const curRate = savedVoiceRate();

@@ -11,6 +11,14 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
 
 ### Fixed
 
+- **Added a persisted Voice Mode Language selector (`English` / `Français`, default `English`).**
+  Stopped using `navigator.language` for Gemini Live `speech_config.language` and browser
+  `SpeechRecognition` previews (which turned English speech into wrong-language gibberish on
+  non-English browser locales). Switching the language in the voice settings menu (`#v-pop`) saves
+  the choice across sessions and passes it consistently to Gemini Live, browser live captions,
+  `buildVoiceSystemInstruction`, and Mistral Voxtral STT (normalized to ISO-639-1; backend still
+  supports `auto` when omitted).
+
 - **Kept user transcriptions visible in Voice Mode (Gemini Live).** Restarted browser live user captions
   on `output.audio.stop` and `output.interrupted` (not only on `interaction.status_update: "idle"`),
   prevented empty/whitespace-only transcript events from wiping client preview text or prematurely

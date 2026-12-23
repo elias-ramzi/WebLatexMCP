@@ -206,6 +206,13 @@ export function summarizeHistoryForVoice(history: ChatItem[] | undefined): strin
   return `\n\nRecent conversation context:\n${lines.join('\n')}`;
 }
 
+function normalizeVoiceLanguage(raw: string | undefined): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.toLowerCase() === 'auto') return undefined;
+  return trimmed.slice(0, 24);
+}
+
 /** Build Antigravity-style shared-persona voice instructions for the Gemini Live talker. */
 export function buildVoiceSystemInstruction(input: CreateGeminiSessionInput): string {
   const target =
@@ -213,6 +220,10 @@ export function buildVoiceSystemInstruction(input: CreateGeminiSessionInput): st
       ? 'the WebLatexMCP codebase (dev chat)'
       : `the LaTeX paper ${JSON.stringify(input.paperTitle || input.paper)}`;
   const agent = input.agentLabel || 'the working agent';
+  const language = normalizeVoiceLanguage(input.language);
+  const langRule = language
+    ? `6. Respond in the language matching BCP-47 tag ${JSON.stringify(language)} unless the user explicitly asks to switch languages.`
+    : '6. Automatically detect the language the user is speaking and respond in that same language, switching naturally if they change languages.';
   const context = summarizeHistoryForVoice(input.history);
   return (
     `You are the live voice interface of WebLatexMCP, helping the user work on ${target} ` +
@@ -231,7 +242,8 @@ export function buildVoiceSystemInstruction(input: CreateGeminiSessionInput): st
     '4. When a message starting with `[Permission needed` arrives, briefly explain what the agent ' +
     'wants to do and ask whether to allow, always allow, or deny; call `answer_permission` when ' +
     'the user answers.\n' +
-    '5. If the user says stop or cancel while the agent is working, call `interrupt_agent`.' +
+    '5. If the user says stop or cancel while the agent is working, call `interrupt_agent`.\n' +
+    langRule +
     context
   );
 }
@@ -398,10 +410,7 @@ export class VoiceService {
       typeof input.voice === 'string' && input.voice.trim()
         ? input.voice.trim().slice(0, 64)
         : DEFAULT_GEMINI_VOICE;
-    const language =
-      typeof input.language === 'string' && input.language.trim()
-        ? input.language.trim().slice(0, 24)
-        : DEFAULT_GEMINI_LANGUAGE;
+    const language = normalizeVoiceLanguage(input.language);
 
     const createRes = await this.fetchFn(`${GEMINI_LIVE_API_BASE}/interactions`, {
       method: 'POST',
@@ -416,7 +425,7 @@ export class VoiceService {
         tools: GEMINI_LIVE_TOOLS,
         generation_config: {
           thinking_level: 'low',
-          speech_config: [{ voice, language }],
+          speech_config: [language ? { voice, language } : { voice }],
         },
       }),
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
@@ -476,7 +485,7 @@ export class VoiceService {
       provider: 'gemini',
       model,
       voice,
-      language,
+      language: language ?? 'auto',
     };
   }
 
@@ -572,11 +581,12 @@ export class VoiceService {
 
     let lastErr = 'Mistral transcription failed.';
     let lastStatus = 502;
+    const sttLang = normalizeVoiceLanguage(input.language)?.split('-')[0]?.toLowerCase();
     for (let i = 0; i < candidates.length; i++) {
       const model = candidates[i] as string;
       const form = new FormData();
       form.append('model', model);
-      if (input.language?.trim()) form.append('language', input.language.trim().slice(0, 16));
+      if (sttLang && /^[a-z]{2,3}$/.test(sttLang)) form.append('language', sttLang);
       form.append('file', new Blob([bytes], { type: mimeType }), `voice.${ext}`);
 
       const res = await this.fetchFn(`${MISTRAL_AUDIO_API_BASE}/transcriptions`, {
