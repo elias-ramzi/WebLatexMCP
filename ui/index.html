@@ -186,10 +186,10 @@ try {
         </div></div>
       </div>
       <div id="texv" role="region" aria-label="PDF" hidden>
-        <div class="tx-top"><span class="pane-name">PDF</span><button type="button" class="ghost tx-root" id="tx-what"
+        <div class="tx-top"><a class="pane-name tx-pdf-dl" id="tx-download" title="Download PDF" aria-label="Download PDF"
+            aria-disabled="true" download><span class="tx-pdf-txt">PDF</span><span class="tx-dl-ic" data-icon="download" aria-hidden="true"></span></a><button type="button" class="ghost tx-root" id="tx-what"
             aria-label="Choose main document" aria-haspopup="menu" aria-expanded="false" disabled><span id="tx-what-label"></span><span
             class="tx-chev" aria-hidden="true" hidden>▾</span></button>
-          <a class="ghost ico" id="tx-download" title="Download PDF" aria-label="Download PDF" download hidden><span data-icon="download"></span></a>
           <span class="tx-spacer" aria-hidden="true"></span>
           <div id="tx-root-menu" hidden role="menu" aria-label="Select root LaTeX file">
             <input type="text" id="tx-root-find" placeholder="Find a .tex file" autocomplete="off" spellcheck="false"

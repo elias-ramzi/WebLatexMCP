@@ -117,14 +117,19 @@ function updateDownloadLink(paper) {
   const dl = $("#tx-download");
   if (!dl) return;
   if (!paper) {
-    dl.hidden = true;
+    dl.setAttribute("aria-disabled", "true");
+    dl.setAttribute("tabindex", "-1");
     dl.removeAttribute("href");
     return;
   }
   const base = (view.rootFile ? view.rootFile.replace(/\.tex$/i, "") : paper).split("/").pop() || paper;
+  const filename = base.toLowerCase().endsWith(".pdf") ? base : base + ".pdf";
   dl.href = "/p/" + encodeURIComponent(paper) + "/pdf";
-  dl.download = base.toLowerCase().endsWith(".pdf") ? base : base + ".pdf";
-  dl.hidden = false;
+  dl.download = filename;
+  dl.title = "Download " + filename;
+  dl.setAttribute("aria-label", "Download " + filename);
+  dl.removeAttribute("aria-disabled");
+  dl.removeAttribute("tabindex");
 }
 
 /** @param {string | null} paper */

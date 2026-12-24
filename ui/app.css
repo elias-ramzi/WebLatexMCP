@@ -145,8 +145,7 @@ body:not(.arts-on) #c-arts { display: none; }
   font-size: .7812rem; color: var(--muted); }
 #tx-what { flex: 0 1 auto; min-width: 0; display: inline-flex; align-items: center; gap: 4px;
   text-align: left; max-width: 100%; border-radius: 6px; padding: 2px 7px; font: inherit; color: var(--muted); }
-#tx-download { flex: none; display: inline-flex; align-items: center; justify-content: center; padding: 2px 5px; }
-#tx-download[hidden] { display: none; }
+#tx-download { flex: none; display: inline-flex; align-items: center; gap: 4px; text-decoration: none; }
 .tx-spacer { flex: 1 1 0; min-width: 0; }
 #tx-more-menu { position: fixed; inset: auto; margin: 0; padding: 5px; min-width: 170px; color: var(--fg);
   background: var(--card); border: 1px solid var(--line); border-radius: 10px;
@@ -1715,13 +1714,39 @@ button.danger-fill:hover:not(:disabled) { filter: brightness(1.06); border-color
   background: var(--soft); border-color: transparent; color: var(--fg);
 }
 .pane-close:hover:not(:disabled) { background: var(--bad-bg); color: var(--bad); }
-#tx-download {
-  border: 1px solid transparent; background: transparent; color: var(--muted);
-  border-radius: 99px; width: 28px; height: 28px; padding: 0; text-decoration: none;
+#tx-download.tx-pdf-dl {
+  border: 1px solid transparent; background: transparent; color: var(--fg);
+  border-radius: 99px; height: 26px; padding: 0 7px; margin-left: -4px;
+  cursor: pointer; text-decoration: none; gap: 0;
 }
-#tx-download:hover, #tx-download:focus-visible {
+#tx-download.tx-pdf-dl[aria-disabled="true"] {
+  pointer-events: none; cursor: default;
+}
+#tx-download.tx-pdf-dl .tx-dl-ic {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 0; overflow: hidden; opacity: 0; margin-left: 0;
+}
+#tx-download.tx-pdf-dl .tx-dl-ic svg {
+  width: 14px; height: 14px; flex: none;
+  fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round;
+}
+@media (prefers-reduced-motion: no-preference) {
+  #tx-download.tx-pdf-dl,
+  #tx-download.tx-pdf-dl .tx-dl-ic {
+    transition: width .16s ease, opacity .16s ease, margin-left .16s ease,
+      background .15s ease, border-color .15s ease, color .15s ease, padding .16s ease;
+  }
+}
+#tx-download.tx-pdf-dl:not([aria-disabled="true"]):hover,
+#tx-download.tx-pdf-dl:not([aria-disabled="true"]):focus-visible {
   background: color-mix(in srgb, var(--accent) 14%, transparent);
-  color: var(--accent); border-color: color-mix(in srgb, var(--accent) 26%, transparent);
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 30%, transparent);
+  padding: 0 10px;
+}
+#tx-download.tx-pdf-dl:not([aria-disabled="true"]):hover .tx-dl-ic,
+#tx-download.tx-pdf-dl:not([aria-disabled="true"]):focus-visible .tx-dl-ic {
+  width: 14px; opacity: 1; margin-left: 4px;
 }
 #tx-what {
   border: 1px solid transparent; border-radius: 8px; padding: 3px 8px;
