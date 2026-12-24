@@ -1463,6 +1463,50 @@ let lastSharedJson = '';
 let sharedAuthor = 'Researcher';
 let sharedReplyEditing = false;
 
+// Reject full-page / container rects emitted by pdf.js .textLayer.selecting .endOfContent or bad stored rects.
+function isBogusPageRect(w, h, pageW, pageH) {
+  if (!(w > 0 && h > 0)) return true;
+  if (pageW > 0 && pageH > 0) {
+    if (h > pageH * 0.45 && w > pageW * 0.25) return true;
+    if (w > pageW * 0.85 && h > pageH * 0.15) return true;
+  }
+  return false;
+}
+function textSelectionRects(range, pageEl, pr) {
+  const root = pageEl.querySelector('.textLayer') || pageEl;
+  const out = [];
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+    acceptNode(n) {
+      const p = n.parentElement;
+      if (!p || p.closest('.endOfContent, .wlm-scard, .wlm-spin')) return NodeFilter.FILTER_REJECT;
+      if (!n.nodeValue || !n.nodeValue.trim()) return NodeFilter.FILTER_SKIP;
+      return NodeFilter.FILTER_ACCEPT;
+    },
+  });
+  let tn;
+  while ((tn = walker.nextNode())) {
+    const nr = document.createRange();
+    nr.selectNodeContents(tn);
+    if (nr.compareBoundaryPoints(Range.START_TO_END, range) <= 0) continue;
+    if (nr.compareBoundaryPoints(Range.END_TO_START, range) >= 0) continue;
+    const len = tn.nodeValue.length;
+    const sOff = tn === range.startContainer ? range.startOffset : 0;
+    const eOff = tn === range.endContainer ? range.endOffset : len;
+    if (eOff <= sOff) continue;
+    nr.setStart(tn, sOff);
+    nr.setEnd(tn, eOff);
+    for (const cr of nr.getClientRects()) {
+      if (cr.right < pr.left || cr.left > pr.right || cr.bottom < pr.top || cr.top > pr.bottom) continue;
+      if (isBogusPageRect(cr.width, cr.height, pr.width, pr.height)) continue;
+      out.push(cr);
+    }
+  }
+  if (out.length) return out;
+  return [...range.getClientRects()].filter((cr) =>
+    cr.right >= pr.left && cr.left <= pr.right && cr.bottom >= pr.top && cr.top <= pr.bottom &&
+    !isBogusPageRect(cr.width, cr.height, pr.width, pr.height),
+  );
+}
 // The selection's start point, converted to PDF points from the page's top-left (synctex space).
 function selectionAnchor() {
   const sel = window.getSelection();
@@ -1470,16 +1514,6 @@ function selectionAnchor() {
   const quote = sel.toString().trim();
   if (!quote) return null;
   const range = sel.getRangeAt(0);
-  const rects = range.getClientRects();
-  if (!rects.length) return null;
-  const r = rects[0];
-  // The SyncTeX anchor: inside the first rect, a little in from where the selection starts and
-  // half-way down. Its corner is outside the line's box whenever the first glyph's ink begins left
-  // of it (a line starting at the margin), and SyncTeX then answers with some other box: another
-  // file entirely (a comment on the intro was placed in related work). Kept near the start, not the
-  // middle, since one printed line can hold two source lines and the quote begins in the first.
-  const solid = [...rects].find((c) => c.width > 0 && c.height > 0) || r;
-  const ax = solid.left + Math.min(solid.width / 2, 4), ay = solid.top + solid.height / 2;
   let node = range.startContainer;
   if (node.nodeType === 3) node = node.parentElement;
   if (node && node.closest && node.closest('.wlm-scard, .wlm-spin')) return null;
@@ -1490,6 +1524,16 @@ function selectionAnchor() {
   if (!view || !view.viewport) return null;
   const vp = view.viewport;
   const pr = pageEl.getBoundingClientRect();
+  const rects = textSelectionRects(range, pageEl, pr);
+  if (!rects.length) return null;
+  const r = rects[0];
+  // The SyncTeX anchor: inside the first rect, a little in from where the selection starts and
+  // half-way down. Its corner is outside the line's box whenever the first glyph's ink begins left
+  // of it (a line starting at the margin), and SyncTeX then answers with some other box: another
+  // file entirely (a comment on the intro was placed in related work). Kept near the start, not the
+  // middle, since one printed line can hold two source lines and the quote begins in the first.
+  const solid = [...rects].find((c) => c.width > 0 && c.height > 0) || r;
+  const ax = solid.left + Math.min(solid.width / 2, 4), ay = solid.top + solid.height / 2;
   // The page has a border (--page-border), so its content origin is inset by the border width;
   // measure offsets from the content box (clientLeft/Top = border widths) to match where the
   // highlight layer — an absolutely-positioned child — is anchored. Without this, highlights sit
@@ -1497,13 +1541,17 @@ function selectionAnchor() {
   const bl = pageEl.clientLeft, bt = pageEl.clientTop;
   const px = (cx) => cx - pr.left - bl, py = (cy) => cy - pr.top - bt;
   const [pdfX, pdfY] = vp.convertToPdfPoint(px(ax), py(ay));
-  // Capture every selection rect on this page (in PDF coords) for a persistent highlight. Uses
-  // pdf.js's own convert fns both ways, so rendering later round-trips back to the same spot.
+  // Capture every text-node selection rect on this page (in PDF coords) for a persistent highlight.
+  // Uses pdf.js's own convert fns both ways, so rendering later round-trips back to the same spot.
   const hlRects = [];
-  for (const cr of range.getClientRects()) {
-    if (cr.right < pr.left || cr.left > pr.right || cr.bottom < pr.top || cr.top > pr.bottom) continue;
-    const [x1, y1] = vp.convertToPdfPoint(px(cr.left), py(cr.top));
-    const [x2, y2] = vp.convertToPdfPoint(px(cr.right), py(cr.bottom));
+  for (const cr of rects) {
+    const left = Math.max(pr.left + bl, cr.left);
+    const right = Math.min(pr.right - bl, cr.right);
+    const top = Math.max(pr.top + bt, cr.top);
+    const bottom = Math.min(pr.bottom - bt, cr.bottom);
+    if (!(right > left && bottom > top)) continue;
+    const [x1, y1] = vp.convertToPdfPoint(px(left), py(top));
+    const [x2, y2] = vp.convertToPdfPoint(px(right), py(bottom));
     if ([x1, y1, x2, y2].every(Number.isFinite)) hlRects.push([x1, y1, x2, y2]);
   }
   return { page, x: pdfX - vp.viewBox[0], y: vp.viewBox[3] - pdfY, quote, cx: r.left, cy: r.top, rects: hlRects };
@@ -1797,8 +1845,15 @@ function renderHighlights() {
         // v6 has no rectangle converter — map the two corner points individually.
         const [ax, ay] = vp.convertToViewportPoint(r[0], r[1]);
         const [bx, by] = vp.convertToViewportPoint(r[2], r[3]);
-        const left = Math.min(ax, bx), top = Math.min(ay, by);
-        const w = Math.abs(bx - ax), h = Math.abs(by - ay);
+        const pageW = view.div.clientWidth, pageH = view.div.clientHeight;
+        let left = Math.min(ax, bx), top = Math.min(ay, by);
+        let right = Math.max(ax, bx), bottom = Math.max(ay, by);
+        if (isBogusPageRect(right - left, bottom - top, pageW, pageH)) continue;
+        if (pageW > 0 && pageH > 0) {
+          left = Math.max(0, left); top = Math.max(0, top);
+          right = Math.min(pageW, right); bottom = Math.min(pageH, bottom);
+        }
+        const w = right - left, h = bottom - top;
         if (!(w > 0 && h > 0)) continue;
         const hl = document.createElement('div');
         hl.className = 'wlm-hl';
@@ -2286,8 +2341,15 @@ function renderSharedHighlights() {
         for (const r of t.rects) {
           const [ax, ay] = vp.convertToViewportPoint(r[0], r[1]);
           const [bx, by] = vp.convertToViewportPoint(r[2], r[3]);
-          const left = Math.min(ax, bx), top = Math.min(ay, by);
-          const w = Math.abs(bx - ax), h = Math.abs(by - ay);
+          const pageW = view.div.clientWidth, pageH = view.div.clientHeight;
+          let left = Math.min(ax, bx), top = Math.min(ay, by);
+          let right = Math.max(ax, bx), bottom = Math.max(ay, by);
+          if (isBogusPageRect(right - left, bottom - top, pageW, pageH)) continue;
+          if (pageW > 0 && pageH > 0) {
+            left = Math.max(0, left); top = Math.max(0, top);
+            right = Math.min(pageW, right); bottom = Math.min(pageH, bottom);
+          }
+          const w = right - left, h = bottom - top;
           if (!(w > 0 && h > 0)) continue;
           const hl = document.createElement('div');
           hl.className = 'wlm-shl' + (t.resolved ? ' resolved' : '');

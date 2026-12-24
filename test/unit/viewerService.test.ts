@@ -955,6 +955,31 @@ describe('ViewerService document view', () => {
     expect(html).not.toContain('vp.convertToPdfPoint(px(r.left), py(r.top))');
   });
 
+  it('filters full-page pdf.js textLayer/endOfContent rects from annotations and shared comments', async () => {
+    reset();
+    const html = await (await fetch(`${base}/p/demo`)).text();
+    expect(html).toContain('function textSelectionRects(range, pageEl, pr)');
+    expect(html).toContain('.endOfContent, .wlm-scard, .wlm-spin');
+    const fn = /function isBogusPageRect\(w, h, pageW, pageH\) \{[\s\S]*?\n\}/.exec(html)?.[0];
+    expect(fn).toBeDefined();
+    const isBogus = new Function(
+      'w',
+      'h',
+      'pageW',
+      'pageH',
+      `${fn}; return isBogusPageRect(w, h, pageW, pageH);`,
+    );
+    // Normal single-line highlight rects on a 612x792 page pass.
+    expect(isBogus(180, 14, 612, 792)).toBe(false);
+    expect(isBogus(520, 20, 612, 792)).toBe(false);
+    expect(isBogus(240, 48, 612, 792)).toBe(false);
+    // Degenerate or full-page container rects (.endOfContent / .textLayer) are rejected.
+    expect(isBogus(0, 14, 612, 792)).toBe(true);
+    expect(isBogus(612, 792, 612, 792)).toBe(true);
+    expect(isBogus(612, 160, 612, 792)).toBe(true);
+    expect(isBogus(300, 500, 612, 792)).toBe(true);
+  });
+
   it('renders open shared comments as inline pop-ups by default with Hide collapsing to a pin', async () => {
     reset();
     const html = await (await fetch(`${base}/p/demo`)).text();
