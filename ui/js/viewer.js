@@ -418,7 +418,7 @@ export function wireViewer() {
   });
   moreBtn.onclick = () => {
     if (moreMenu.matches(":popover-open")) { menuClose(moreMenu); return; }
-    menuOpen(moreMenu, "--tx-more", moreBtn);
+    menuOpen(moreMenu, moreBtn, "--tx-more");
     placeMoreMenu();
   };
   $("#tx-reload").onclick = () => { menuClose(moreMenu); reloadFrame(); };

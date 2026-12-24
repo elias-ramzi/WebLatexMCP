@@ -399,7 +399,7 @@ if (syncMenuBtn && syncMenu) {
   syncMenuBtn.onclick = () => {
     if (syncMenu.matches(":popover-open")) { menuClose(syncMenu); return; }
     renderSyncMenu();
-    menuOpen(syncMenu, "--c-sync-menu", syncMenuBtn);
+    menuOpen(syncMenu, syncMenuBtn, "--c-sync-menu");
     placeSyncMenu();
   };
   const mo = new MutationObserver(updateSyncMenuBtn);
