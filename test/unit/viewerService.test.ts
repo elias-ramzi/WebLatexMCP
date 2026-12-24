@@ -955,6 +955,33 @@ describe('ViewerService document view', () => {
     expect(html).not.toContain('vp.convertToPdfPoint(px(r.left), py(r.top))');
   });
 
+  it('renders open shared comments as inline pop-ups by default with Hide collapsing to a pin', async () => {
+    reset();
+    const html = await (await fetch(`${base}/p/demo`)).text();
+    expect(html).toContain('.wlm-scard {');
+    expect(html).toContain("hideBtn.textContent = 'Hide';");
+    expect(html).toContain("const SHARED_HIDDEN_KEY = 'wlm-shared-hidden:' + ID;");
+    expect(html).toContain("node.closest('.wlm-scard, .wlm-spin')");
+    expect(html).toContain("e.target.closest('.wlm-spin, .wlm-scard')");
+    expect(html).toContain('setSharedCollapsed(t, true);');
+    expect(html).toContain('setSharedCollapsed(t, false);');
+
+    const fn = /function isSharedCollapsed\(t\) \{[\s\S]*?\n\}/.exec(html)?.[0];
+    expect(fn).toBeDefined();
+    const run = new Function(
+      'hiddenShared',
+      'shownResolvedShared',
+      't',
+      `${fn}; return isSharedCollapsed(t);`,
+    );
+    // Open threads default to expanded pop-up; hiding collapses them to a pin.
+    expect(run(new Set(), new Set(), { id: 'sc-1', resolved: false })).toBe(false);
+    expect(run(new Set(['sc-1']), new Set(), { id: 'sc-1', resolved: false })).toBe(true);
+    // Resolved threads default to collapsed pin unless explicitly revealed.
+    expect(run(new Set(), new Set(), { id: 'sc-2', resolved: true })).toBe(true);
+    expect(run(new Set(), new Set(['sc-2']), { id: 'sc-2', resolved: true })).toBe(false);
+  });
+
   it('sends the open comments with Ctrl/⌘+Enter anywhere else in the page', async () => {
     reset();
     for (const page of [`${base}/p/demo`, `${base}/p/demo/doc${q('review.md')}`]) {

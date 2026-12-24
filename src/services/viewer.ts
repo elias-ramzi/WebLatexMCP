@@ -615,6 +615,52 @@ const COMMENT_CSS = `  button.wlm-send { display: none; }
     transform: translate(-50%, -50%); transition: transform .12s, background .12s, opacity .12s; }
   .wlm-spin:hover, .wlm-spin.hot { background: #4338ca; transform: translate(-50%, -50%) scale(1.12); z-index: 6; }
   .wlm-spin.resolved { background: #64748b; opacity: 0.5; }
+  .wlm-scard { position: absolute; pointer-events: auto; z-index: 5; box-sizing: border-box;
+    width: 220px; max-width: calc(100% - 16px);
+    background: color-mix(in srgb, var(--wlm-panel, #1e1e22) 94%, transparent);
+    backdrop-filter: blur(10px);
+    border: 1px solid color-mix(in srgb, #6366f1 42%, var(--wlm-line, #444));
+    border-left: 3px solid #6366f1;
+    border-radius: 9px; padding: 8px 9px;
+    box-shadow: 0 4px 16px rgba(0,0,0,.28);
+    font: 12px/1.38 system-ui, sans-serif; color: var(--wlm-text, #e5e7eb);
+    transition: opacity .15s ease-out, translate .15s ease-out, box-shadow .12s, border-color .12s; }
+  @starting-style {
+    .wlm-scard { opacity: 0; translate: 0 4px; }
+  }
+  .wlm-scard:hover, .wlm-scard.hot {
+    z-index: 8;
+    border-color: #6366f1;
+    box-shadow: 0 6px 20px rgba(30, 27, 75, 0.36); }
+  .wlm-scard.resolved { border-left-color: #64748b; opacity: 0.82; }
+  .wlm-scard-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 4px; }
+  .wlm-scard-title { font-size: 11px; font-weight: 600; color: light-dark(#3730a3, #a5b4fc);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;
+    display: inline-flex; align-items: center; gap: 4px; }
+  .wlm-scard-hide { flex: none; border: 1px solid transparent; background: transparent;
+    color: var(--wlm-muted, #9aa); font: 500 10.5px/1 system-ui, sans-serif;
+    padding: 3px 6px; border-radius: 5px; cursor: pointer; }
+  .wlm-scard-hide:hover { color: var(--wlm-text, #fff);
+    background: color-mix(in srgb, var(--wlm-text, #fff) 10%, transparent);
+    border-color: color-mix(in srgb, var(--wlm-line, #444) 60%, transparent); }
+  .wlm-scard-msgs { display: flex; flex-direction: column; gap: 5px; max-height: 150px; overflow: auto; }
+  .wlm-scard-msg { background: color-mix(in srgb, #6366f1 8%, var(--wlm-bg, #141418));
+    border-radius: 6px; padding: 5px 7px; }
+  .wlm-scard-meta { display: flex; justify-content: space-between; gap: 6px;
+    font-size: 10px; color: var(--wlm-muted, #9aa); margin-bottom: 1px; }
+  .wlm-scard-meta b { color: var(--wlm-text, #e5e7eb); font-weight: 600; }
+  .wlm-scard-text { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11.5px; line-height: 1.38; }
+  .wlm-scard-foot { display: flex; align-items: center; justify-content: flex-end; gap: 5px; margin-top: 6px; }
+  .wlm-scard-foot button { font: 500 10.5px/1 system-ui, sans-serif; padding: 3px 8px; border-radius: 5px;
+    cursor: pointer; background: var(--wlm-bg, #26262a); color: var(--wlm-text, #ddd);
+    border: 1px solid var(--wlm-line, #444); }
+  .wlm-scard-foot button:hover { background: color-mix(in srgb, var(--wlm-text, #fff) 10%, var(--wlm-bg, #26262a)); }
+  .wlm-scard-foot .wlm-sreply { background: #4f46e5; border-color: #6366f1; color: #fff; }
+  .wlm-scard-foot .wlm-sreply:hover { background: #4338ca; }
+  @media (prefers-reduced-motion: reduce) {
+    .wlm-scard { transition: none; }
+    @starting-style { .wlm-scard { translate: none; } }
+  }
   .wlm-spop { position: fixed; z-index: 22; display: none; width: 296px; max-width: calc(100vw - 16px);
     max-height: min(460px, calc(100vh - 24px)); overflow: auto; box-sizing: border-box;
     background: var(--wlm-panel, #1e1e1e); border: 1px solid color-mix(in srgb, #6366f1 55%, var(--wlm-line, #444));
@@ -1403,11 +1449,12 @@ const spopNote = document.getElementById('spopnote');
 const spopDel = document.getElementById('spopdel');
 const spopResolve = document.getElementById('spopresolve');
 const spopSubmit = document.getElementById('spopsubmit');
-const SHARED_KEEP = '#bar, #spanel, #sfab, #spop, .wlm-spin';
+const SHARED_KEEP = '#bar, #spanel, #sfab, #spop, .wlm-spin, .wlm-scard';
 let pending = null;
 let sharedPending = null;
 let sharedPopThread = null;
 let lastShared = [];
+let lastSharedJson = '';
 let sharedAuthor = 'Researcher';
 let sharedReplyEditing = false;
 
@@ -1430,6 +1477,7 @@ function selectionAnchor() {
   const ax = solid.left + Math.min(solid.width / 2, 4), ay = solid.top + solid.height / 2;
   let node = range.startContainer;
   if (node.nodeType === 3) node = node.parentElement;
+  if (node && node.closest && node.closest('.wlm-scard, .wlm-spin')) return null;
   const pageEl = node && node.closest ? node.closest('.page') : null;
   if (!pageEl || !pageEl.dataset.pageNumber) return null;
   const page = Number(pageEl.dataset.pageNumber);
@@ -1534,7 +1582,7 @@ document.getElementById('popcancel').onclick = closePop;
 // closes it. An empty note just closes: no new comment, and an edited one is left as it was.
 document.addEventListener('pointerdown', (e) => {
   if (e.button !== 0 || pop.style.display !== 'block') return;
-  if (e.target && e.target.closest && e.target.closest('#sfab, #spop, #spanel, .wlm-spin')) return;
+  if (e.target && e.target.closest && e.target.closest('#sfab, #spop, #spanel, .wlm-spin, .wlm-scard')) return;
   if (e.target && e.target.closest && e.target.closest('#pop, #send-comments')) return;
   if (popnote.value.trim()) document.getElementById('popsave').click();
   else closePop();
@@ -1660,7 +1708,13 @@ document.addEventListener('pointerup', (e) => {
     const sid = sharedCommentAt(e.clientX, e.clientY);
     if (sid) {
       const t = lastShared.find((v) => v.id === sid);
-      if (t) openThreadPop(t, e.clientX, e.clientY);
+      if (t) {
+        if (isSharedCollapsed(t)) {
+          setSharedCollapsed(t, false);
+        } else {
+          openThreadPop(t, e.clientX, e.clientY);
+        }
+      }
     }
   }
 });
@@ -1904,6 +1958,34 @@ function startEdit(item, c) {
 // --- Shared Comments: Git-backed co-author threads (.weblatexmcp/comments/<id>.json). ---
 const sbase = () => '/p/' + encodeURIComponent(ID) + '/shared-comments';
 const SHARED_AUTHOR_KEY = 'wlm-shared-author';
+const SHARED_HIDDEN_KEY = 'wlm-shared-hidden:' + ID;
+function loadHiddenShared() {
+  try {
+    const raw = localStorage.getItem(SHARED_HIDDEN_KEY);
+    if (!raw) return new Set();
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? new Set(arr.filter((v) => typeof v === 'string')) : new Set();
+  } catch { return new Set(); }
+}
+const hiddenShared = loadHiddenShared();
+const shownResolvedShared = new Set();
+function saveHiddenShared() {
+  try { localStorage.setItem(SHARED_HIDDEN_KEY, JSON.stringify([...hiddenShared])); } catch {}
+}
+function isSharedCollapsed(t) {
+  return hiddenShared.has(t.id) || (t.resolved && !shownResolvedShared.has(t.id));
+}
+function setSharedCollapsed(t, collapsed) {
+  if (collapsed) {
+    hiddenShared.add(t.id);
+    shownResolvedShared.delete(t.id);
+  } else {
+    hiddenShared.delete(t.id);
+    if (t.resolved) shownResolvedShared.add(t.id);
+  }
+  saveHiddenShared();
+  renderSharedHighlights();
+}
 function currentSharedAuthor() {
   const fromInput = spopAuthor.value.trim();
   if (fromInput) return fromInput;
@@ -2078,6 +2160,7 @@ spopResolve.addEventListener('click', async () => {
     });
     if (r.ok) {
       const updated = await r.json();
+      if (updated.resolved) shownResolvedShared.delete(t.id);
       closeSpop();
       flash(updated.resolved ? 'comment resolved' : 'comment reopened');
       await refreshSharedComments();
@@ -2093,6 +2176,9 @@ spopDel.addEventListener('click', async () => {
     const r = await fetch(sbase() + '/' + encodeURIComponent(t.id) + '/delete', { method: 'POST' });
     if (r.ok) {
       closeSpop();
+      hiddenShared.delete(t.id);
+      shownResolvedShared.delete(t.id);
+      saveHiddenShared();
       flash('shared comment deleted');
       await refreshSharedComments();
     } else flash('delete failed');
@@ -2131,15 +2217,20 @@ function setSharedHot(sid, on) {
   for (const pin of document.querySelectorAll('.wlm-spin[data-sid="' + sid + '"]')) {
     pin.classList.toggle('hot', on);
   }
+  for (const card of document.querySelectorAll('.wlm-scard[data-sid="' + sid + '"]')) {
+    card.classList.toggle('hot', on);
+  }
 }
 function clearSharedHighlights() {
   for (const l of document.querySelectorAll('.wlm-shl-layer')) l.remove();
   for (const p of document.querySelectorAll('.wlm-spin')) p.remove();
+  for (const c of document.querySelectorAll('.wlm-scard')) c.remove();
 }
 function renderSharedHighlights() {
   try {
     clearSharedHighlights();
     const showRes = sshowResolved.checked;
+    const cardsByPage = new Map();
     for (const t of lastShared) {
       if (t.resolved && !showRes) continue;
       if (!t.page) continue;
@@ -2173,7 +2264,8 @@ function renderSharedHighlights() {
         pinX = Math.min(view.div.clientWidth - 14, Math.max(14, px + 14));
         pinY = Math.max(14, py);
       }
-      if (pinX !== null && pinY !== null) {
+      if (pinX === null || pinY === null) continue;
+      if (isSharedCollapsed(t)) {
         const pin = document.createElement('button');
         pin.type = 'button';
         pin.className = 'wlm-spin' + (t.resolved ? ' resolved' : '');
@@ -2181,23 +2273,144 @@ function renderSharedHighlights() {
         const count = Array.isArray(t.messages) ? t.messages.length : 1;
         pin.textContent = String(count);
         const preview = t.messages && t.messages[0] ? t.messages[0].text.slice(0, 80) : '';
-        pin.title = t.author + (preview ? ': ' + preview : '');
-        pin.setAttribute('aria-label', 'Shared comment by ' + t.author + ' (' + count + ' messages)');
+        pin.title = t.author + (preview ? ': ' + preview : '') + ' (click to show comment)';
+        pin.setAttribute('aria-label', 'Show shared comment by ' + t.author + ' (' + count + ' messages)');
         pin.style.cssText = 'left:' + pinX + 'px;top:' + pinY + 'px';
         pin.addEventListener('mouseenter', () => setSharedHot(t.id, true));
         pin.addEventListener('mouseleave', () => setSharedHot(t.id, false));
         pin.addEventListener('click', (ev) => {
           ev.stopPropagation();
-          const pr = pin.getBoundingClientRect();
-          openThreadPop(t, pr.left - 120, pr.bottom);
+          setSharedCollapsed(t, false);
         });
         view.div.appendChild(pin);
+      } else {
+        const card = document.createElement('div');
+        card.className = 'wlm-scard' + (t.resolved ? ' resolved' : '');
+        card.dataset.sid = t.id;
+        card.setAttribute('role', 'region');
+        card.setAttribute('aria-label', 'Shared comment by ' + t.author);
+
+        const head = document.createElement('div');
+        head.className = 'wlm-scard-head';
+        const title = document.createElement('span');
+        title.className = 'wlm-scard-title';
+        title.textContent = t.author + ' · ' + formatShortDate(t.createdAt);
+        if (t.resolved) {
+          const badge = document.createElement('span');
+          badge.className = 'wlm-sbadge';
+          badge.textContent = 'Resolved';
+          title.appendChild(badge);
+        }
+        const hideBtn = document.createElement('button');
+        hideBtn.type = 'button';
+        hideBtn.className = 'wlm-scard-hide';
+        hideBtn.textContent = 'Hide';
+        hideBtn.title = 'Collapse to pin button';
+        hideBtn.setAttribute('aria-label', 'Hide comment popup');
+        hideBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          setSharedCollapsed(t, true);
+        });
+        head.append(title, hideBtn);
+        card.appendChild(head);
+
+        const msgs = document.createElement('div');
+        msgs.className = 'wlm-scard-msgs';
+        const list = Array.isArray(t.messages) ? t.messages : [];
+        for (let i = 0; i < list.length; i++) {
+          const m = list[i];
+          const mr = document.createElement('div');
+          mr.className = 'wlm-scard-msg';
+          if (list.length > 1 || m.author !== t.author) {
+            const meta = document.createElement('div');
+            meta.className = 'wlm-scard-meta';
+            const who = document.createElement('b');
+            who.textContent = m.author;
+            const when = document.createElement('span');
+            when.textContent = formatShortDate(m.createdAt);
+            meta.append(who, when);
+            mr.appendChild(meta);
+          }
+          const body = document.createElement('div');
+          body.className = 'wlm-scard-text';
+          body.textContent = m.text;
+          mr.appendChild(body);
+          msgs.appendChild(mr);
+        }
+        card.appendChild(msgs);
+
+        const foot = document.createElement('div');
+        foot.className = 'wlm-scard-foot';
+        const resBtn = document.createElement('button');
+        resBtn.type = 'button';
+        resBtn.textContent = t.resolved ? 'Reopen' : 'Resolve';
+        resBtn.addEventListener('click', async (ev) => {
+          ev.stopPropagation();
+          resBtn.disabled = true;
+          try {
+            const r = await fetch(sbase() + '/' + encodeURIComponent(t.id) + '/resolve', {
+              method: 'POST', headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ resolved: !t.resolved, author: currentSharedAuthor() }),
+            });
+            if (r.ok) {
+              if (!t.resolved) shownResolvedShared.delete(t.id);
+              flash(!t.resolved ? 'comment resolved' : 'comment reopened');
+              await refreshSharedComments();
+            } else flash('update failed');
+          } catch { flash('update failed'); }
+          finally { resBtn.disabled = false; }
+        });
+        const replyBtn = document.createElement('button');
+        replyBtn.type = 'button';
+        replyBtn.className = 'wlm-sreply';
+        replyBtn.textContent = 'Reply';
+        replyBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          const cr = card.getBoundingClientRect();
+          openThreadPop(t, cr.left, cr.bottom);
+        });
+        foot.append(resBtn, replyBtn);
+        card.appendChild(foot);
+
+        card.addEventListener('mouseenter', () => setSharedHot(t.id, true));
+        card.addEventListener('mouseleave', () => setSharedHot(t.id, false));
+        view.div.appendChild(card);
+
+        if (!cardsByPage.has(view.div)) cardsByPage.set(view.div, []);
+        cardsByPage.get(view.div).push({ card, pinY });
+      }
+    }
+    const cRight = container.getBoundingClientRect().right;
+    for (const [pageDiv, entries] of cardsByPage) {
+      const cardW = Math.min(220, Math.max(150, pageDiv.clientWidth - 20));
+      const rightRoom = cRight - pageDiv.getBoundingClientRect().right;
+      const leftPx = rightRoom >= cardW + 24
+        ? (pageDiv.clientWidth + 12)
+        : Math.max(8, pageDiv.clientWidth - cardW - 10);
+      entries.sort((a, b) => a.pinY - b.pinY);
+      let prevBottom = 0;
+      for (const entry of entries) {
+        entry.card.style.width = cardW + 'px';
+        entry.card.style.left = leftPx + 'px';
+        const top = Math.max(prevBottom ? prevBottom + 8 : 8, entry.pinY - 12);
+        entry.card.style.top = top + 'px';
+        prevBottom = top + (entry.card.offsetHeight || 96);
       }
     }
   } catch { /* cosmetic overlay; ignore */ }
 }
 eventBus.on('pagerendered', renderSharedHighlights);
 eventBus.on('scalechanging', () => requestAnimationFrame(renderSharedHighlights));
+if (typeof ResizeObserver === 'function') {
+  let sharedResizeRaf = 0;
+  new ResizeObserver(() => {
+    if (!lastShared.length || sharedResizeRaf) return;
+    sharedResizeRaf = requestAnimationFrame(() => {
+      sharedResizeRaf = 0;
+      renderSharedHighlights();
+    });
+  }).observe(container);
+}
 
 function renderSharedPanel() {
   if (sharedReplyEditing) return;
@@ -2244,10 +2457,11 @@ function renderSharedPanel() {
     resBtn.onclick = async () => {
       resBtn.disabled = true;
       try {
-        await fetch(sbase() + '/' + encodeURIComponent(t.id) + '/resolve', {
+        const r = await fetch(sbase() + '/' + encodeURIComponent(t.id) + '/resolve', {
           method: 'POST', headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ resolved: !t.resolved, author: currentSharedAuthor() }),
         });
+        if (r.ok && !t.resolved) shownResolvedShared.delete(t.id);
       } catch {}
       await refreshSharedComments();
     };
@@ -2258,7 +2472,14 @@ function renderSharedPanel() {
     delBtn.title = 'Delete shared comment';
     delBtn.onclick = async () => {
       delBtn.disabled = true;
-      try { await fetch(sbase() + '/' + encodeURIComponent(t.id) + '/delete', { method: 'POST' }); } catch {}
+      try {
+        const r = await fetch(sbase() + '/' + encodeURIComponent(t.id) + '/delete', { method: 'POST' });
+        if (r.ok) {
+          hiddenShared.delete(t.id);
+          shownResolvedShared.delete(t.id);
+          saveHiddenShared();
+        }
+      } catch {}
       await refreshSharedComments();
     };
     acts.append(resBtn, delBtn);
@@ -2333,14 +2554,21 @@ function renderSharedPanel() {
 }
 
 async function refreshSharedComments() {
+  let nextJson = '';
+  let nextAuthor = sharedAuthor;
   try {
     const r = await fetch(sbase(), { cache: 'no-store' });
     if (!r.ok) return;
     const data = await r.json();
     if (!data || !Array.isArray(data.threads)) return;
+    nextJson = JSON.stringify(data.threads);
     lastShared = data.threads;
-    if (typeof data.author === 'string' && data.author.trim()) sharedAuthor = data.author.trim();
+    if (typeof data.author === 'string' && data.author.trim()) nextAuthor = data.author.trim();
   } catch { return; }
+  const changed = nextJson !== lastSharedJson || nextAuthor !== sharedAuthor;
+  sharedAuthor = nextAuthor;
+  if (!changed) return;
+  lastSharedJson = nextJson;
   const openCount = lastShared.filter((t) => !t.resolved).length;
   scount.textContent = String(openCount);
   stoggle.classList.toggle('has-shared', openCount > 0);
@@ -2352,7 +2580,7 @@ async function refreshSharedComments() {
 // --- The editor beside this page (EMBED_JS): double-click -> its source line, and back. ---
 document.addEventListener('dblclick', (e) => {
   if (!sourceHost || e.button !== 0 || pop.style.display === 'block' || spop.style.display === 'block') return;
-  if (e.target && e.target.closest && e.target.closest('.wlm-spin')) return;
+  if (e.target && e.target.closest && e.target.closest('.wlm-spin, .wlm-scard')) return;
   const pageEl = e.target.closest ? e.target.closest('.page') : null;
   if (!pageEl || !pageEl.dataset.pageNumber || commentAt(e.clientX, e.clientY)) return;
   const page = Number(pageEl.dataset.pageNumber);
