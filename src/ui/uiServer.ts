@@ -1543,7 +1543,7 @@ export class UiServer {
     const rows = await this.projects(true);
     const row = rows.find((p) => p.project === paper) ?? {};
     return {
-      rewriteMode: typeof row.rewriteMode === 'string' ? row.rewriteMode : 'direct',
+      rewriteMode: typeof row.rewriteMode === 'string' ? row.rewriteMode : 'off',
       rewriteModeSource: typeof row.rewriteModeSource === 'string' ? row.rewriteModeSource : undefined,
       compileDefaults:
         typeof row.compileDefaults === 'object' && row.compileDefaults !== null

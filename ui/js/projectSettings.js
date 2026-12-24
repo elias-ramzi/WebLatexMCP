@@ -19,7 +19,7 @@ export async function openProjectSettings(p) {
   gitSec.hidden = p.mode === "local";
   const gitAdv = $("#pset-git-adv");
   if (gitAdv) gitAdv.hidden = p.mode === "local";
-  /** @type {HTMLSelectElement} */ ($("#pset-rewrite")).value = p.rewriteMode || "direct";
+  /** @type {HTMLSelectElement} */ ($("#pset-rewrite")).value = p.rewriteMode || "off";
   /** @type {HTMLSelectElement} */ ($("#pset-compiler")).value = "";
   /** @type {HTMLInputElement} */ ($("#pset-engine")).value = "";
   /** @type {HTMLInputElement} */ ($("#pset-timeout")).value = "";

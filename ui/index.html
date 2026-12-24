@@ -533,8 +533,9 @@ try {
     <h3 id="pset-title">Paper settings</h3>
     <div class="row"><label for="pset-rewrite">How edits are applied</label>
       <select id="pset-rewrite">
-        <option value="direct">Direct edits</option>
-        <option value="comment">Keep originals as comments</option>
+        <option value="off">Direct edits (replace text)</option>
+        <option value="prose">Keep original prose as comments</option>
+        <option value="always">Keep all replaced lines as comments</option>
       </select></div>
     <div id="pset-git-sec">
       <div class="row"><label>Overleaf sync</label>

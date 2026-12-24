@@ -38,6 +38,7 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
 
 ### Fixed
 
+- **Fixed `rewriteMode` option mismatch in Paper Settings:** aligned `#pset-rewrite`, `ui/js/projectSettings.js`, and `src/ui/uiServer.ts` to the backend's `off` / `prose` / `always` enum (previously sent invalid `direct` / `comment` values).
 - **Single merged PDF toolbar** (`ui/index.html`, `ui/app.css`, `ui/js/viewer.js`, `src/services/viewer.ts`): merged the live dot, outline, find, comments pill, send button, page jumper, and zoom controls into the single host `.tx-top` bar alongside `PDF` (hover-to-download), `main.tex ▾`, `⋯`, maximize, and close—hiding the duplicate iframe `#bar` when the host sends `mergedBar: true` (standalone viewer tabs stay unchanged). Added CSS container-query responsive collapsing for narrow panes.
 - **Moved `dev` / `Ready` badges to sidebar footer & removed duplicate `Link code folder` from `Sync ▾`:** placed `#dev`, `#c-badge`, and `#s-version` in a compact bottom-left status strip above `Feedback` and `Settings`, keeping `Sync ▾` strictly for Overleaf sync and history (`Link code folder…` remains in the paper menu `▾` next to the title).
 - **Removed duplicate `Auto-sync` label inside the `Sync ▾` dropdown:** kept `#c-sync-pill` labeled `Sync details…` when idle/off instead of repeating `Auto-sync` under the inline toggle.
