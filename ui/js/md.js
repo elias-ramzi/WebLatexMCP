@@ -94,7 +94,6 @@ const PR_SVG = '<svg class="pr-ic" viewBox="0 0 16 16" aria-hidden="true"><circl
   '<circle cx="4.5" cy="12.5" r="1.6"/><circle cx="11.5" cy="12.5" r="1.6"/><path d="M4.5 5.1v5.8M11.5 10.9V6.5' +
   'a2 2 0 0 0-2-2H7M8.6 2.9 7 4.5l1.6 1.6"/></svg>';
 // A GitHub pull request shows as a chip: its repo and number, its icon coloured by its state, its title on hover
-// (once gh answered); see hydratePrs()
 function prChip(href, m, cls) {
   const a = h("a", { class: "pr-chip " + (cls || ""), href, "data-pr": m[0], target: "_blank",
     rel: "noopener noreferrer", title: href });
@@ -268,9 +267,6 @@ function md(text) {
   }
   return html.join("");
 }
-
-// cc-servers asks gh for each pull request's state; WebLatexMCP shows the chips without it.
-export function hydratePrs() {}
 
 const CHECK_SVG = '<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
 

@@ -299,6 +299,7 @@ class PaperChat {
   private input: InputQueue | undefined;
   private abort: AbortController | undefined;
   private endpoint: DaemonEndpoint | undefined;
+  private starting: Promise<void> | undefined;
   private sawStateEvents = false;
   /** Close the session once the turn ends (a new agent, model or effort, a new daemon). */
   private restartWhenIdle = false;
@@ -321,7 +322,7 @@ class PaperChat {
       status: this.status,
       live: this.live,
       asks: this.asks.map(({ resolve: _r, full: _f, suggestions: _s, ...a }) => a),
-      mode: meta.mode ?? 'default',
+      mode: meta.mode ?? 'auto',
       ...(this.busySince ? { busySince: this.busySince } : {}),
       ...(model ? { model } : {}),
       ...(effort ? { effort } : {}),
@@ -353,7 +354,14 @@ class PaperChat {
     await this.mgr.appendItems(this.paper, [userItem(text, new Date(), viaVoice)]);
     this.error = undefined;
     const uuid = randomUUID();
-    if (!this.q) await this.start(backend, endpoint);
+    if (!this.q) {
+      if (!this.starting) {
+        this.starting = this.start(backend, endpoint).finally(() => {
+          this.starting = undefined;
+        });
+      }
+      await this.starting;
+    }
     const agentText = compact
       ? text
       : expandSkillInvocation(
@@ -476,6 +484,9 @@ class PaperChat {
             ? 'plan'
             : 'permission';
       const always = suggestionRules(ctx.suggestions);
+      const onAbort = (): void => {
+        ask.resolve({ behavior: 'deny', message: 'The request was cancelled.' });
+      };
       const ask: Ask = {
         id,
         kind,
@@ -488,6 +499,7 @@ class PaperChat {
         ...(ctx.suggestions ? { suggestions: ctx.suggestions } : {}),
         resolve: (p) => {
           if (!this.asks.includes(ask)) return;
+          ctx.signal.removeEventListener('abort', onAbort);
           this.asks = this.asks.filter((a) => a !== ask);
           if (this.status === 'waiting' && this.asks.length === 0) this.status = 'working';
           this.mgr.notifyState(this.paper);
@@ -497,9 +509,8 @@ class PaperChat {
       this.asks.push(ask);
       this.status = 'waiting';
       this.mgr.notifyState(this.paper);
-      ctx.signal.addEventListener('abort', () =>
-        ask.resolve({ behavior: 'deny', message: 'The request was cancelled.' }),
-      );
+      if (ctx.signal.aborted) onAbort();
+      else ctx.signal.addEventListener('abort', onAbort, { once: true });
     });
   }
 
@@ -547,6 +558,13 @@ class PaperChat {
       ask.resolve({ behavior: 'allow', updatedInput: { ...ask.full, answers: a.answers ?? {} } });
       return;
     }
+    let nextMode: string | undefined;
+    if (ask.kind === 'plan') {
+      nextMode = a.mode && a.mode !== 'plan' ? a.mode : 'default';
+      if (!PERMISSION_MODES.includes(nextMode)) {
+        throw new ChatError(`mode must be one of ${PERMISSION_MODES.join(', ')}.`);
+      }
+    }
     ask.resolve({
       behavior: 'allow',
       updatedInput: ask.full,
@@ -554,7 +572,7 @@ class PaperChat {
         ? { updatedPermissions: ask.suggestions }
         : {}),
     });
-    if (ask.kind === 'plan') await this.setMode(a.mode && a.mode !== 'plan' ? a.mode : 'default');
+    if (ask.kind === 'plan' && nextMode) await this.setMode(nextMode);
   }
 
   /** Change the permission mode: kept for the paper, applied to a running session at once. */
@@ -1134,7 +1152,7 @@ export class ChatManager {
     const snapshot = this.chat(paper).snapshot({
       ...(model ? { model } : {}),
       ...(meta.effort ? { effort: meta.effort } : {}),
-      ...(meta.mode ? { mode: meta.mode } : paper === DEV_CHAT ? { mode: 'auto' } : {}),
+      ...(meta.mode ? { mode: meta.mode } : { mode: 'auto' }),
       ...(meta.agent ? { agent: meta.agent } : {}),
     });
     if (meta.sessionId && this.backends.get(snapshot.agent)?.compaction) snapshot.canCompact = true;

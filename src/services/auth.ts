@@ -40,11 +40,15 @@ const HOST_DEFAULTS: Record<string, HostDefaults> = {
   'git.overleaf.com': { tokenEnv: 'OVERLEAF_GIT_TOKEN', username: 'git' },
 };
 
-/**
- * The host's defaults, own keys only: the host comes from a caller-supplied git URL, and a host
- * named `constructor` or `__proto__` read back `Object`/`Object.prototype` from the literal above —
- * whose `tokenEnv` is undefined, so the resolver looked up the env var literally named "undefined".
- */
+/** Control characters that would inject extra fields or terminate a git credential record. */
+const CREDENTIAL_CONTROL_RE = /[\r\n\0]/;
+
+function assertNoCredentialControl(field: 'host' | 'username' | 'token', value: string): void {
+  if (CREDENTIAL_CONTROL_RE.test(value)) {
+    throw new Error(`Refusing to pass ${field} containing CR, LF, or NUL to git credential.`);
+  }
+}
+
 /**
  * The token variables every resolver consults whatever the project: the generic one and each
  * host default. A project's own `tokenEnv` comes on top (`src/proxy/clientEnv.ts`).
@@ -53,6 +57,11 @@ export function standardTokenEnvNames(): string[] {
   return [GENERIC_TOKEN_ENV, ...Object.values(HOST_DEFAULTS).map((d) => d.tokenEnv)];
 }
 
+/**
+ * The host's defaults, own keys only: the host comes from a caller-supplied git URL, and a host
+ * named `constructor` or `__proto__` read back `Object`/`Object.prototype` from the literal above —
+ * whose `tokenEnv` is undefined, so the resolver looked up the env var literally named "undefined".
+ */
 function hostDefaults(host: string | undefined): HostDefaults | undefined {
   return host !== undefined && Object.hasOwn(HOST_DEFAULTS, host) ? HOST_DEFAULTS[host] : undefined;
 }
@@ -80,11 +89,6 @@ export function loadIdentity(env: NodeJS.ProcessEnv = process.env): CommitIdenti
     name: env.WEB_LATEX_MCP_AUTHOR_NAME?.trim() || 'WebLatexMCP',
     email: env.WEB_LATEX_MCP_AUTHOR_EMAIL?.trim() || 'web-latex-mcp@localhost',
   };
-}
-
-/** The list of secret strings to scrub from any output, for this auth config. */
-export function redactionSecrets(auth: AuthConfig): string[] {
-  return auth.token ? [auth.token] : [];
 }
 
 /**
@@ -168,6 +172,9 @@ export class CredentialResolver {
     username: string,
     token: string,
   ): Promise<{ persisted: boolean }> {
+    assertNoCredentialControl('host', host);
+    assertNoCredentialControl('username', username);
+    assertNoCredentialControl('token', token);
     // The keychain is the machine's: a scope stores through the process's resolver, so the token
     // is scrubbed process-wide (and still in this scope, whose `allSecrets` includes the base's).
     if (this.base) return this.base.storeCredential(host, username, token);
@@ -269,6 +276,7 @@ export class CredentialResolver {
   }
 
   private async tokenFromGitCredential(host: string): Promise<string | undefined> {
+    if (CREDENTIAL_CONTROL_RE.test(host)) return undefined;
     try {
       const res = await this.exec('git', ['credential', 'fill'], {
         input: `protocol=https\nhost=${host}\n\n`,

@@ -135,17 +135,65 @@ export async function api(method, path, body, extra) {
   try {
     const r = await fetch(path, opts);
     let data = null;
-    try { data = await r.json(); } catch (e) { data = { error: httpErrorMessage(r.status) }; }
-    if (!r.ok || data.error) throw new Error(data.error || httpErrorMessage(r.status));
+    try { data = await r.json(); } catch { data = null; }
+    if (!r.ok) throw new Error((data && typeof data.error === "string" && data.error) || httpErrorMessage(r.status));
     return data;
   } catch (e) {
-    if (e instanceof DOMException && e.name === "AbortError" && ctrl.signal.reason?.name === "TimeoutError") {
+    if (
+      e instanceof DOMException &&
+      (e.name === "TimeoutError" || (e.name === "AbortError" && ctrl.signal.reason?.name === "TimeoutError"))
+    ) {
       throw new Error("This is taking longer than expected. Please try again.", { cause: e });
     }
     throw e;
   } finally {
     if (timer) clearTimeout(timer);
     if (extra?.signal) extra.signal.removeEventListener("abort", onOuterAbort);
+  }
+}
+
+/**
+ * Read an SSE response body and invoke `onEvent(eventName, dataStr)` for each complete event.
+ * Handles split CRLF (`\r\n`) boundaries and comment keepalives cleanly.
+ * @param {ReadableStreamDefaultReader<Uint8Array>} reader
+ * @param {(event: string, data: string) => void} onEvent
+ * @param {() => boolean} [shouldStop]
+ */
+export async function readSseStream(reader, onEvent, shouldStop) {
+  const decoder = new TextDecoder("utf-8");
+  let buf = "";
+  let trailingCr = false;
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    if (shouldStop && shouldStop()) {
+      reader.cancel().catch(() => {});
+      return;
+    }
+    let chunk = decoder.decode(value, { stream: true });
+    if (trailingCr) {
+      chunk = chunk.startsWith("\n") ? chunk.slice(1) : chunk;
+      trailingCr = false;
+    }
+    if (chunk.endsWith("\r")) {
+      trailingCr = true;
+      chunk = chunk.slice(0, -1) + "\n";
+    }
+    buf = (buf + chunk).replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+    let idx;
+    while ((idx = buf.indexOf("\n\n")) !== -1) {
+      const block = buf.slice(0, idx);
+      buf = buf.slice(idx + 2);
+      let eventName = "message";
+      /** @type {string[]} */
+      const dataLines = [];
+      for (const line of block.split("\n")) {
+        if (!line || line.startsWith(":")) continue;
+        if (line.startsWith("event:")) eventName = line.slice(6).trim();
+        else if (line.startsWith("data:")) dataLines.push(line.slice(5).replace(/^ /, ""));
+      }
+      if (dataLines.length) onEvent(eventName, dataLines.join("\n"));
+    }
   }
 }
 

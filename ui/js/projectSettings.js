@@ -48,13 +48,22 @@ async function saveProjectSettings(/** @type {Event} */ e) {
   if (!activePaper) return;
   const errEl = $("#pset-err"), okEl = $("#pset-ok");
   errEl.textContent = ""; okEl.hidden = true;
-  const timeoutVal = Number((/** @type {HTMLInputElement} */ ($("#pset-timeout")).value || "").trim());
+  const rawTimeout = (/** @type {HTMLInputElement} */ ($("#pset-timeout")).value || "").trim();
+  let timeoutSec = null;
+  if (rawTimeout) {
+    const parsed = Number(rawTimeout);
+    if (!Number.isInteger(parsed) || parsed <= 0) {
+      errEl.textContent = "Timeout must be a positive whole number of seconds.";
+      return;
+    }
+    timeoutSec = parsed;
+  }
   const payload = {
     paper: activePaper,
     rewriteMode: /** @type {HTMLSelectElement} */ ($("#pset-rewrite")).value,
     compiler: /** @type {HTMLSelectElement} */ ($("#pset-compiler")).value || null,
     engine: /** @type {HTMLInputElement} */ ($("#pset-engine")).value.trim() || null,
-    timeoutSec: Number.isFinite(timeoutVal) && timeoutVal > 0 ? timeoutVal : null,
+    timeoutSec,
     branch: /** @type {HTMLInputElement} */ ($("#pset-branch")).value.trim() || null,
     tokenEnv: /** @type {HTMLInputElement} */ ($("#pset-token-env")).value.trim() || null,
     username: /** @type {HTMLInputElement} */ ($("#pset-username")).value.trim() || null,

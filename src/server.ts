@@ -165,6 +165,7 @@ export function createServer(
   registerAddWritingConvention(server, ctx);
   registerListSkills(server, skills, {
     isRegisteredProject: (id) => ctx.projectManager.knownIds().includes(id),
+    getSecrets: () => ctx.credentials?.allSecrets() ?? [],
   });
   registerDoctor(server, ctx);
   registerUpdateServer(server, ctx);

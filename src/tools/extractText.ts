@@ -2,34 +2,19 @@ import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/server';
 import type { AppContext } from '../context.js';
 import { errorResult } from '../lib/errors.js';
-import { quoteId } from '../lib/projectId.js';
-import {
-  assertRegisteredRootExists,
-  describeRootSource,
-  resolveRootFile,
-} from '../lib/rootFile.js';
-import { locateRootPdf } from '../lib/pdfLocate.js';
+import { resolveBuildPdf, resolveLabelsForPdf } from '../lib/pdfLocate.js';
 import { normalizePages, pagesInputSchema } from '../lib/pageSelection.js';
 import { toPosixOut } from '../lib/paths.js';
 import { MAX_TEXT_PAGES, PdfRenderError } from '../services/pdfRender.js';
 import type { TextResult } from '../services/pdfRender.js';
-import { readAuxFloats } from '../lib/auxFloats.js';
 import {
-  resolveLabelPages,
-  pdfLabelPageReader,
-  labelRefusalMessage,
   labelResolutionNote,
   labelPageRangeMessage,
   describeResolvedLabels,
-  LABEL_LOOKUP_MAX,
   MAX_LABELS_PER_CALL,
 } from '../lib/labelPages.js';
 import type { LabelPagePlan } from '../lib/labelPages.js';
-import {
-  locateVariantPdf,
-  resolveVariantBuild,
-  VARIANT_INPUT_DESCRIPTION,
-} from '../lib/variants.js';
+import { VARIANT_INPUT_DESCRIPTION } from '../lib/variants.js';
 import {
   EXTRACT_TEXT_CONTENT_BUDGET,
   planExtractedText,
@@ -209,67 +194,19 @@ export function registerExtractText(server: McpServer, ctx: AppContext): void {
         // about what is being read, not about what is being written. It is bounded by the 30s
         // lock timeout in src/lib/fileLock.ts.
         return await ctx.projectManager.runExclusive(id, async () => {
-          // No recordBaseline: the only FileService reads here find the root (detectRootFile) or
-          // check a registered one is there (assertRegisteredRootExists), and a baseline would
-          // wrongly claim the caller could now base a write on a file it only used to find a PDF.
-          // Same reasoning as render_pages.
-          // A variant is read from its own out/ and nowhere else — as render_pages reads one.
-          const v =
-            variant !== undefined
-              ? await resolveVariantBuild(dir, id, variant, rootFile)
-              : undefined;
-          // A registered root ties the call to one root as an explicit one does (resolveRootFile).
-          const resolved = v
-            ? { rootFile: v.rootFile, source: 'argument' as const }
-            : await resolveRootFile(
-                ctx.files,
-                dir,
-                ctx.projectManager.registeredRootFile(id),
-                rootFile,
-              );
-          const root = resolved.rootFile;
-          // A registered root that is not in the project is refused in its own words (the main
-          // build only — a variant carries its own root): it otherwise read as "No compiled PDF
-          // found … Run compile first", even right after another root compiled.
-          if (!v) await assertRegisteredRootExists(ctx.files, dir, id, resolved);
-          // The ROOT's build PDF — same rule and reason as render_pages (see locateRootPdf).
-          const pdfPath =
-            v && variant !== undefined
-              ? await locateVariantPdf(variant, v)
-              : await locateRootPdf(ctx.config, id, dir, root, {
-                  rootNamed: resolved.source !== 'detected',
-                  readsAux: labels !== undefined,
-                });
-          if (!pdfPath) {
-            throw new Error(
-              `No compiled PDF found for project ${quoteId(id)}${describeRootSource(resolved)}. Run compile first, then extract_text.`,
-            );
-          }
+          const { v, root, pdfPath } = await resolveBuildPdf(ctx, id, dir, {
+            toolName: 'extract_text',
+            rootFile,
+            variant,
+            readsAux: labels !== undefined,
+          });
 
           // Inside the lock for the same reason render_pages resolves labels inside it: the .aux
           // and the PDF must come from the same build, or the page number and the page would be
-          // from different ones. The lock keeps a peer's compile out; locateRootPdf is what makes
-          // them the same ROOT's build.
-          let labelPlan: LabelPagePlan | undefined;
-          if (labels) {
-            // `pdfPath`, as in render_pages: the PDF paired with the .aux, whose timestamps are
-            // compared, so a build that stopped after rewriting the .aux is refused. It must be
-            // the PDF the reader below opens: resolveLabelPages throws otherwise.
-            const aux = await readAuxFloats(dir, root, {
-              max: LABEL_LOOKUP_MAX,
-              shipouts: true,
-              pdfPath,
-              ...(v ? { buildDir: v.paths.out } : {}),
-            });
-            labelPlan = await resolveLabelPages(
-              labels,
-              aux,
-              pdfLabelPageReader(ctx.pdfRenderer, pdfPath),
-            );
-            if (labelPlan.failed.length > 0) {
-              throw new Error(labelRefusalMessage(labelPlan, aux));
-            }
-          }
+          // from different ones.
+          const labelPlan: LabelPagePlan | undefined = labels
+            ? await resolveLabelsForPdf(ctx.pdfRenderer, dir, root, pdfPath, labels, v?.paths.out)
+            : undefined;
           const effectivePages = labelPlan ? labelPlan.pages : pages;
 
           let result: TextResult;

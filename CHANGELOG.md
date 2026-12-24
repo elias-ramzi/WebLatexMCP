@@ -9,7 +9,11 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-24
+
 ### Added
+
+- **Merged assistant & model hover-submenu pill (`#c-model-btn`)** (`ui/index.html`, `ui/app.css`, `ui/js/chat.js`, `src/ui/uiServer.ts`): merged the separate vendor/assistant (`#c-agent-btn`) and model pills into one `#c-model-btn` menu where hovering or navigating a vendor opens its models and effort levels in `#c-pop2` and switching applies `{ agent, model }` / `{ agent, effort }` in a single request.
 
 - **Compact `Sync ▾` header dropdown (inline Auto-sync controls) & `Feedback` button** (`ui/index.html`, `ui/app.css`, `ui/js/app.js`, `ui/js/syncMode.js`, `ui/js/dev.js`): collapsed `Get updates`, `Send updates`, `Auto-sync`, `History`, and `Link code folder` into a single status-tinted `Sync ▾` dropdown with inline Auto-sync toggle, conflict-mode checkmark options, and interval pills directly inside the menu (leaving just `Sync ▾`, `Recompile`, and `Layout ▾` on the right of the header). Repurposed the sidebar footer button (`#dev-btn`) into an always-available **Feedback** dialog that launches `/session-feedback` in chat, copies the command, or opens GitHub Issues (dev mini-chat remains accessible by clicking the `dev` chip in `--dev` mode).
 - **Visual hierarchy, button shape/color differentiation & decluttered PDF header** (`ui/index.html`, `ui/app.css`, `ui/js/dom.js`, `ui/js/viewer.js`, `src/services/viewer.ts`): moved **Download PDF** directly onto the clickable `PDF` header label (`#tx-download`, revealing a download icon and accent pill on hover/focus), tucked Reload / Open in new tab under a compact `⋯` menu (`#tx-more`), hid duplicate title/download/idle status text in the embedded PDF viewer toolbar (`:root[data-embed]`), styled varied button families across all themes (solid `--accent` pill CTAs, semantic blue/emerald/amber/coral sync pills, borderless quiet utility icons, circular send/voice buttons, active sidebar accent wash, elevated composer & tab strips, and sleek borderless viewer controls with a warm comments pill and accent send button).
@@ -40,44 +44,6 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
   - **Mobile/iOS PWA polish, narrow-viewport tabbed mode (`Chat | PDF | LaTeX` ≤768px), single-pane maximize ("Zen"), per-paper layouts, connection resilience (request timeouts, backoff, offline banner, cross-tab `storage` sync), and Remote/iPhone diagnostics** (`hostDetails` LAN/Tailscale/Bonjour tags, bind `problems`, `Revoke all`).
   - **Accessibility & polish**: `<main>` landmark, skip link, keyboard-resizable `#side-rs` (`role="separator"`), global `:focus-visible` ring, `prefers-contrast: more`, CodeMirror `--chat-size` scaling, and `side-w` pre-paint.
   - Deferred Tier 3 (multimodal composer, PDF-region capture & `@file` mentions) to issue #318.
-
-### Fixed
-
-- **Fixed `rewriteMode` option mismatch in Paper Settings:** aligned `#pset-rewrite`, `ui/js/projectSettings.js`, and `src/ui/uiServer.ts` to the backend's `off` / `prose` / `always` enum (previously sent invalid `direct` / `comment` values).
-- **Single merged PDF toolbar** (`ui/index.html`, `ui/app.css`, `ui/js/viewer.js`, `src/services/viewer.ts`): merged the live dot, outline, find, comments pill, send button, page jumper, and zoom controls into the single host `.tx-top` bar alongside `PDF` (hover-to-download), `main.tex ▾`, `⋯`, maximize, and close—hiding the duplicate iframe `#bar` when the host sends `mergedBar: true` (standalone viewer tabs stay unchanged). Added CSS container-query responsive collapsing for narrow panes.
-- **Moved `dev` / `Ready` badges to sidebar footer & removed duplicate `Link code folder` from `Sync ▾`:** placed `#dev`, `#c-badge`, and `#s-version` in a compact bottom-left status strip above `Feedback` and `Settings`, keeping `Sync ▾` strictly for Overleaf sync and history (`Link code folder…` remains in the paper menu `▾` next to the title).
-- **Removed duplicate `Auto-sync` label inside the `Sync ▾` dropdown:** kept `#c-sync-pill` labeled `Sync details…` when idle/off instead of repeating `Auto-sync` under the inline toggle.
-- **Fixed `Sync ▾` and PDF `⋯` dropdown menus not opening & modernized all popover menus:** corrected swapped `source`/`anchor` arguments passed to `menuOpen(el, source, anchor)` in `ui/js/app.js` and `ui/js/viewer.js`, and refreshed `#tx-root-menu`, `#src-menu`, `#tx-more-menu`, `#c-sync-menu`, `#row-menu`, `#set-pop`, `#c-pop`/`#c-pop2`, and `#layout-pop` with frosted card surfaces, layered shadows, clean UI-font rows, accent active states, sleek search inputs, and subtle open/close transitions.
-- **Compact Overleaf-style compile warnings pill:** warnings-only compiles no longer auto-open the full-width `#cx-out` banner. A compact `#cx-warn-btn` pill (`⚠ N`, or `✕ E · ⚠ N` with errors) next to `Compile` toggles the log/warnings drawer on demand (expanding warnings automatically on click). `#cx-out` still auto-opens on compile errors or missing packages.
-- **Web UI failing to load papers after `51152a0`:** `ui/js/app.js` imported `say` instead of `chatSay` from `./chat.js`, throwing a module `SyntaxError` before bootstrapping the sidebar. Fixed the import and added a regression test in `test/unit/ui.test.ts` verifying every static ES module named import in `ui/js/*.js` resolves to an exported symbol.
-- **Redaction, dead fields, hardcoded copy & dev streaming polish:** redacted errors in `handleRemote` (`src/ui/uiServer.ts`), forwarded `path` in `UiServer.state()` for `removePaper`, replaced hardcoded `"Claude"` labels in `ui/js/chat.js` and `ui/js/side.js`, hydrated `src.files` lazily in `openDefault()` so Ctrl+click `\input` works on restored tabs, switched `ui/js/dev.js` mini-chat to `/api/chat/stream` SSE with polling fallback, and fixed the newly-paired device detection in `ui/js/phone.js`.
-
-- **Added a persisted Voice Mode Language selector (`English` / `Français`, default `English`).**
-  Stopped using `navigator.language` for Gemini Live `speech_config.language` and browser
-  `SpeechRecognition` previews (which turned English speech into wrong-language gibberish on
-  non-English browser locales). Switching the language in the voice settings menu (`#v-pop`) saves
-  the choice across sessions and passes it consistently to Gemini Live, browser live captions,
-  `buildVoiceSystemInstruction`, and Mistral Voxtral STT (normalized to ISO-639-1; backend still
-  supports `auto` when omitted).
-
-- **Kept user transcriptions visible in Voice Mode (Gemini Live).** Restarted browser live user captions
-  on `output.audio.stop` and `output.interrupted` (not only on `interaction.status_update: "idle"`),
-  prevented empty/whitespace-only transcript events from wiping client preview text or prematurely
-  setting `hasServerTranscript`, matched late `transcript_id` deltas/stops to their existing turn
-  instead of sealing the active model turn, stopped retry loops on `not-allowed` /
-  `service-not-allowed` speech-recognition errors, accepted `user`/`human` substrings and nested
-  `transcript.text` shapes, and marked `.v-turns` `flex: none` so turns never shrink inside the
-  scrollable transcript box.
-
-- **Updated the iOS app icons, stop button icon, and busted the web tab favicon cache** to show the `#7C5CFF`
-  robot/agent mark instead of the old starburst/creature. Regenerated
-  `ios/WebLatexMCP/Assets.xcassets/AppIcon.appiconset/icon.png` (1024×1024) and
-  `Logo.imageset/logo.png` (264×264) from `ui/icon.svg` via `scripts/build-icons.mjs` (opaque
-  square `#1A1A2E` background), replaced `ICONS.stop` in `ui/js/dom.js` with the robot mark without
-  braces (smooth rendering), updated `ui/manifest.webmanifest` `theme_color` to `#7c5cff`, and
-  appended `?v=2` to the favicon link in `ui/index.html`.
-
-### Added
 
 - **Coding-agent-only web UI (`Antigravity`, `Claude`, `Mistral Vibe`, `Codex`).** Replaced the
   direct Mistral REST API chat backend with the real **Mistral Vibe** coding agent (`vibe-acp` over
@@ -136,50 +102,6 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
   they read code, scripts, and experiment results natively while keeping paper reads, edits, compiles,
   and commits on `web-latex-mcp` tools. Changing the repo restarts the session with a note (once
   idle if a turn is running), and a missing folder falls back to the paper folder with a note.
-
-### Changed
-
-- **Replaced the Claude starburst logo with a minimalist `#7C5CFF` robot/agent mark** in
-  `assets/weblatexmcp-lockup.svg`, `assets/weblatexmcp-lockup-beta.svg`, `ui/icon.svg` (with
-  regenerated `ui/icons/*`), `docs/slides/index.html`, and the rebuilt
-  `docs/slides/WebLatexMCP.pdf` (using a transparent `fill-rule="evenodd"` eye cutout). Generalized
-  generic "Claude" wording to "AI agent" / "your agent" across `manifest.json`, the viewer empty
-  state, `credential_portal` text, docs, slides, and the bundled bibliography skills
-  (`% verified-by-agent:` / `% formatted-by-agent:`, still skipping legacy `*-by-claude:` markers).
-
-- **Batch git staging and link checks; cache agent readiness and pause hidden chat polls.**
-  `GitService.commitContents` now batches `ls-files -s -z` mode probes and `--force-remove` calls with
-  `chunkPathspecs` and hashes objects in bounded batches of 8; `unopenablePaths` runs
-  `leavesProjectThroughLink` checks concurrently (bounded at 8); `ChatManager.agentsState()` caches
-  results for 30 s with in-flight coalescing (`GET /api/doctor` still refreshes); `codex.ts` caches
-  `codex mcp list --json` per `cwd` for 30 s; and `ui/js/chat.js` pauses `/api/chat` polling while
-  the tab is hidden (resuming immediately on `visibilitychange`).
-
-- **Shrink `compile` lock scope, add per-host reference batch pacing, stream UI chat over SSE, and cache daemon guides.**
-  `compile` now releases `runExclusive` immediately after capturing build outputs, `.fls`/`.fdb_latexmk`
-  checks, surfaced PDF copy, and `pageCount`, running log parsing, snippet reads, link checks, and
-  formatting outside the lock; `search_references_batch` paces requests start-to-start per backend
-  host instead of sleeping 1 s unconditionally after every query (keeping failure backoff and all
-  safety caps); the web UI streams incremental `live-delta`, `live-reset`, `items`, and `state`
-  events over `GET /api/chat/stream` with automatic polling fallback; `loadSessionGuides` caches
-  guides and skills by `(dev, ino, size, mtimeNs, ctimeNs)`; and the proxy strips
-  `HEADER_CREDENTIALS`/`HEADER_CLIENT_ENV` from `GET /hold` and connection teardown `DELETE` requests.
-
-- **Shortened all 9 bundled skills (~60–70% smaller)** by removing repetitive prose and boilerplate
-  while keeping every repo-specific contract, safety gate, `allowed-tools` list, and `/review-paper`
-  ledger schema intact. Also fixed two stale notes: `summarize-paper` no longer claims `commit`
-  uses `git add -A`, and `session-feedback` no longer references the removed `workspaceLocal` field.
-
-- Softened the citation verification claim in `README.md` to say citations can be checked across
-  arXiv, Crossref, and OpenAlex to help reduce hallucinations (instead of "never hallucinated").
-
-### Removed
-
-- **DBLP backend.** Removed `DblpService` (`src/services/dblp.ts`), the `dblp` source id, bare DBLP
-  key parsing, and `dblp.org` URL handling now that DBLP sits behind an anti-bot proof-of-work wall.
-  `search_references` defaults to Crossref → OpenAlex.
-
-### Added
 
 - **Web UI skills for every agent.** Bundled skills are loaded immediately in `/api/commands`
   (before any agent turn), displayed as clickable **Skills** quick-action chips on empty paper
@@ -246,7 +168,267 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
   low / medium / high / xhigh / max for Mistral, sent to the API as `reasoning_effort` for the
   reasoning-capable models.
 
+- **`WEB_LATEX_MCP_MAX_PARALLEL_BUILDS`** (default 2): how many compiles and PDF reads
+  (`render_pages`, `extract_text`, `pdf_geometry`) one server runs at once. The rest wait their
+  turn, so several sessions compiling together on the shared server no longer each add a TeX run
+  and a PDF in memory at the same time.
+
+- **Docs for the shared server** (milestone 6 of `docs/design/shared-server.md`): a new
+  [shared server](docs/install/shared-server.md) install page with launchd and systemd units, a
+  Windows Task Scheduler entry (unverified) and a direct-HTTP setup for Claude Code
+  (`headersHelper`); a per-session vs server-wide settings table in `docs/configuration.md`;
+  `docs/CONCURRENCY.md` on sessions as connections. `web-latex-mcp daemon headers` prints the
+  headers a direct HTTP client needs. A config that still lists `WEB_LATEX_MCP_PROJECTS` is served
+  in-process, as before, instead of losing its projects to the shared server, which does not read
+  that list; `server_info` names `import-env-projects` as the way onto the shared server.
+- **`web-latex-mcp serve`: one shared server for every session** (milestone 4 of
+  `docs/design/shared-server.md`, preview). It serves MCP over Streamable HTTP on `127.0.0.1`,
+  guarded by a bearer token in `<workspace>/.daemon/daemon.json` (`0600`) and by Host and Origin
+  checks, with one session scope per connection: each session keeps its own id, changes and file
+  baselines. A duplicate session id gets a `-2` suffix; a session closes on `DELETE`, or once idle
+  without a client; the daemon exits after 30 minutes with no session unless `--keep-alive`.
+  `WEB_LATEX_MCP_PORT` or `--port` fixes the port. The writing guide and skills are read for each
+  new session. `server_info` now reports `mode` and `sessionId`. Clients still start the stdio
+  server by default.
+- **Liveness by open scope** (milestone 3 of `docs/design/shared-server.md`). A session record
+  written by a session scope now carries its process's nonce; another session in the same process
+  reads it live exactly while that scope is open, whatever its heartbeat, and dead once it closes.
+  Records from other processes, and from older versions, are judged by pid and heartbeat as
+  before.
+- **Session scopes over shared services** (milestone 2 of `docs/design/shared-server.md`).
+  `createContext` is now `createSharedServices` (one per process: lock table, registry, git,
+  compiler, viewer, comments, reference backends) plus `createSessionContext` (one per session:
+  project manager, file service with its revision baselines, session registry, shadows, shelves and
+  a memory-only credential overlay). stdio runs one scope, so nothing changes for users; it is the
+  groundwork for one server shared by every session.
+- **`web-latex-mcp migrate-workspace <folder>`** moves an older version's `.web_latex_mcp/` folder —
+  clones, compiled PDFs, session state and registered projects — into the workspace in use. It checks
+  everything before moving anything and moves nothing when a name is taken, a session is live, or the
+  folder holds something that is not the server's; it can be re-run after an interruption.
+  `list_projects`, `server_info` and the server's startup log name such a folder, with the command,
+  while it still registers projects.
+- **`web-latex-mcp import-env-projects`** registers the projects in `WEB_LATEX_MCP_PROJECTS` in the
+  workspace's project list, applying every check `register_project` applies (a credential in a URL
+  is removed before it is saved) and never overwriting a project registered differently.
+
+### Changed
+
+- **Default approval mode set to `auto` & `Context` label restored** (`src/ui/chatEngine.ts`, `src/ui/agents/*.ts`, `ui/js/chat.js`, `ui/index.html`, `ui/app.css`): changed the default approval/permission mode from `default` (Manual) to `auto` for papers without a saved mode, restored the `Context` label on `#c-ctx-btn` (replacing `Memory` / `Conversation length`), and removed the redundant PDF maximize/close buttons from the PDF header (controlled via Layout).
+- **v1.0.0 refactoring & documentation refresh** (`src/`, `ui/`, `docs/`, `.github/`): factorized shared HTTP/DOI/challenge helpers in `src/services/referenceBackend.ts`, `resolveBuildPdf`/`resolveLabelsForPdf` in `src/lib/pdfLocate.ts`, `pidAlive`/`readBootStamp` in `src/lib/bootIdentity.ts`, `writeAtomic` reuse in `sharedCommentStore.ts` and `syncMode.ts`, `writeFileAtomicSync` in `projectRegistry.ts`, `readSseStream` in `ui/js/dom.js`, `projectPdfRect` in `viewer.ts`, `jobName` in `compiler.ts`, SyncTeX header parsing in `synctexReader.ts`, `abortInProgress`/`commitArgs` in `gitService.ts`, and `admitSession`/`createConfiguredScope` in `daemon.ts`; removed unused `redactionSecrets`, `CommentInput`, `AGENT_CONFLICT_MODES`, and `hydratePrs`; compacted `docs/tools.md` (817 KB → 164 KB, added `open_ui` & `search_arxiv`, removed stale DBLP references), updated `docs/ui.md`, `docs/configuration.md` (4 missing env vars), `docs/versioning.md`, `README.md`, and `.github/` links/templates (`dev` target branch, all 4 version manifests + `package-lock.json`).
+
+- **Replaced the Claude starburst logo with a minimalist `#7C5CFF` robot/agent mark** in
+  `assets/weblatexmcp-lockup.svg`, `assets/weblatexmcp-lockup-beta.svg`, `ui/icon.svg` (with
+  regenerated `ui/icons/*`), `docs/slides/index.html`, and the rebuilt
+  `docs/slides/WebLatexMCP.pdf` (using a transparent `fill-rule="evenodd"` eye cutout). Generalized
+  generic "Claude" wording to "AI agent" / "your agent" across `manifest.json`, the viewer empty
+  state, `credential_portal` text, docs, slides, and the bundled bibliography skills
+  (`% verified-by-agent:` / `% formatted-by-agent:`, still skipping legacy `*-by-claude:` markers).
+
+- **Batch git staging and link checks; cache agent readiness and pause hidden chat polls.**
+  `GitService.commitContents` now batches `ls-files -s -z` mode probes and `--force-remove` calls with
+  `chunkPathspecs` and hashes objects in bounded batches of 8; `unopenablePaths` runs
+  `leavesProjectThroughLink` checks concurrently (bounded at 8); `ChatManager.agentsState()` caches
+  results for 30 s with in-flight coalescing (`GET /api/doctor` still refreshes); `codex.ts` caches
+  `codex mcp list --json` per `cwd` for 30 s; and `ui/js/chat.js` pauses `/api/chat` polling while
+  the tab is hidden (resuming immediately on `visibilitychange`).
+
+- **Shrink `compile` lock scope, add per-host reference batch pacing, stream UI chat over SSE, and cache daemon guides.**
+  `compile` now releases `runExclusive` immediately after capturing build outputs, `.fls`/`.fdb_latexmk`
+  checks, surfaced PDF copy, and `pageCount`, running log parsing, snippet reads, link checks, and
+  formatting outside the lock; `search_references_batch` paces requests start-to-start per backend
+  host instead of sleeping 1 s unconditionally after every query (keeping failure backoff and all
+  safety caps); the web UI streams incremental `live-delta`, `live-reset`, `items`, and `state`
+  events over `GET /api/chat/stream` with automatic polling fallback; `loadSessionGuides` caches
+  guides and skills by `(dev, ino, size, mtimeNs, ctimeNs)`; and the proxy strips
+  `HEADER_CREDENTIALS`/`HEADER_CLIENT_ENV` from `GET /hold` and connection teardown `DELETE` requests.
+
+- **Shortened all 9 bundled skills (~60–70% smaller)** by removing repetitive prose and boilerplate
+  while keeping every repo-specific contract, safety gate, `allowed-tools` list, and `/review-paper`
+  ledger schema intact. Also fixed two stale notes: `summarize-paper` no longer claims `commit`
+  uses `git add -A`, and `session-feedback` no longer references the removed `workspaceLocal` field.
+
+- Softened the citation verification claim in `README.md` to say citations can be checked across
+  arXiv, Crossref, and OpenAlex to help reduce hallucinations (instead of "never hallucinated").
+
+- **Lower polling, I/O, PDF-parse, and cold-start overhead across the UI, daemon, and core tools.**
+  Coalesce concurrent `list_projects` calls in `UiServer`, raise its cache TTL from 2 s to 15 s, and
+  pause `/api/state` polling while the browser tab is hidden; cache `registry.json` reads by
+  `(ino, size, mtimeNs, ctimeNs)` and cache the daemon token SHA-256 digest in `requestGuard`; use a
+  keep-alive `http.Agent` in `ViewerProxy` and skip reading bodies on `GET`/`HEAD`; memoize
+  `ChatStore.ensureDir()` (with `ENOENT` retry) and skip redundant `read_file` calls in
+  `SourceFiles.saveNow()` when the followed stat matches the base revision; run `agentsState()` after
+  opening the browser in `web-latex-mcp ui`; add index-only `ShadowStore.changedPaths()` for peer
+  refusal guards; cache up to 2 parsed `PdfjsDocument` handles per `PdfRenderer` instance (refcount
+  and stat-keyed); unwrap `.log` text once in `refusedShellCommands`; parallelize `SKILL.md` reads
+  in `loadSkills`; add an ASCII fast path in `quoteLocate.sourceWords`; and skip reading full chat
+  history when a backend resumes by `sessionId`.
+
+- **CI runs the test suite on macOS in three shards instead of two.** macOS runners for this repo
+  are capped at roughly 2-3 concurrent, so when two PRs push at once the fourth macOS job queued
+  for 10+ minutes and was cancelled mid-queue (seen on #295). Three shards fit the available
+  concurrency, so the leg finishes in one parallel wave at the same total runner time. The
+  `Test (macos-latest, shard n/2)` required contexts on `dev` become `shard n/3`.
+- **An overlay compile starts from the main build instead of from nothing.** Each what-if used to
+  converge the whole document from an empty directory; the main build's auxiliary files and latexmk's
+  state are now copied in first, so only what the overlay changed is rebuilt: on a 24-page paper,
+  one engine pass instead of four for a one-word overlay, with the same result. An overlay that fails
+  from that start is built again from nothing before its errors are reported, and `clean: true` still
+  builds from nothing.
+- **`push` reaches the remote twice instead of five times** (one fetch, one push). Against Overleaf
+  each trip is over a second, and pushes took about 6 s. It fetched again for each of two rebases; it now rebases
+  onto what it fetched, and a commit landing in between is still caught by the push itself and
+  retried, up to 3 rounds. `project_sync` with `mode: "rebase"` saves its second fetch too.
+- **The shared server's log stamps each line with its time.** Every line of
+  `<workspace>/.daemon/daemon.log` now starts with its UTC time, as in
+  `2026-11-27T16:00:12.552Z [web-latex-mcp] session "session-1a2b3c4d" closed (idle)`, so it lines
+  up with Claude Code's own MCP logs; before, when a session opened or closed could only be
+  guessed.
+
+- **MCP protocol revision 2026-07-28, on MCP TypeScript SDK v2 (#288).** The server moves from
+  `@modelcontextprotocol/sdk` 1.x (whose support ends in 2027 and which will never speak the new
+  revision) to the v2 packages (`@modelcontextprotocol/server`, `/client`, `/node` 2.4), and serves
+  both protocol eras from one set of tools: Claude Code now negotiates 2026-07-28 with it instead
+  of falling back, and every 2025-era client is served as before.
+  - **In-process** (`--standalone`), stdio is served by the SDK's `serveStdio`, which answers each
+    client in the era it opens with.
+  - **Through the shared server**, a 2026 client has no session id, so the proxy now names its
+    connection on every request (`X-Web-Latex-Mcp-Connection`, a random id per proxy), holds
+    `GET /hold` open while it runs, and ends the session with a `DELETE` when the client goes. The
+    daemon serves those requests one by one in that connection's session, which keeps its id (and
+    with it the ownership of its edits) even if it idles out and reopens. A proxy of an older build
+    gets an error its client falls back from.
+  - Claude Desktop compatibility (no `outputSchema` for `claude-ai`) and the dialect-free schemas
+    are now decided when the server is built for its client, in both eras. The SDK now stamps JSON
+    Schema 2020-12 rather than draft-07; the stamp is still removed, so validators of either
+    dialect accept every schema.
+  - The stdio transport refuses a single message from the client over 10 MiB and closes the
+    connection (new since SDK 1.30). A `--standalone` server says so on stderr instead of exiting
+    silently. Through the shared daemon, a request over 4 MB is refused with an error, as before.
+    No `write_file` or `push` resolution comes near either cap.
+- **Smaller instructions, and the rules that matter survive a client's cut.** The MCP `instructions`
+  went from about 52,000 characters to about 9,600. Claude Code keeps only about the first 4,000,
+  which used to drop half the bibliography rules, the PDF-comment loop and every convention added
+  with `add_writing_convention`. They now open with a short block of the rules every session needs,
+  then the project-specific conventions, then the writing guide; the 42,000-character concurrency
+  guide is no longer inlined (the tools enforce it) and stays the `guide://latex/concurrency`
+  resource.
+- **`compile` and `render_pages` results are smaller.** Claude Code hands the model a tool's
+  `structuredContent` as JSON, so every empty field was paid for on every call. `compile` leaves out
+  `errors`, `warnings`, `missingPackages` when empty and `errorsOmittedByCap`,
+  `warningsOmittedByCap`, `warningsOmitted`, `omittedSnippetLocations`, `lockWaitSec` when 0 (each
+  field's schema says absent means `[]`/`0`), and no longer sends `pdfUrl`, which repeated `pdfPath`
+  (the text still carries the link). `render_pages` drops `outDir` and each page's `bytes`, sends
+  `clamped` and `inlined` only when they say something (`true`/`false`), `skippedPages` only when
+  non-empty, and a one-line label provenance note instead of a paragraph.
+- **`render_pages` is for visual questions.** Its description and the instructions now say what an
+  image costs (up to ~1,600 tokens) and send text questions to `extract_text` / `locate_text`;
+  `maxEdgePx: 800` is named as the cheap layout glance.
+- **`compile`'s `logTail` is shorter.** A run of one repeated line (a font substitution reported a
+  dozen times) is folded into one marked `(×N)`, and a warning removed by `warningsFilter` takes its
+  `l.<n>` context line with it instead of leaving a column of bare `l.55`, `l.92`.
+
+- **One shared server for every session, by default** (milestone 5 of
+  `docs/design/shared-server.md`). `web-latex-mcp` is now a small stdio proxy: it finds the
+  workspace's shared server (`web-latex-mcp serve`), starts it in the background when none answers,
+  and relays the session to it, so several Claude sessions use one process instead of one each.
+  Client configs do not change. Each session keeps its own id, changes and file baselines; git
+  tokens from the client's environment go with that session only and never into the shared
+  server's environment. A different build replaces an idle shared server, or a busy one once its
+  sessions end; if the shared server dies, the proxy restarts it once and keeps the session id.
+  When it cannot run, the session is served in-process as before (`server_info` says why).
+  `--standalone` or `WEB_LATEX_MCP_STANDALONE=1` keeps one in-process server per session.
+  `web-latex-mcp daemon status|stop|restart` manages the shared server.
+- **One workspace for every project.** With `WEB_LATEX_MCP_WORKSPACE` unset, clones and the project
+  list now always live in `~/.web-latex-mcp/projects`, wherever your MCP client starts. A server
+  started inside a git repository no longer keeps its own `<repo>/.web_latex_mcp/` (workspace-local
+  mode), so a project registered from one repository is visible from every other. `compile` now
+  surfaces each project's PDF at `<workspace>/<project>.pdf` in every setup. This is the first step
+  towards one server shared by every session (`docs/design/shared-server.md`).
+- **`WEB_LATEX_MCP_WORKSPACE=cwd` is refused at startup**, with a message naming what to set instead
+  and the command that moves the old clones.
+- `server_info` no longer reports `workspaceLocal` or `workspaceExcludePattern`, and the server no
+  longer adds `.web_latex_mcp/` to the host repository's `.git/info/exclude`.
+- **`/review-paper` writes a calibration record after each run (#218).** The record is
+  `paper-review.local/<run>/calibration.md` plus one row in `paper-review.local/calibration-runs.md`.
+  It holds verdict counts, the REJECTED rate, and per seat the findings raised, survived and
+  unique-and-survived, plus each agent's tokens and wall time. It contains counts and model names
+  only, so it can be pasted into #218 without sharing the paper. To make those counts possible, the
+  triage ledger now has lettered source IDs, one verdict word per row, and a `Final ID` column (`—`
+  for a row that did not reach the final review). The triage rules and the panel are unchanged until
+  about five runs exist.
+
+- **Development tooling: `/pr-review` replaces `/implement`, `/implement-issue` and `/review`.** The
+  new command runs a multi-round PR review: `pr-reviewer` agents each review through one lens
+  (correctness, contracts, integration, design, docs, security; how many depends on the effort
+  level), findings are verified, and with `--fix` they are fixed between rounds and the local gate is
+  re-run, closing with a completeness review. The `implementer` and `plan-verifier` agents, the
+  `review-round` workflow script, its tests and its ESLint block are removed. None of this ships in
+  the plugin.
+
+- **The CHANGELOG check no longer fails Dependabot's PRs.** It skips them by author and reads a
+  PR's labels live rather than from the event, which raced Dependabot's labelling and left the
+  check red under one name while a second run of it passed.
+
+- **`npm run format:check` skips the workspace-local `.web_latex_mcp` folder.** Files the server
+  writes there (clones, paper-review reports) are git-excluded but made the local check fail.
+
+- **The test suite no longer reads your own `~/.web-latex-mcp` registry (#292).** Two config tests
+  failed on any machine with registered projects, and passed only on CI, whose runners have none.
+  Tests now load the config through `test/helpers/hermeticConfig.ts`, which answers the home
+  workspace as an empty registry and still reads any workspace a test names.
+
+- **`CLAUDE.md` is about a third of its former size.** The contributor guide keeps every rule and
+  the function, constant or file that enforces it, grouped under topic headings; the history and
+  rationale it repeated now live only in the named files' JSDoc and tests.
+
+### Removed
+
+- **DBLP backend.** Removed `DblpService` (`src/services/dblp.ts`), the `dblp` source id, bare DBLP
+  key parsing, and `dblp.org` URL handling now that DBLP sits behind an anti-bot proof-of-work wall.
+  `search_references` defaults to Crossref → OpenAlex.
+
 ### Fixed
+
+- **v1.0.0 full-codebase audit fixes (daemon, proxy, Git/files, viewer, MCP tools, and Web UI)**:
+  - **Web UI ↔ MCP contracts:** fixed `search_files` (`pattern`/`caseInsensitive`), `add_citation` (`key`, DOI-less arXiv hits disabled), `search_references`/`search_arxiv` (`maxResults`), `check_citations` (`undefinedCitations`/`uncitedEntries`/`duplicateKeys`/`incompleteEntries`), `refs.js` (`authors` array + clipboard fallback), Git drawer (`untracked`/`sessionChanges`/`activeSessions`), `shelve`/`unshelve` (`paths`/`id`), and `set_compile_defaults` (`defaults`, `clear: true`, reading stored defaults).
+  - **Web UI reliability & lint:** fixed `api()` throwing on HTTP 200 `/api/chat` error snapshots, `TimeoutError` handling, Gemini Live `answer_permission` (`'auto'` instead of `'bypassPermissions'`, validated before resolve), `mistral.ts` `stdin` error handler & request timeout, `codex.ts` `getServerVersion()`, `PaperChat.send()` concurrent startup race & abort listener leak, `ApiKeyStore.load()` latch, `interactiveSync` unhandled rejections, `voice.js` `stopCallTimer()` on error, `projectsCache` stale-write guard, `readJson()` draining on 413/415, and the two `no-empty` ESLint errors in `ui/js/dev.js`.
+  - **Viewer & PDF:** fixed `.wlm-outline` CSS collision in `documentHtml` (renamed to `.wlm-block-outline`), disabled shared-comment buttons stuck after failed POSTs, disappearing cards when all rects are bogus, `pagerendered`/poll destroying active drags, unhandled `sendPdf` stream errors, malformed percent-encoding returning 500 instead of 400, missing validation/length caps on PDF `addComment`, unbounded vertical card drag, unfiltered `textSelectionRects` fallback, unnormalized `surface`, prototype-safe `styles[raw.fontName]` lookup in `pdfRender.ts`, deprecated `unescape()`, polling while hidden, and wrapped `sharedCommentStore` writes in `pm.runExclusive`.
+  - **Git, files, shadows, locking & daemon:** rejected CR/LF/NUL in `git credential approve`/`fill`, fixed `openSession` scope leak and `connectionSessionIds` `DELETE` race, guarded `/hold` keep-alive writes, cleared `stopDeadline` timer, prevented relay unhandled rejections & hold leak on startup, re-stripped trailing `[-.]` after `parseSessionId` truncation, tightened `parseViewerPort`, guarded `headersSent` in `credentialPortal.ts`, guarded `null`/array entries in `workspaceMigration.ts`, fixed `commitContents` path normalization, leading-`-` branch/base checks & `landBranch` restore, `-z` git path parsing, non-`ENOENT` error swallowing in `fileService.ts`/`shadowStore.ts`/`gitService.ts`, `peerEntries` shape validation, `settle` empty writes, `walk` root realpath cycle seeding, `setDefaultProject` `fromRegistry`, `setRootFile` URL credential stripping, and `TaskStore.finish()` post-close timer.
+  - **MCP tools & escaping:** fixed `GATES.add_asset` reading `sourcePath`, wired secret redaction & `quoteId` in `list_skills`, fixed inaccurate OpenAlex BibTeX wording in `src/lib/bib.ts`, and quoted ids/paths across config tools, `bib.ts`, `shelfStore.ts`, `shadowStore.ts`, `syncState.ts`, `commitScope.ts`, `daemonFiles.ts`, `discovery.ts`, `clientSetup.ts`, and `gitService.ts`.
+
+- **Fixed `rewriteMode` option mismatch in Paper Settings:** aligned `#pset-rewrite`, `ui/js/projectSettings.js`, and `src/ui/uiServer.ts` to the backend's `off` / `prose` / `always` enum (previously sent invalid `direct` / `comment` values).
+- **Single merged PDF toolbar** (`ui/index.html`, `ui/app.css`, `ui/js/viewer.js`, `src/services/viewer.ts`): merged the live dot, outline, find, comments pill, send button, page jumper, and zoom controls into the single host `.tx-top` bar alongside `PDF` (hover-to-download), `main.tex ▾`, `⋯`, maximize, and close—hiding the duplicate iframe `#bar` when the host sends `mergedBar: true` (standalone viewer tabs stay unchanged). Added CSS container-query responsive collapsing for narrow panes.
+- **Moved `dev` / `Ready` badges to sidebar footer & removed duplicate `Link code folder` from `Sync ▾`:** placed `#dev`, `#c-badge`, and `#s-version` in a compact bottom-left status strip above `Feedback` and `Settings`, keeping `Sync ▾` strictly for Overleaf sync and history (`Link code folder…` remains in the paper menu `▾` next to the title).
+- **Removed duplicate `Auto-sync` label inside the `Sync ▾` dropdown:** kept `#c-sync-pill` labeled `Sync details…` when idle/off instead of repeating `Auto-sync` under the inline toggle.
+- **Fixed `Sync ▾` and PDF `⋯` dropdown menus not opening & modernized all popover menus:** corrected swapped `source`/`anchor` arguments passed to `menuOpen(el, source, anchor)` in `ui/js/app.js` and `ui/js/viewer.js`, and refreshed `#tx-root-menu`, `#src-menu`, `#tx-more-menu`, `#c-sync-menu`, `#row-menu`, `#set-pop`, `#c-pop`/`#c-pop2`, and `#layout-pop` with frosted card surfaces, layered shadows, clean UI-font rows, accent active states, sleek search inputs, and subtle open/close transitions.
+- **Compact Overleaf-style compile warnings pill:** warnings-only compiles no longer auto-open the full-width `#cx-out` banner. A compact `#cx-warn-btn` pill (`⚠ N`, or `✕ E · ⚠ N` with errors) next to `Compile` toggles the log/warnings drawer on demand (expanding warnings automatically on click). `#cx-out` still auto-opens on compile errors or missing packages.
+- **Web UI failing to load papers after `51152a0`:** `ui/js/app.js` imported `say` instead of `chatSay` from `./chat.js`, throwing a module `SyntaxError` before bootstrapping the sidebar. Fixed the import and added a regression test in `test/unit/ui.test.ts` verifying every static ES module named import in `ui/js/*.js` resolves to an exported symbol.
+- **Redaction, dead fields, hardcoded copy & dev streaming polish:** redacted errors in `handleRemote` (`src/ui/uiServer.ts`), forwarded `path` in `UiServer.state()` for `removePaper`, replaced hardcoded `"Claude"` labels in `ui/js/chat.js` and `ui/js/side.js`, hydrated `src.files` lazily in `openDefault()` so Ctrl+click `\input` works on restored tabs, switched `ui/js/dev.js` mini-chat to `/api/chat/stream` SSE with polling fallback, and fixed the newly-paired device detection in `ui/js/phone.js`.
+
+- **Added a persisted Voice Mode Language selector (`English` / `Français`, default `English`).**
+  Stopped using `navigator.language` for Gemini Live `speech_config.language` and browser
+  `SpeechRecognition` previews (which turned English speech into wrong-language gibberish on
+  non-English browser locales). Switching the language in the voice settings menu (`#v-pop`) saves
+  the choice across sessions and passes it consistently to Gemini Live, browser live captions,
+  `buildVoiceSystemInstruction`, and Mistral Voxtral STT (normalized to ISO-639-1; backend still
+  supports `auto` when omitted).
+
+- **Kept user transcriptions visible in Voice Mode (Gemini Live).** Restarted browser live user captions
+  on `output.audio.stop` and `output.interrupted` (not only on `interaction.status_update: "idle"`),
+  prevented empty/whitespace-only transcript events from wiping client preview text or prematurely
+  setting `hasServerTranscript`, matched late `transcript_id` deltas/stops to their existing turn
+  instead of sealing the active model turn, stopped retry loops on `not-allowed` /
+  `service-not-allowed` speech-recognition errors, accepted `user`/`human` substrings and nested
+  `transcript.text` shapes, and marked `.v-turns` `flex: none` so turns never shrink inside the
+  scrollable transcript box.
+
+- **Updated the iOS app icons, stop button icon, and busted the web tab favicon cache** to show the `#7C5CFF`
+  robot/agent mark instead of the old starburst/creature. Regenerated
+  `ios/WebLatexMCP/Assets.xcassets/AppIcon.appiconset/icon.png` (1024×1024) and
+  `Logo.imageset/logo.png` (264×264) from `ui/icon.svg` via `scripts/build-icons.mjs` (opaque
+  square `#1A1A2E` background), replaced `ICONS.stop` in `ui/js/dom.js` with the robot mark without
+  braces (smooth rendering), updated `ui/manifest.webmanifest` `theme_color` to `#7c5cff`, and
+  appended `?v=2` to the favicon link in `ui/index.html`.
 
 - **The web UI opens faster, above all over a tunnel.** Its scripts and the viewer's pdf.js
   (about 4 MB) were sent again on every opening: pdf.js `no-store`, nothing compressed, no ETag.
@@ -519,8 +701,6 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
 - **`pages` takes a single number** (`pages: 2`) as well as an array in `render_pages`,
   `extract_text` and `pdf_geometry`.
 
-### Fixed
-
 - **`update_server` no longer promises that the extension restarts on the new version.** After
   the install prompt, its advice and the install docs now say to check with `server_info`. If the
   old version still runs, quit and reopen Claude Desktop. If the token or workspace settings were
@@ -653,6 +833,15 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
 - **The web UI shows every link of a paragraph.** Only the links on its first line were links; those on
   the lines after it showed as plain text.
 
+- **`viewer` reports a port it cannot bind as an error.** With `WEB_LATEX_MCP_VIEWER_PORT` naming a
+  port another process held, the tool answered with plain text and no `isError`; since `viewer`
+  declares an output schema, the MCP client rejected that reply (`-32602`, no structured content)
+  and the remedy never reached it. The reply is now a tool error that names the port and says to
+  pick another or unset the variable.
+
+- A project registered with `tokenEnv` naming an inherited object key (`toString`, `constructor`)
+  no longer crashes credential lookup.
+
 ### Security
 
 - **The viewer refuses requests that do not come from a loopback address.** A `Host` other than
@@ -663,195 +852,6 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
 - **The `credential_portal` page answers only requests that name it in `Host`**
   (`127.0.0.1:<port>` or `localhost:<port>`), which stops a web page from reaching it through DNS
   rebinding, and refuses a POST from another site, so a page cannot submit a token.
-
-### Changed
-
-- **Lower polling, I/O, PDF-parse, and cold-start overhead across the UI, daemon, and core tools.**
-  Coalesce concurrent `list_projects` calls in `UiServer`, raise its cache TTL from 2 s to 15 s, and
-  pause `/api/state` polling while the browser tab is hidden; cache `registry.json` reads by
-  `(ino, size, mtimeNs, ctimeNs)` and cache the daemon token SHA-256 digest in `requestGuard`; use a
-  keep-alive `http.Agent` in `ViewerProxy` and skip reading bodies on `GET`/`HEAD`; memoize
-  `ChatStore.ensureDir()` (with `ENOENT` retry) and skip redundant `read_file` calls in
-  `SourceFiles.saveNow()` when the followed stat matches the base revision; run `agentsState()` after
-  opening the browser in `web-latex-mcp ui`; add index-only `ShadowStore.changedPaths()` for peer
-  refusal guards; cache up to 2 parsed `PdfjsDocument` handles per `PdfRenderer` instance (refcount
-  and stat-keyed); unwrap `.log` text once in `refusedShellCommands`; parallelize `SKILL.md` reads
-  in `loadSkills`; add an ASCII fast path in `quoteLocate.sourceWords`; and skip reading full chat
-  history when a backend resumes by `sessionId`.
-
-- **CI runs the test suite on macOS in three shards instead of two.** macOS runners for this repo
-  are capped at roughly 2-3 concurrent, so when two PRs push at once the fourth macOS job queued
-  for 10+ minutes and was cancelled mid-queue (seen on #295). Three shards fit the available
-  concurrency, so the leg finishes in one parallel wave at the same total runner time. The
-  `Test (macos-latest, shard n/2)` required contexts on `dev` become `shard n/3`.
-- **An overlay compile starts from the main build instead of from nothing.** Each what-if used to
-  converge the whole document from an empty directory; the main build's auxiliary files and latexmk's
-  state are now copied in first, so only what the overlay changed is rebuilt: on a 24-page paper,
-  one engine pass instead of four for a one-word overlay, with the same result. An overlay that fails
-  from that start is built again from nothing before its errors are reported, and `clean: true` still
-  builds from nothing.
-- **`push` reaches the remote twice instead of five times** (one fetch, one push). Against Overleaf
-  each trip is over a second, and pushes took about 6 s. It fetched again for each of two rebases; it now rebases
-  onto what it fetched, and a commit landing in between is still caught by the push itself and
-  retried, up to 3 rounds. `project_sync` with `mode: "rebase"` saves its second fetch too.
-- **The shared server's log stamps each line with its time.** Every line of
-  `<workspace>/.daemon/daemon.log` now starts with its UTC time, as in
-  `2026-11-27T16:00:12.552Z [web-latex-mcp] session "session-1a2b3c4d" closed (idle)`, so it lines
-  up with Claude Code's own MCP logs; before, when a session opened or closed could only be
-  guessed.
-
-- **MCP protocol revision 2026-07-28, on MCP TypeScript SDK v2 (#288).** The server moves from
-  `@modelcontextprotocol/sdk` 1.x (whose support ends in 2027 and which will never speak the new
-  revision) to the v2 packages (`@modelcontextprotocol/server`, `/client`, `/node` 2.4), and serves
-  both protocol eras from one set of tools: Claude Code now negotiates 2026-07-28 with it instead
-  of falling back, and every 2025-era client is served as before.
-  - **In-process** (`--standalone`), stdio is served by the SDK's `serveStdio`, which answers each
-    client in the era it opens with.
-  - **Through the shared server**, a 2026 client has no session id, so the proxy now names its
-    connection on every request (`X-Web-Latex-Mcp-Connection`, a random id per proxy), holds
-    `GET /hold` open while it runs, and ends the session with a `DELETE` when the client goes. The
-    daemon serves those requests one by one in that connection's session, which keeps its id (and
-    with it the ownership of its edits) even if it idles out and reopens. A proxy of an older build
-    gets an error its client falls back from.
-  - Claude Desktop compatibility (no `outputSchema` for `claude-ai`) and the dialect-free schemas
-    are now decided when the server is built for its client, in both eras. The SDK now stamps JSON
-    Schema 2020-12 rather than draft-07; the stamp is still removed, so validators of either
-    dialect accept every schema.
-  - The stdio transport refuses a single message from the client over 10 MiB and closes the
-    connection (new since SDK 1.30). A `--standalone` server says so on stderr instead of exiting
-    silently. Through the shared daemon, a request over 4 MB is refused with an error, as before.
-    No `write_file` or `push` resolution comes near either cap.
-- **Smaller instructions, and the rules that matter survive a client's cut.** The MCP `instructions`
-  went from about 52,000 characters to about 9,600. Claude Code keeps only about the first 4,000,
-  which used to drop half the bibliography rules, the PDF-comment loop and every convention added
-  with `add_writing_convention`. They now open with a short block of the rules every session needs,
-  then the project-specific conventions, then the writing guide; the 42,000-character concurrency
-  guide is no longer inlined (the tools enforce it) and stays the `guide://latex/concurrency`
-  resource.
-- **`compile` and `render_pages` results are smaller.** Claude Code hands the model a tool's
-  `structuredContent` as JSON, so every empty field was paid for on every call. `compile` leaves out
-  `errors`, `warnings`, `missingPackages` when empty and `errorsOmittedByCap`,
-  `warningsOmittedByCap`, `warningsOmitted`, `omittedSnippetLocations`, `lockWaitSec` when 0 (each
-  field's schema says absent means `[]`/`0`), and no longer sends `pdfUrl`, which repeated `pdfPath`
-  (the text still carries the link). `render_pages` drops `outDir` and each page's `bytes`, sends
-  `clamped` and `inlined` only when they say something (`true`/`false`), `skippedPages` only when
-  non-empty, and a one-line label provenance note instead of a paragraph.
-- **`render_pages` is for visual questions.** Its description and the instructions now say what an
-  image costs (up to ~1,600 tokens) and send text questions to `extract_text` / `locate_text`;
-  `maxEdgePx: 800` is named as the cheap layout glance.
-- **`compile`'s `logTail` is shorter.** A run of one repeated line (a font substitution reported a
-  dozen times) is folded into one marked `(×N)`, and a warning removed by `warningsFilter` takes its
-  `l.<n>` context line with it instead of leaving a column of bare `l.55`, `l.92`.
-
-- **One shared server for every session, by default** (milestone 5 of
-  `docs/design/shared-server.md`). `web-latex-mcp` is now a small stdio proxy: it finds the
-  workspace's shared server (`web-latex-mcp serve`), starts it in the background when none answers,
-  and relays the session to it, so several Claude sessions use one process instead of one each.
-  Client configs do not change. Each session keeps its own id, changes and file baselines; git
-  tokens from the client's environment go with that session only and never into the shared
-  server's environment. A different build replaces an idle shared server, or a busy one once its
-  sessions end; if the shared server dies, the proxy restarts it once and keeps the session id.
-  When it cannot run, the session is served in-process as before (`server_info` says why).
-  `--standalone` or `WEB_LATEX_MCP_STANDALONE=1` keeps one in-process server per session.
-  `web-latex-mcp daemon status|stop|restart` manages the shared server.
-- **One workspace for every project.** With `WEB_LATEX_MCP_WORKSPACE` unset, clones and the project
-  list now always live in `~/.web-latex-mcp/projects`, wherever your MCP client starts. A server
-  started inside a git repository no longer keeps its own `<repo>/.web_latex_mcp/` (workspace-local
-  mode), so a project registered from one repository is visible from every other. `compile` now
-  surfaces each project's PDF at `<workspace>/<project>.pdf` in every setup. This is the first step
-  towards one server shared by every session (`docs/design/shared-server.md`).
-- **`WEB_LATEX_MCP_WORKSPACE=cwd` is refused at startup**, with a message naming what to set instead
-  and the command that moves the old clones.
-- `server_info` no longer reports `workspaceLocal` or `workspaceExcludePattern`, and the server no
-  longer adds `.web_latex_mcp/` to the host repository's `.git/info/exclude`.
-- **`/review-paper` writes a calibration record after each run (#218).** The record is
-  `paper-review.local/<run>/calibration.md` plus one row in `paper-review.local/calibration-runs.md`.
-  It holds verdict counts, the REJECTED rate, and per seat the findings raised, survived and
-  unique-and-survived, plus each agent's tokens and wall time. It contains counts and model names
-  only, so it can be pasted into #218 without sharing the paper. To make those counts possible, the
-  triage ledger now has lettered source IDs, one verdict word per row, and a `Final ID` column (`—`
-  for a row that did not reach the final review). The triage rules and the panel are unchanged until
-  about five runs exist.
-
-- **Development tooling: `/pr-review` replaces `/implement`, `/implement-issue` and `/review`.** The
-  new command runs a multi-round PR review: `pr-reviewer` agents each review through one lens
-  (correctness, contracts, integration, design, docs, security; how many depends on the effort
-  level), findings are verified, and with `--fix` they are fixed between rounds and the local gate is
-  re-run, closing with a completeness review. The `implementer` and `plan-verifier` agents, the
-  `review-round` workflow script, its tests and its ESLint block are removed. None of this ships in
-  the plugin.
-
-- **The CHANGELOG check no longer fails Dependabot's PRs.** It skips them by author and reads a
-  PR's labels live rather than from the event, which raced Dependabot's labelling and left the
-  check red under one name while a second run of it passed.
-
-- **`npm run format:check` skips the workspace-local `.web_latex_mcp` folder.** Files the server
-  writes there (clones, paper-review reports) are git-excluded but made the local check fail.
-
-- **The test suite no longer reads your own `~/.web-latex-mcp` registry (#292).** Two config tests
-  failed on any machine with registered projects, and passed only on CI, whose runners have none.
-  Tests now load the config through `test/helpers/hermeticConfig.ts`, which answers the home
-  workspace as an empty registry and still reads any workspace a test names.
-
-- **`CLAUDE.md` is about a third of its former size.** The contributor guide keeps every rule and
-  the function, constant or file that enforces it, grouped under topic headings; the history and
-  rationale it repeated now live only in the named files' JSDoc and tests.
-
-### Added
-
-- **`WEB_LATEX_MCP_MAX_PARALLEL_BUILDS`** (default 2): how many compiles and PDF reads
-  (`render_pages`, `extract_text`, `pdf_geometry`) one server runs at once. The rest wait their
-  turn, so several sessions compiling together on the shared server no longer each add a TeX run
-  and a PDF in memory at the same time.
-
-- **Docs for the shared server** (milestone 6 of `docs/design/shared-server.md`): a new
-  [shared server](docs/install/shared-server.md) install page with launchd and systemd units, a
-  Windows Task Scheduler entry (unverified) and a direct-HTTP setup for Claude Code
-  (`headersHelper`); a per-session vs server-wide settings table in `docs/configuration.md`;
-  `docs/CONCURRENCY.md` on sessions as connections. `web-latex-mcp daemon headers` prints the
-  headers a direct HTTP client needs. A config that still lists `WEB_LATEX_MCP_PROJECTS` is served
-  in-process, as before, instead of losing its projects to the shared server, which does not read
-  that list; `server_info` names `import-env-projects` as the way onto the shared server.
-- **`web-latex-mcp serve`: one shared server for every session** (milestone 4 of
-  `docs/design/shared-server.md`, preview). It serves MCP over Streamable HTTP on `127.0.0.1`,
-  guarded by a bearer token in `<workspace>/.daemon/daemon.json` (`0600`) and by Host and Origin
-  checks, with one session scope per connection: each session keeps its own id, changes and file
-  baselines. A duplicate session id gets a `-2` suffix; a session closes on `DELETE`, or once idle
-  without a client; the daemon exits after 30 minutes with no session unless `--keep-alive`.
-  `WEB_LATEX_MCP_PORT` or `--port` fixes the port. The writing guide and skills are read for each
-  new session. `server_info` now reports `mode` and `sessionId`. Clients still start the stdio
-  server by default.
-- **Liveness by open scope** (milestone 3 of `docs/design/shared-server.md`). A session record
-  written by a session scope now carries its process's nonce; another session in the same process
-  reads it live exactly while that scope is open, whatever its heartbeat, and dead once it closes.
-  Records from other processes, and from older versions, are judged by pid and heartbeat as
-  before.
-- **Session scopes over shared services** (milestone 2 of `docs/design/shared-server.md`).
-  `createContext` is now `createSharedServices` (one per process: lock table, registry, git,
-  compiler, viewer, comments, reference backends) plus `createSessionContext` (one per session:
-  project manager, file service with its revision baselines, session registry, shadows, shelves and
-  a memory-only credential overlay). stdio runs one scope, so nothing changes for users; it is the
-  groundwork for one server shared by every session.
-- **`web-latex-mcp migrate-workspace <folder>`** moves an older version's `.web_latex_mcp/` folder —
-  clones, compiled PDFs, session state and registered projects — into the workspace in use. It checks
-  everything before moving anything and moves nothing when a name is taken, a session is live, or the
-  folder holds something that is not the server's; it can be re-run after an interruption.
-  `list_projects`, `server_info` and the server's startup log name such a folder, with the command,
-  while it still registers projects.
-- **`web-latex-mcp import-env-projects`** registers the projects in `WEB_LATEX_MCP_PROJECTS` in the
-  workspace's project list, applying every check `register_project` applies (a credential in a URL
-  is removed before it is saved) and never overwriting a project registered differently.
-
-### Fixed
-
-- **`viewer` reports a port it cannot bind as an error.** With `WEB_LATEX_MCP_VIEWER_PORT` naming a
-  port another process held, the tool answered with plain text and no `isError`; since `viewer`
-  declares an output schema, the MCP client rejected that reply (`-32602`, no structured content)
-  and the remedy never reached it. The reply is now a tool error that names the port and says to
-  pick another or unset the variable.
-
-- A project registered with `tokenEnv` naming an inherited object key (`toString`, `constructor`)
-  no longer crashes credential lookup.
 
 ## [0.9.0] - 2026-10-05
 
@@ -4384,7 +4384,7 @@ additional properties`. The suite missed it because a test client that never lis
   skill runs the commands rather than recalling values, and writes `<unknown — please fill in>` for
   anything it could not measure or was not told. It mutates nothing, scrubs credentials and manuscript
   content before printing, and files an issue only when explicitly asked. Documented in
-  [CONTRIBUTING.md](CONTRIBUTING.md#feedback-from-a-session) as the fastest way to contribute.
+  [.github/CONTRIBUTING.md](.github/CONTRIBUTING.md#feedback-from-a-session) as the fastest way to contribute.
 - **Issue forms ask what actually predicts a bug** — the bug report form gained **MCP client** (which app
   was connected), **Model** (tool-use behavior differs between them), **How was it installed?** (npx,
   global npm, `.mcpb` bundle, plugin, clone — it decides which dependencies shipped), and **TeX

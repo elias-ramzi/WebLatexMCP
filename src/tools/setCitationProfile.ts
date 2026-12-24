@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/server';
 import type { AppContext } from '../context.js';
 import { errorResult } from '../lib/errors.js';
+import { quoteId } from '../lib/projectId.js';
 import { citationProfileSchema, describeProfile, isEmptyProfile } from '../lib/citationProfile.js';
 
 const inputSchema = {
@@ -53,7 +54,10 @@ export function registerSetCitationProfile(server: McpServer, ctx: AppContext): 
           const stored = await ctx.citationProfiles.get(id);
           return {
             content: [
-              { type: 'text', text: `${id}: citation profile: ${describeProfile(stored)}` },
+              {
+                type: 'text',
+                text: `${quoteId(id)}: citation profile: ${describeProfile(stored)}`,
+              },
             ],
             structuredContent: { profile: stored, previous: stored, changed: false },
           };
@@ -73,7 +77,7 @@ export function registerSetCitationProfile(server: McpServer, ctx: AppContext): 
               {
                 type: 'text',
                 text:
-                  `${id}: citation profile set to: ${describeProfile(now)}` +
+                  `${quoteId(id)}: citation profile set to: ${describeProfile(now)}` +
                   ` (was: ${describeProfile(previous)}). Entries already in the bibliography are ` +
                   'unchanged; check_citations lists the ones the profile would trim, and ' +
                   'apply_citation_profile trims them with the user’s approval.',

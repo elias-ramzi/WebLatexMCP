@@ -25,15 +25,16 @@
  * email only when the user set `WEB_LATEX_MCP_CONTACT_EMAIL`.
  */
 
-import { getServerVersion } from '../lib/version.js';
 import { parseDoi } from '../lib/referenceKey.js';
 import {
   bibtexEntrySpan,
   BODY_EXCERPT,
-  REQUEST_TIMEOUT_MS,
   BackendUnavailableError,
   RecordNotFoundError,
   assertApiBody,
+  buildUserAgent,
+  defaultFetchImpl,
+  encodeDoiPath,
   fetchOrUnavailable,
   readBodyOrUnavailable,
   httpHint,
@@ -53,19 +54,14 @@ export class DataCiteService {
   private readonly contactEmail: string | undefined;
 
   constructor(fetchImpl?: FetchLike, opts: { baseUrl?: string; contactEmail?: string } = {}) {
-    this.fetchImpl =
-      fetchImpl ??
-      ((url, init) =>
-        fetch(url, { headers: init?.headers, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) }));
+    this.fetchImpl = fetchImpl ?? defaultFetchImpl();
     this.baseUrl = (opts.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, '');
     this.contactEmail = opts.contactEmail;
   }
 
   /** Identifying `User-Agent`; the contact address is only ever the one configured. */
   private userAgent(): string {
-    const version = getServerVersion();
-    const contact = this.contactEmail ? `; mailto:${this.contactEmail}` : '';
-    return `web-latex-mcp/${version} (+https://github.com/elias-ramzi/WebLatexMCP${contact})`;
+    return buildUserAgent(this.contactEmail);
   }
 
   /**
@@ -78,13 +74,7 @@ export class DataCiteService {
    */
   async fetchBibtexByDoi(rawDoi: string): Promise<string> {
     const doi = parseDoi(rawDoi);
-    // Per segment, as Crossref does: the DOI's structural "/" stays a path separator, and
-    // everything else in each segment is encoded.
-    const encodedDoi = doi
-      .split('/')
-      .map((segment) => encodeURIComponent(segment))
-      .join('/');
-    const url = `${this.baseUrl}/dois/application/x-bibtex/${encodedDoi}`;
+    const url = `${this.baseUrl}/dois/application/x-bibtex/${encodeDoiPath(doi)}`;
     const what = `BibTeX for DOI "${doi}"`;
     const res = await fetchOrUnavailable(
       SERVICE,

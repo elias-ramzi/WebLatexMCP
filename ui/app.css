@@ -472,6 +472,9 @@ button.pill.busy { opacity: .6; }
   text-align: left; padding: 7px 10px; border-radius: 9px; font-size: .875rem; color: var(--fg); }
 #c-pop2 .row:hover, #c-pop2 .row.hl { background: var(--soft); }
 #c-pop2 .row .what { flex: 1; display: flex; align-items: center; gap: 8px; }
+#c-pop2 .row .what.col { flex-direction: column; align-items: flex-start; gap: 1px; min-width: 0; }
+#c-pop2 .row .what .sub { color: var(--muted); font-size: .75rem; font-weight: 400; }
+#c-pop2 .sec { color: var(--muted); font-size: .7188rem; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; padding: 6px 10px 3px; }
 #c-pop2 .row .ck { color: var(--busy); width: 16px; text-align: center; }
 #c-pop2 .badge2 { font-size: .7188rem; padding: 1px 7px; border-radius: 99px; border: 1px solid var(--line);
   color: var(--muted); }
@@ -1784,11 +1787,11 @@ button.danger-fill:hover:not(:disabled) { filter: brightness(1.06); border-color
 }
 
 /* Composer footer flat rounded-full pills */
-#c-agent-btn, #c-model-btn, #c-mode-btn, #c-ctx-btn {
+#c-model-btn, #c-mode-btn, #c-ctx-btn {
   border: 1px solid transparent; background: var(--soft); color: var(--fg);
   border-radius: 99px; padding: 4px 11px; font-size: .7812rem; font-weight: 500;
 }
-#c-agent-btn:hover:not(:disabled), #c-model-btn:hover:not(:disabled),
+#c-model-btn:hover:not(:disabled),
 #c-mode-btn:hover:not(:disabled), #c-ctx-btn:hover:not(:disabled) {
   background: color-mix(in srgb, var(--soft) 72%, var(--line));
   border-color: color-mix(in srgb, var(--line) 85%, transparent);
@@ -1812,7 +1815,7 @@ button.danger-fill:hover:not(:disabled) { filter: brightness(1.06); border-color
 /* Keep strong contrast outlines when requested */
 @media (prefers-contrast: more) {
   #c-pull, #c-push, #c-repo, #c-git, #c-sync-pill, #c-sync-menu-btn, #cx-btn, #cx-warn-btn, #src-pdf,
-  #c-agent-btn, #c-model-btn, #c-mode-btn, #c-ctx-btn, #c-voice-btn, #tx-download {
+  #c-model-btn, #c-mode-btn, #c-ctx-btn, #c-voice-btn, #tx-download {
     border-width: 1.5px; border-color: currentColor;
   }
   .s-row.active { box-shadow: inset 3px 0 0 var(--accent), inset 0 0 0 1.5px var(--accent); }

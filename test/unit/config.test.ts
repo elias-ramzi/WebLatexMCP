@@ -985,6 +985,21 @@ describe('WEB_LATEX_MCP_SESSION never names a directory the project state dir al
     expect(loadConfig({ WEB_LATEX_MCP_SESSION: 'shelves-2' }).sessionId).toBe('shelves-2');
     expect(loadConfig({ WEB_LATEX_MCP_SESSION: 'writer' }).sessionId).toBe('writer');
   });
+
+  it('re-strips trailing dots and hyphens after slicing a long session id to 64 chars', () => {
+    const id = loadConfig({ WEB_LATEX_MCP_SESSION: `${'a'.repeat(60)}-----end` }).sessionId;
+    expect(id).toBe('a'.repeat(60));
+    expect(id).not.toMatch(/[-.]$/);
+  });
+
+  it.each(['0x10', '1e2', '+80', '80.0'])(
+    'rejects non-decimal WEB_LATEX_MCP_VIEWER_PORT %j',
+    (bad) => {
+      expect(() => loadConfig({ WEB_LATEX_MCP_VIEWER_PORT: bad })).toThrow(
+        /WEB_LATEX_MCP_VIEWER_PORT/,
+      );
+    },
+  );
 });
 
 describe('the suite never reads the real home registry (#292)', () => {

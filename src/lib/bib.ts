@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { quoteId } from './projectId.js';
 
 /**
  * Whether a path points at a BibTeX bibliography file.
@@ -84,12 +85,12 @@ export function mergeBibEntry(existing: string, entry: string): BibMergeResult {
 export function bibEditBlockedMessage(relPath: string, target?: string): string {
   const subject =
     target === undefined
-      ? `"${relPath}" is a .bib bibliography file and is protected from direct changes.`
-      : `"${relPath}" is a link to "${target}", a .bib bibliography file, and is protected from direct changes.`;
+      ? `${quoteId(relPath)} is a .bib bibliography file and is protected from direct changes.`
+      : `${quoteId(relPath)} is a link to ${quoteId(target)}, a .bib bibliography file, and is protected from direct changes.`;
   return (
     `${subject} ` +
     'To add a reference, use search_references then add_citation, which fetch verified ' +
-    'BibTeX from Crossref or OpenAlex. To change the .bib another way (e.g. remove or fix ' +
+    'BibTeX from Crossref or DataCite (resolving OpenAlex DOIs there). To change the .bib another way (e.g. remove or fix ' +
     'an entry), ' +
     'first ask the user to approve the change, then retry with confirmBibEdit: true.'
   );

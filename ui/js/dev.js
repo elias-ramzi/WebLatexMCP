@@ -4,7 +4,7 @@
 // dev build), and the page reloads itself once the UI runs the new build. Ported from cc-servers'
 // miniChat; permission cards and questions are answered in the full view (#dev), which is the main chat.
 // Live mode (`--dev --live`): the UI runs from a worktree Claude edits in place; Ship sends it as one PR.
-import { $, h, api, flash, S, TOKEN } from "./dom.js";
+import { $, h, api, flash, S, TOKEN, readSseStream } from "./dom.js";
 import { md } from "./md.js";
 import { uiConfirm } from "./dialogs.js";
 
@@ -99,7 +99,7 @@ function applySnapshot(/** @type {any} */ r, /** @type {boolean} */ resetIfChang
 }
 
 function stopStream() {
-  if (m.stream) { try { m.stream.abort(); } catch {} m.stream = null; }
+  if (m.stream) { try { m.stream.abort(); } catch { /* already aborted */ } m.stream = null; }
 }
 
 async function startStream() {
@@ -107,37 +107,29 @@ async function startStream() {
   if (!shown() || typeof ReadableStream === "undefined") return false;
   const gen = m.gen, ctrl = new AbortController();
   m.stream = ctrl;
+  /** @type {ReadableStreamDefaultReader<Uint8Array> | null} */
+  let reader = null;
   try {
     const url = "/api/chat/stream?paper=" + encodeURIComponent(DEV) + "&offset=" + m.offset +
       (m.epoch ? "&epoch=" + encodeURIComponent(m.epoch) : "");
     const res = await fetch(url, { headers: { "X-WLM-Token": TOKEN }, cache: "no-store", signal: ctrl.signal });
     if (!res.ok || !res.body) return false;
-    const reader = res.body.getReader(), dec = new TextDecoder();
-    let buf = "";
-    while (shown() && gen === m.gen && !ctrl.signal.aborted) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buf += dec.decode(value, { stream: true });
-      let idx;
-      while ((idx = buf.indexOf("\n\n")) !== -1) {
-        const block = buf.slice(0, idx);
-        buf = buf.slice(idx + 2);
-        let ev = "message", data = "";
-        for (const ln of block.split("\n")) {
-          if (ln.startsWith("event: ")) ev = ln.slice(7).trim();
-          else if (ln.startsWith("data: ")) data += ln.slice(6);
-        }
-        if (!data) continue;
+    reader = res.body.getReader();
+    await readSseStream(
+      reader,
+      (ev, data) => {
         try {
           const parsed = JSON.parse(data);
           if (ev === "snapshot" || ev === "items" || ev === "state") applySnapshot(parsed);
-        } catch {}
-      }
-    }
+        } catch { /* ignore malformed SSE event */ }
+      },
+      () => !shown() || gen !== m.gen || ctrl.signal.aborted,
+    );
     return true;
   } catch {
     return false;
   } finally {
+    if (reader) reader.cancel().catch(() => {});
     if (m.stream === ctrl) m.stream = null;
   }
 }

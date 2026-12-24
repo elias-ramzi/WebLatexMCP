@@ -71,6 +71,7 @@ const DEFAULT_ACTIVE_WINDOW_MS = 5 * 60_000;
 const MAX_BACKOFF_MS = 5 * 60_000;
 const RATE_LIMIT_MIN_BACKOFF_MS = 60_000;
 const MAX_CONFLICT_TEXT = 4_000;
+const RATE_LIMIT_RE = /429|rate.?limit|too many requests/i;
 
 function emptyState(enabled: boolean): SyncPaperState {
   return {
@@ -203,14 +204,40 @@ export class InteractiveSyncService {
       if (t < entry.nextDueAt) continue;
       due.push(paper);
     }
-    await Promise.all(due.map((paper) => this.syncOne(paper, { manual: false })));
+    await Promise.allSettled(due.map((paper) => this.syncOne(paper, { manual: false })));
+  }
+
+  private recordFailure(entry: InternalEntry, settings: SyncSettings, rawMsg: string): void {
+    const msg = rawMsg || 'Could not sync with Overleaf right now. Please try again.';
+    const rateLimited = RATE_LIMIT_RE.test(msg);
+    entry.state.failures += 1;
+    entry.state.status = rateLimited ? 'rate-limited' : 'error';
+    entry.state.lastAction = 'error';
+    entry.state.error = (
+      rateLimited
+        ? 'Overleaf asked us to slow down temporarily. Auto-sync will retry shortly.'
+        : msg
+    ).slice(0, MAX_CONFLICT_TEXT);
+    const baseBackoff = Math.min(
+      MAX_BACKOFF_MS,
+      settings.intervalSec * 1000 * 2 ** Math.min(entry.state.failures, 4),
+    );
+    entry.nextDueAt =
+      this.now() + (rateLimited ? Math.max(RATE_LIMIT_MIN_BACKOFF_MS, baseBackoff) : baseBackoff);
   }
 
   async syncOne(paper: string, opts: { manual: boolean }): Promise<SyncSnapshot> {
     const entry = this.ensureEntry(paper);
     if (opts.manual) this.touch(paper);
-    const settings = entry.settings ?? (await readSyncSettings(this.deps.workspaceRoot, paper));
-    entry.settings = settings;
+    let settings: SyncSettings;
+    try {
+      settings = entry.settings ?? (await readSyncSettings(this.deps.workspaceRoot, paper));
+      entry.settings = settings;
+    } catch (err) {
+      settings = { ...DEFAULT_SYNC_SETTINGS };
+      this.recordFailure(entry, settings, (err as Error).message);
+      return { settings: { ...settings }, state: { ...entry.state } };
+    }
 
     if (entry.inflight) {
       return { settings: { ...settings }, state: { ...entry.state } };
@@ -219,7 +246,13 @@ export class InteractiveSyncService {
       return { settings: { ...settings }, state: { ...entry.state } };
     }
 
-    const isGit = await this.deps.isGitPaper(paper);
+    let isGit: boolean;
+    try {
+      isGit = await this.deps.isGitPaper(paper);
+    } catch (err) {
+      this.recordFailure(entry, settings, (err as Error).message);
+      return { settings: { ...settings }, state: { ...entry.state } };
+    }
     if (!isGit) {
       entry.state.status = 'off';
       return { settings: { ...settings }, state: { ...entry.state } };
@@ -238,21 +271,7 @@ export class InteractiveSyncService {
       const action = typeof r.structured?.action === 'string' ? r.structured.action : null;
 
       if (r.isError && !this.deps.isLocalWorkRefusal(r.text)) {
-        const msg = r.text || 'Could not sync with Overleaf right now. Please try again.';
-        const rateLimited = /429|rate.?limit|too many requests/i.test(msg);
-        entry.state.failures += 1;
-        entry.state.status = rateLimited ? 'rate-limited' : 'error';
-        entry.state.lastAction = 'error';
-        entry.state.error = (
-          rateLimited
-            ? 'Overleaf asked us to slow down temporarily. Auto-sync will retry shortly.'
-            : msg
-        ).slice(0, MAX_CONFLICT_TEXT);
-        const baseBackoff = Math.min(
-          MAX_BACKOFF_MS,
-          settings.intervalSec * 1000 * 2 ** Math.min(entry.state.failures, 4),
-        );
-        entry.nextDueAt = this.now() + (rateLimited ? Math.max(RATE_LIMIT_MIN_BACKOFF_MS, baseBackoff) : baseBackoff);
+        this.recordFailure(entry, settings, r.text);
         return { settings: { ...settings }, state: { ...entry.state } };
       }
 
@@ -310,21 +329,7 @@ export class InteractiveSyncService {
       }
       return { settings: { ...settings }, state: { ...entry.state } };
     } catch (err) {
-      const msg = (err as Error).message || 'Could not sync with Overleaf right now. Please try again.';
-      const rateLimited = /429|rate.?limit|too many requests/i.test(msg);
-      entry.state.failures += 1;
-      entry.state.status = rateLimited ? 'rate-limited' : 'error';
-      entry.state.lastAction = 'error';
-      entry.state.error = (
-        rateLimited
-          ? 'Overleaf asked us to slow down temporarily. Auto-sync will retry shortly.'
-          : msg
-      ).slice(0, MAX_CONFLICT_TEXT);
-      const baseBackoff = Math.min(
-        MAX_BACKOFF_MS,
-        settings.intervalSec * 1000 * 2 ** Math.min(entry.state.failures, 4),
-      );
-      entry.nextDueAt = this.now() + (rateLimited ? Math.max(RATE_LIMIT_MIN_BACKOFF_MS, baseBackoff) : baseBackoff);
+      this.recordFailure(entry, settings, (err as Error).message);
       return { settings: { ...settings }, state: { ...entry.state } };
     } finally {
       entry.inflight = false;

@@ -335,7 +335,6 @@ function renderMenu() {
 
 export function wireLayout() {
   const pop = $("#layout-pop"), btn = $("#layout-btn");
-  $("#pdf-close").onclick = () => closePane("pdf");
   $("#latex-close").onclick = () => closePane("latex");
   document.querySelectorAll("[data-pane-max]").forEach((btn) => {
     const el = /** @type {HTMLButtonElement} */ (btn);

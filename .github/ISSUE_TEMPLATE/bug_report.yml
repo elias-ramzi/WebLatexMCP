@@ -52,7 +52,7 @@ body:
       description: >-
         From the `server_info` tool. If it is not the latest on npm, say so — and if you run from a
         clone, give the commit SHA.
-      placeholder: '0.5.0 (latest) or a commit SHA'
+      placeholder: '1.0.0 (latest) or a commit SHA'
   - type: dropdown
     id: install
     attributes:
@@ -71,6 +71,10 @@ body:
       label: MCP client
       description: Which app was connected to the server?
       options:
+        - WebLatexMCP Web UI
+        - Antigravity
+        - Mistral Vibe
+        - Codex
         - Claude Code (CLI)
         - Claude Code (VS Code extension)
         - Claude Code (JetBrains)

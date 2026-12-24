@@ -153,7 +153,8 @@ describe('VoiceService', () => {
       mode: { type: 'string' },
     });
     expect(tool?.parameters.properties.mode.description).toContain('acceptEdits');
-    expect(tool?.parameters.properties.mode.description).toContain('bypassPermissions');
+    expect(tool?.parameters.properties.mode.description).toContain('auto');
+    expect(tool?.parameters.properties.mode.description).not.toContain('bypassPermissions');
   });
 
   it('appends bounded, sanitized editorContext to voice system instructions and createGeminiSession', async () => {

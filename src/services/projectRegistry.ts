@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { readFileSync, writeFileSync, renameSync, statSync } from 'node:fs';
+import { readFileSync, writeFileSync, renameSync, rmSync, statSync } from 'node:fs';
 import { z } from 'zod';
 import { withFileLock } from '../lib/fileLock.js';
 import { isLocalProject } from '../lib/projectMode.js';
@@ -101,6 +101,21 @@ function reportOnce(message: string): void {
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function formatZodIssues(issues: z.ZodError['issues']): string {
+  return issues.map((issue) => `${issue.path.join('.') || 'entry'}: ${issue.message}`).join('; ');
+}
+
+function writeFileAtomicSync(filePath: string, map: RawRegistry): void {
+  const tmp = `${filePath}.${process.pid}.tmp`;
+  try {
+    writeFileSync(tmp, `${JSON.stringify(map, null, 2)}\n`, 'utf8');
+    renameSync(tmp, filePath);
+  } catch (err) {
+    rmSync(tmp, { force: true });
+    throw err;
+  }
 }
 
 /** {@link readRawRegistry}, for `migrate-workspace` and `import-env-projects`. */
@@ -216,10 +231,7 @@ function readRegistryFile(workspaceRoot: string): {
     }
     const parsed = entrySchema.safeParse(value);
     if (!parsed.success) {
-      const problem = parsed.error.issues
-        .map((issue) => `${issue.path.join('.') || 'entry'}: ${issue.message}`)
-        .join('; ');
-      skip({ id, source: filePath, kind: 'entry', problem });
+      skip({ id, source: filePath, kind: 'entry', problem: formatZodIssues(parsed.error.issues) });
       continue;
     }
     // A `git clone` line pasted as the gitUrl (what Overleaf's Git menu shows) is read as its URL,
@@ -357,7 +369,7 @@ export class ProjectRegistry {
           entry.default = true;
         }
         map[cfg.id] = entry;
-        this.writeAtomic(map);
+        writeFileAtomicSync(this.filePath, map);
       },
       { owner: 'registry' },
     );
@@ -397,11 +409,8 @@ export class ProjectRegistry {
         }
         const parsed = entrySchema.safeParse(existing);
         if (!parsed.success) {
-          const problem = parsed.error.issues
-            .map((issue) => `${issue.path.join('.') || 'entry'}: ${issue.message}`)
-            .join('; ');
           throw new Error(
-            `Project ${quoteId(id)} has an invalid entry in ${this.filePath} (${problem}); fix ` +
+            `Project ${quoteId(id)} has an invalid entry in ${this.filePath} (${formatZodIssues(parsed.error.issues)}); fix ` +
               'it before changing rootFile.',
           );
         }
@@ -415,8 +424,11 @@ export class ProjectRegistry {
         if (rootFile === undefined) delete next.rootFile;
         else next.rootFile = rootFile;
         map[id] = next as RegistryEntry;
-        this.writeAtomic(map);
-        const { default: _default, ...rest } = parsed.data;
+        writeFileAtomicSync(this.filePath, map);
+        const { default: _default, ...rest } =
+          parsed.data.mode === 'local'
+            ? parsed.data
+            : readStoredGitUrl(parsed.data, (u) => stripGitUrlCredentials(u).url);
         const result = { id, ...rest } as ProjectConfig;
         if (rootFile === undefined) delete result.rootFile;
         else result.rootFile = rootFile;
@@ -446,7 +458,7 @@ export class ProjectRegistry {
         }
         if (!Object.hasOwn(read.raw, id)) return false;
         delete read.raw[id];
-        this.writeAtomic(read.raw);
+        writeFileAtomicSync(this.filePath, read.raw);
         return true;
       },
       { owner: 'registry' },
@@ -460,12 +472,6 @@ export class ProjectRegistry {
   heldIds(): ReadonlySet<string> | undefined {
     const read = readRawRegistry(this.filePath);
     return read.ok ? new Set(Object.keys(read.raw)) : undefined;
-  }
-
-  private writeAtomic(map: RawRegistry): void {
-    const tmp = `${this.filePath}.${process.pid}.tmp`;
-    writeFileSync(tmp, `${JSON.stringify(map, null, 2)}\n`, 'utf8');
-    renameSync(tmp, this.filePath);
   }
 }
 
@@ -515,9 +521,7 @@ export async function importRegistryEntries(
           configurable: true,
         });
       }
-      const tmp = `${filePath}.${process.pid}.tmp`;
-      writeFileSync(tmp, `${JSON.stringify(map, null, 2)}\n`, 'utf8');
-      renameSync(tmp, filePath);
+      writeFileAtomicSync(filePath, map);
     },
     { owner: 'registry' },
   );

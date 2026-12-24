@@ -9,18 +9,18 @@ sees**, not just internal code churn.
 
 - **MAJOR** (`1.0.0`) — a breaking change to that surface: a tool removed or renamed, a required input
   added, an input/output schema changed incompatibly, an environment variable or default behaviour a user
-  relied on removed. While the project is pre-`1.0.0`, breaking changes ride the MINOR slot instead (see
-  below), but still call them out loudly in the changelog.
+  relied on removed. Before `1.0.0`, breaking changes rode the MINOR slot instead (see
+  below), called out loudly in the changelog.
 - **MINOR** (`0.3.0`) — new, backward-compatible surface: a new tool, a new optional input, a new skill or
   prompt, a materially new capability. Existing callers keep working unchanged.
 - **PATCH** (`0.2.1`) — bug fixes, log-parsing tweaks, docs, CI, and internal refactors that leave the tool
   surface identical.
 
-### Pre-1.0 rule
+### Pre-1.0 rule (historical)
 
-Below `1.0.0` the public API is still settling, so we shift everything down one slot: a **breaking** change
-bumps MINOR (`0.2.x` → `0.3.0`) and a **feature** bumps PATCH only when it is purely additive and low-risk;
-otherwise prefer MINOR. When in doubt between two levels, pick the higher one.
+Prior to `1.0.0`, while the public API was settling, we shifted everything down one slot: a **breaking** change
+bumped MINOR (`0.2.x` → `0.3.0`) and a **feature** bumped PATCH only when it was purely additive and low-risk;
+otherwise MINOR. From `1.0.0` onward, standard SemVer applies above. When in doubt between two levels, pick the higher one.
 
 ## Cutting a release
 
@@ -45,7 +45,7 @@ Releases merge from `dev` into `main` — a required CI gate (`only-dev-into-mai
 
 3. **Run the full gate** — `npm run typecheck && npm run lint && npm run format:check && npm test`.
 4. **Open a PR from `dev` into `main`** titled `Release X.Y.Z`.
-5. **After merge, tag `main`** as `vX.Y.Z` to match the existing tags (`v0.1.0` … `v0.2.0`) and push the
+5. **After merge, tag `main`** as `vX.Y.Z` to match the existing tags (`v0.1.0` … `v1.0.0`) and push the
    tag. Pushing a `v*` tag triggers `publish.yml`, which runs the gate and publishes to npm; it fails fast
    if the tag does not match `package.json`, which is why step 2 keeps the manifests in lock-step.
 
@@ -60,14 +60,14 @@ You don't have to wait for a release: install a local bundle that reports a vers
 latest release, and `update_server` offers the real release as its update.
 
 1. In a checkout, set `version` in `package.json` and `manifest.json` to one below the latest release
-   (e.g. `0.8.99` while `v0.9.0` is the latest), run `npm run bundle`, and install the resulting
+   (e.g. `0.9.9` while `v1.0.0` is the latest), run `npm run bundle`, and install the resulting
    `web-latex-mcp.mcpb` in Claude Desktop. Don't commit the version change: the version-agreement test
    is meant to catch it.
 2. In the extension's settings, enter a throwaway value for the GitHub token, **leave the Overleaf
    token blank**, and pick a non-default workspace. The blank one checks that an unset field does not
    read as set (`token variables set` must not list `OVERLEAF_GIT_TOKEN`), which the after-update
    check relies on.
-3. Ask Claude to run `server_info`. Note the version (`0.8.99`), `token variables set` and `workspace`.
+3. Ask Claude to run `server_info`. Note the version (`0.9.9`), `token variables set` and `workspace`.
 4. Ask Claude to run `update_server` with `install: true`. Check that the install prompt appears, then
    confirm it.
 5. Run `server_info` again, without restarting Claude Desktop first. Is the new version running? Then

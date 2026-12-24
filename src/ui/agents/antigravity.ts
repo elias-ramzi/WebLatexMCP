@@ -169,7 +169,7 @@ class AntigravitySession implements AgentSession {
     launch: AntigravityLauncher,
   ) {
     this.input = ctx.input[Symbol.asyncIterator]();
-    this.mode = ctx.meta.mode ?? 'default';
+    this.mode = ctx.meta.mode ?? 'auto';
     ctx.abort.signal.addEventListener('abort', this.close, { once: true });
     if (ctx.abort.signal.aborted) this.close();
     else void this.start(launch).catch((err: unknown) => this.fail(err));

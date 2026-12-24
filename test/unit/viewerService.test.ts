@@ -1254,4 +1254,118 @@ describe('ViewerService document view', () => {
     );
     expect(new ViewerService(deps(true)).urlForDocument('demo', 'x.md')).toBeUndefined();
   });
+
+  it('returns 400 instead of 500 for malformed percent-encoding in URLs', async () => {
+    for (const p of ['/p/%E0%A4%A', '/p/demo/comments/%E0%A4%A/delete', '/pdfjs/%E0%A4%A']) {
+      const method = p.endsWith('/delete') ? 'POST' : 'GET';
+      const r = await rawRequest(base, { method, path: p, headers: { host: new URL(base).host } });
+      expect(r.status, p).toBe(400);
+    }
+  });
+
+  it('validates PDF comment coordinates/note and clamps oversized note and quote', async () => {
+    reset();
+    for (const bad of [
+      { page: 0, x: 1, y: 1, note: 'bad page' },
+      { page: 1.5, x: 1, y: 1, note: 'fractional page' },
+      { page: 1, x: 1, y: 1, note: '   ' },
+    ]) {
+      const r = await fetch(`${base}/p/demo/comments`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(bad),
+      });
+      expect(r.status, JSON.stringify(bad)).toBe(400);
+    }
+    const r = await fetch(`${base}/p/demo/comments`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        page: 1,
+        x: 10,
+        y: 20,
+        note: 'n'.repeat(9000),
+        quote: 'q'.repeat(2500),
+      }),
+    });
+    expect(r.status).toBe(201);
+    const created = (await r.json()) as { note: string; quote: string };
+    expect(created.note).toHaveLength(8000);
+    expect(created.quote).toHaveLength(2000);
+  });
+
+  it('normalizes non-empty shared comment surfaces via normalizeDocPath', async () => {
+    reset();
+    const seen: { list: Array<string | undefined>; add: Array<string | undefined> } = {
+      list: [],
+      add: [],
+    };
+    const other = new ViewerService({
+      ...deps(true),
+      sharedComments: {
+        list: async (_id, surface) => {
+          seen.list.push(surface);
+          return [];
+        },
+        add: async (_id, input) => {
+          seen.add.push(input.surface);
+          return {
+            id: 'sc-1',
+            surface: input.surface ?? '',
+            author: 'Ada',
+            createdAt: new Date().toISOString(),
+            resolved: false,
+            messages: [],
+          };
+        },
+        reply: async () => null,
+        setResolved: async () => null,
+        remove: async () => false,
+        author: async () => 'Ada',
+      },
+    });
+    const url = (await other.start(0))!;
+    try {
+      await fetch(
+        `${url}/p/demo/shared-comments?surface=${encodeURIComponent('./notes/../notes/a.md')}`,
+      );
+      await fetch(`${url}/p/demo/shared-comments`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ surface: './notes/../notes/a.md', note: 'hello' }),
+      });
+      expect(seen.list).toEqual(['notes/a.md']);
+      expect(seen.add).toEqual(['notes/a.md']);
+      const badTid = await rawRequest(url, {
+        method: 'POST',
+        path: '/p/demo/shared-comments/%E0%A4%A/delete',
+        headers: { host: new URL(url).host },
+      });
+      expect(badTid.status).toBe(400);
+    } finally {
+      await other.close();
+    }
+  });
+
+  it('avoids .wlm-outline collision, deprecated unescape, and innerHTML clears in viewer pages', async () => {
+    reset();
+    const pdfHtml = await (await fetch(`${base}/p/demo`)).text();
+    expect(pdfHtml).not.toContain('panellist.innerHTML');
+    expect(pdfHtml).not.toMatch(/\bunescape\(/);
+    expect(pdfHtml).toContain('function projectPdfRect(r, vp, pageW, pageH)');
+    expect(pdfHtml).toContain('if (layer.childElementCount > 0) view.div.appendChild(layer);');
+    expect(pdfHtml).toContain('activeSharedDragId');
+    expect(pdfHtml).toContain('pendingSharedRender');
+    expect(pdfHtml).toContain('finally { resBtn.disabled = false; }');
+    expect(pdfHtml).toContain('finally { delBtn.disabled = false; }');
+    expect(pdfHtml).toContain(
+      "if (pinX === null && typeof t.x === 'number' && typeof t.y === 'number')",
+    );
+
+    const docHtml = await (await fetch(`${base}/p/demo/doc${q('review.md')}`)).text();
+    expect(docHtml).not.toContain('panellist.innerHTML');
+    expect(docHtml).toContain('.wlm-block-outline');
+    expect(docHtml).not.toMatch(/classList\.(?:add|remove)\('wlm-outline'/);
+    expect(docHtml.indexOf('#bar {')).toBeLessThan(docHtml.indexOf(':root[data-embed] html'));
+  });
 });

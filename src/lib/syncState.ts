@@ -1,5 +1,5 @@
 import { clipText } from './commentsBudget.js';
-import { quoteId } from './projectId.js';
+import { escapeInvisibleChars, quoteId } from './projectId.js';
 
 /**
  * How the local clone stands relative to its tracked remote branch, derived from ahead/behind
@@ -33,19 +33,20 @@ export function syncSummary(
   behind: number,
   remoteBranchMissing = false,
 ): string {
+  const safeBranch = escapeInvisibleChars(branch);
   switch (syncState(ahead, behind, remoteBranchMissing)) {
     case 'remote-branch-missing':
-      return `⚠ origin/${branch} no longer exists on the remote (as of the last fetch)${
+      return `⚠ origin/${safeBranch} no longer exists on the remote (as of the last fetch)${
         ahead > 0 ? ` — ${ahead} local commit(s) are on no remote branch` : ''
       }`;
     case 'diverged':
       return `⚠ diverged: ${ahead} ahead / ${behind} behind — sync (project_sync) before pushing; a push may conflict`;
     case 'behind':
-      return `behind ${behind} — origin/${branch} moved; sync (project_sync) before pushing`;
+      return `behind ${behind} — origin/${safeBranch} moved; sync (project_sync) before pushing`;
     case 'ahead':
       return `ahead ${ahead} — ${ahead} unpushed commit(s); push to publish`;
     default:
-      return `in sync with origin/${branch}`;
+      return `in sync with origin/${safeBranch}`;
   }
 }
 
@@ -82,12 +83,13 @@ export function remoteBranchMissingNote(
     .map((b) => quoteId(clipText(b, NOTE_BRANCH_NAME_CAP).text));
   const more = remoteBranches.length - shown.length;
   const listed = `${shown.join(', ')}${more > 0 ? ` and ${more} more` : ''}`;
+  const qBranch = quoteId(branch);
   return (
-    `The remote no longer has branch "${branch}" as of the last fetch (origin/${branch} was ` +
+    `The remote no longer has branch ${qBranch} as of the last fetch (origin/${escapeInvisibleChars(branch)} was ` +
     `pruned): it was renamed or deleted upstream. The remote's branches now: ${listed}. There is ` +
     `nothing to compare this clone against, so it is not in sync with anything. ` +
     (unpushed > 0 ? `${unpushed} local commit(s) are on no remote branch (pushed nowhere). ` : '') +
-    `push cannot publish "${branch}" (its pull-rebase finds no such branch upstream) until the ` +
+    `push cannot publish ${qBranch} (its pull-rebase finds no such branch upstream) until the ` +
     `branch exists on the remote again or the clone is moved onto another one — ask whoever ` +
     `renamed it.`
   );

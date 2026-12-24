@@ -253,9 +253,13 @@ export class CredentialPortal {
       }
       res.writeHead(405, { Allow: 'GET, POST' }).end();
     } catch (err) {
-      res
-        .writeHead(500, { 'Content-Type': 'text/plain' })
-        .end(`portal error: ${err instanceof Error ? err.message : String(err)}\n`);
+      if (!res.headersSent) {
+        res
+          .writeHead(500, { 'Content-Type': 'text/plain' })
+          .end(`portal error: ${err instanceof Error ? err.message : String(err)}\n`);
+      } else {
+        res.end();
+      }
     }
   }
 

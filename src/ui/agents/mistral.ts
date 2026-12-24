@@ -223,7 +223,7 @@ class MistralVibeSession implements AgentSession {
   private nextId = 1;
   private readonly pending = new Map<
     number,
-    { resolve: (result: JsonObject) => void; reject: (err: Error) => void }
+    { resolve: (result: JsonObject) => void; reject: (err: Error) => void; timer?: NodeJS.Timeout }
   >();
   private readonly input: AsyncIterator<UserInput>;
   private readonly queued: UserInput[] = [];
@@ -247,7 +247,7 @@ class MistralVibeSession implements AgentSession {
     private readonly onModelsDiscovered: (models: AgentModel[]) => void,
   ) {
     this.input = ctx.input[Symbol.asyncIterator]();
-    this.mode = ctx.meta.mode ?? 'default';
+    this.mode = ctx.meta.mode ?? 'auto';
     ctx.abort.signal.addEventListener('abort', () => this.close(), { once: true });
     void this.run().catch((err: unknown) => {
       if (!this.closed) {
@@ -297,11 +297,18 @@ class MistralVibeSession implements AgentSession {
     this.child.stdin.write(`${JSON.stringify(payload)}\n`);
   }
 
-  private request(method: string, params: JsonObject): Promise<JsonObject> {
+  private request(method: string, params: JsonObject, timeoutMs = 60_000): Promise<JsonObject> {
     if (this.closed) return Promise.reject(new Error('Mistral Vibe session is closed.'));
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
+      const timer =
+        timeoutMs > 0
+          ? setTimeout(() => {
+              this.pending.delete(id);
+              reject(new Error(`Mistral Vibe did not respond to ${method}.`));
+            }, timeoutMs)
+          : undefined;
+      this.pending.set(id, { resolve, reject, timer });
       this.sendRaw({ jsonrpc: '2.0', id, method, params });
     });
   }
@@ -329,6 +336,10 @@ class MistralVibeSession implements AgentSession {
       this.stderrTail.push(line.trim());
       if (this.stderrTail.length > 6) this.stderrTail.shift();
       this.ctx.log(`vibe-acp: ${line}`);
+    });
+    child.stdin.on('error', (err) => {
+      this.failPending(err);
+      this.close();
     });
     child.on('error', (err) => {
       this.failPending(err);
@@ -453,10 +464,14 @@ class MistralVibeSession implements AgentSession {
         : next.message.content;
     this.sentSystemContext = true;
 
-    void this.request('session/prompt', {
-      sessionId: this.sessionId,
-      prompt: [{ type: 'text', text: promptText }],
-    })
+    void this.request(
+      'session/prompt',
+      {
+        sessionId: this.sessionId,
+        prompt: [{ type: 'text', text: promptText }],
+      },
+      0,
+    )
       .then((res) => {
         this.flushAssistantBuffers();
         const stopReason = typeof res.stopReason === 'string' ? res.stopReason : '';
@@ -550,6 +565,7 @@ class MistralVibeSession implements AgentSession {
     if (typeof msg.id === 'number') {
       const waiter = this.pending.get(msg.id);
       if (!waiter) return;
+      if (waiter.timer) clearTimeout(waiter.timer);
       this.pending.delete(msg.id);
       if (msg.error !== undefined) {
         const errObj = object(msg.error);
@@ -728,7 +744,10 @@ class MistralVibeSession implements AgentSession {
   }
 
   private failPending(err: Error): void {
-    for (const waiter of this.pending.values()) waiter.reject(err);
+    for (const waiter of this.pending.values()) {
+      if (waiter.timer) clearTimeout(waiter.timer);
+      waiter.reject(err);
+    }
     this.pending.clear();
   }
 

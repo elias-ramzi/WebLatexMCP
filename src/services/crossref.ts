@@ -15,17 +15,18 @@
  * and the query string.
  */
 
-import { getServerVersion } from '../lib/version.js';
 import { formatRecordKey, parseRecordKey } from '../lib/referenceKey.js';
 import {
   bibtexEntrySpan,
-  BODY_EXCERPT,
-  REQUEST_TIMEOUT_MS,
   BackendUnavailableError,
   RecordNotFoundError,
   assertApiBody,
+  buildUserAgent,
+  defaultFetchImpl,
+  encodeDoiPath,
   fetchOrUnavailable,
   readBodyOrUnavailable,
+  readJsonOrUnavailable,
   assertApiShape,
   httpHint,
   type FetchLike,
@@ -108,8 +109,7 @@ export class CrossrefService implements ReferenceBackend {
   private readonly contactEmail: string | undefined;
 
   constructor(fetchImpl?: FetchLike, opts: { baseUrl?: string; contactEmail?: string } = {}) {
-    this.fetchImpl =
-      fetchImpl ?? ((url, init) => fetch(url, { headers: init?.headers, signal: timeoutSignal() }));
+    this.fetchImpl = fetchImpl ?? defaultFetchImpl();
     this.baseUrl = (opts.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, '');
     this.contactEmail = opts.contactEmail;
   }
@@ -119,9 +119,7 @@ export class CrossrefService implements ReferenceBackend {
    * contact address — it is only ever the one passed into the constructor.
    */
   private userAgent(): string {
-    const version = getServerVersion();
-    const contact = this.contactEmail ? `; mailto:${this.contactEmail}` : '';
-    return `web-latex-mcp/${version} (+https://github.com/elias-ramzi/WebLatexMCP${contact})`;
+    return buildUserAgent(this.contactEmail);
   }
 
   /** Search Crossref works, returning the top matches with their record keys. */
@@ -158,20 +156,11 @@ export class CrossrefService implements ReferenceBackend {
     // Read as text, not `res.json()`: a 200 can still carry a bot-challenge/interstitial page,
     // and the raw body is what makes that diagnosable instead of an "Unexpected token '<'"
     // buried inside JSON.parse.
-    const body = await readBodyOrUnavailable(SERVICE, res, `a search for "${trimmed}"`);
-    assertApiBody(SERVICE, body, `a search for "${trimmed}"`);
-    let data: CrossrefSearchResponse;
-    try {
-      data = JSON.parse(body) as CrossrefSearchResponse;
-    } catch {
-      // Unavailable, not a plain error: a backend that answers with unparseable JSON has failed
-      // to answer at all, so the resolver may substitute another one.
-      throw new BackendUnavailableError(
-        SERVICE,
-        `Crossref returned a body that is not JSON for a search for "${trimmed}". Body began: ` +
-          JSON.stringify(body.trimStart().slice(0, BODY_EXCERPT)),
-      );
-    }
+    const { data, body } = await readJsonOrUnavailable<CrossrefSearchResponse>(
+      SERVICE,
+      res,
+      `a search for "${trimmed}"`,
+    );
     // `message` present as an OBJECT with no `items` is a legitimate empty answer. Absent — or an
     // ARRAY, which is the shape Crossref's own validation-failure envelope uses — means the
     // request was rejected without an error status, which is not an answer about the query.
@@ -254,15 +243,7 @@ export class CrossrefService implements ReferenceBackend {
       throw new Error(`"${doiOrKey}" is a ${parsed.source} key, not a Crossref DOI.`);
     }
     const doi = parsed.id;
-    // Per-segment encoding preserves the DOI's structural "/" (registrant/suffix) while
-    // encoding everything else in each segment — a bare interpolation would leave unsafe
-    // characters in the path, and a whole-string encodeURIComponent would encode the "/"
-    // itself and break the path.
-    const encodedDoi = doi
-      .split('/')
-      .map((segment) => encodeURIComponent(segment))
-      .join('/');
-    const url = `${this.baseUrl}/works/${encodedDoi}/transform`;
+    const url = `${this.baseUrl}/works/${encodeDoiPath(doi)}/transform`;
     const res = await fetchOrUnavailable(
       SERVICE,
       this.fetchImpl,
@@ -312,12 +293,4 @@ export class CrossrefService implements ReferenceBackend {
     // untouched — choosing where to cut is all this does.
     return text.slice(span.start, span.end);
   }
-}
-
-/** Abort signal that fires after the SHARED `REQUEST_TIMEOUT_MS`, so a hung request can't wedge a
- * tool. Imported, never redeclared: `transportReason` quotes that same constant back as "timed
- * out after 15s", so a local copy drifting would make the error message lie about the wait the
- * user just sat through. Same rule as `parseCompilerChoice` — both answers from one place. */
-function timeoutSignal(): AbortSignal {
-  return AbortSignal.timeout(REQUEST_TIMEOUT_MS);
 }

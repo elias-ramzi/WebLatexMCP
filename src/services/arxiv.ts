@@ -17,12 +17,14 @@
  * Keeping the fetch injectable lets unit tests feed canned Atom XML responses with no network.
  */
 
-import { getServerVersion } from '../lib/version.js';
+import { escapeLiteral } from '../lib/searchPattern.js';
 import {
   BODY_EXCERPT,
-  REQUEST_TIMEOUT_MS,
   BackendUnavailableError,
+  buildUserAgent,
+  defaultFetchImpl,
   fetchOrUnavailable,
+  isChallengePage,
   readBodyOrUnavailable,
   httpHint,
   type FetchLike,
@@ -33,7 +35,6 @@ export type { FetchResponse, FetchLike } from './referenceBackend.js';
 const SERVICE = 'arXiv';
 
 const DEFAULT_BASE_URL = 'https://export.arxiv.org/api/query';
-const USER_AGENT_URL = '+https://github.com/elias-ramzi/WebLatexMCP';
 
 /** One preprint returned by the arXiv Atom API. */
 export interface ArxivHit {
@@ -89,27 +90,17 @@ function parseEntryId(rawId: string): { arxivId: string; version?: number; url: 
     .replace(/^https?:\/\/(?:www\.)?arxiv\.org\/abs\//i, '')
     .replace(/^arxiv:\s*/i, '')
     .trim();
-  const modern = MODERN_ID_RE.exec(cleaned);
-  if (modern?.[1]) {
-    const version = modern[2] !== undefined ? Number(modern[2]) : undefined;
-    const suffix = version !== undefined ? `v${version}` : '';
-    return {
-      arxivId: modern[1],
-      ...(version !== undefined && Number.isFinite(version) ? { version } : {}),
-      url: `https://arxiv.org/abs/${modern[1]}${suffix}`,
-    };
-  }
-  const legacy = LEGACY_ID_RE.exec(cleaned);
-  if (legacy?.[1]) {
-    const version = legacy[2] !== undefined ? Number(legacy[2]) : undefined;
-    const suffix = version !== undefined ? `v${version}` : '';
-    return {
-      arxivId: legacy[1],
-      ...(version !== undefined && Number.isFinite(version) ? { version } : {}),
-      url: `https://arxiv.org/abs/${legacy[1]}${suffix}`,
-    };
-  }
-  return null;
+  const match = MODERN_ID_RE.exec(cleaned) ?? LEGACY_ID_RE.exec(cleaned);
+  if (!match?.[1]) return null;
+  const arxivId = match[1];
+  const version = match[2] !== undefined ? Number(match[2]) : undefined;
+  const hasVersion = version !== undefined && Number.isFinite(version);
+  const suffix = hasVersion ? `v${version}` : '';
+  return {
+    arxivId,
+    ...(hasVersion ? { version } : {}),
+    url: `https://arxiv.org/abs/${arxivId}${suffix}`,
+  };
 }
 
 /** Decode XML character entities (the five predefined names plus numeric references). */
@@ -144,7 +135,7 @@ function cleanText(raw: string): string {
 
 /** Extract the text of the first `<tag>...</tag>` inside `block`, or `undefined` when absent. */
 function firstTag(block: string, tag: string): string | undefined {
-  const escaped = tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const escaped = escapeLiteral(tag);
   const match = new RegExp(`<${escaped}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${escaped}>`, 'i').exec(block);
   if (!match?.[1]) return undefined;
   const cleaned = cleanText(match[1]);
@@ -153,8 +144,8 @@ function firstTag(block: string, tag: string): string | undefined {
 
 /** Extract the value of `attr="..."` (or single-quoted) on the first self-closing/opening `<tag>`. */
 function firstTagAttr(block: string, tag: string, attr: string): string | undefined {
-  const escapedTag = tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const escapedAttr = attr.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const escapedTag = escapeLiteral(tag);
+  const escapedAttr = escapeLiteral(attr);
   const tagMatch = new RegExp(`<${escapedTag}(\\s[^>]*?)\\/?>`, 'i').exec(block);
   if (!tagMatch?.[1]) return undefined;
   const attrMatch = new RegExp(`${escapedAttr}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, 'i').exec(
@@ -206,7 +197,7 @@ function buildSearchQuery(query: string): string {
 function assertAtomFeed(body: string, what: string): void {
   const head = body.trimStart();
   if (/<feed(?:\s|>)/i.test(head)) return;
-  const challenge = /not a bot|proof[- ]of[- ]work|anubis/i.test(head.slice(0, 2000));
+  const challenge = isChallengePage(head);
   const isHtml = /^<(?:!doctype\s+html|html)/i.test(head);
   throw new BackendUnavailableError(
     SERVICE,
@@ -269,19 +260,15 @@ export class ArxivService {
   private readonly contactEmail: string | undefined;
 
   constructor(fetchImpl?: FetchLike, opts: { baseUrl?: string; contactEmail?: string } = {}) {
-    this.fetchImpl =
-      fetchImpl ??
-      ((url, init) =>
-        fetch(url, { headers: init?.headers, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) }));
+    this.fetchImpl = fetchImpl ?? defaultFetchImpl();
     this.baseUrl = (opts.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, '');
     this.contactEmail = opts.contactEmail;
   }
 
   private headers(): Record<string, string> {
-    const contact = this.contactEmail ? `; mailto:${this.contactEmail}` : '';
     return {
       Accept: 'application/atom+xml, application/xml, text/xml',
-      'User-Agent': `WebLatexMCP/${getServerVersion()} (${USER_AGENT_URL}${contact})`,
+      'User-Agent': buildUserAgent(this.contactEmail),
     };
   }
 

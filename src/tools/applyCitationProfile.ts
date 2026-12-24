@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/server';
 import type { AppContext } from '../context.js';
 import { errorResult } from '../lib/errors.js';
+import { quoteId } from '../lib/projectId.js';
 import { changeDiff, changedPath } from '../lib/changeDiff.js';
 import { applyProfile, describeProfile, type ProfiledEntry } from '../lib/citationProfile.js';
 import { CITATIONS_MAX_FINDINGS, CITATIONS_MAX_PLACES } from '../lib/citationsBudget.js';
@@ -145,7 +146,7 @@ export function registerApplyCitationProfile(server: McpServer, ctx: AppContext)
           const profile = await ctx.citationProfiles.get(id);
           if (profile === null) {
             throw new Error(
-              `Project "${id}" has no citation profile, so there is nothing to apply. Set one ` +
+              `Project ${quoteId(id)} has no citation profile, so there is nothing to apply. Set one ` +
                 'with set_citation_profile first.',
             );
           }
@@ -155,7 +156,7 @@ export function registerApplyCitationProfile(server: McpServer, ctx: AppContext)
           const existing = await ctx.files.readTextExact(dir, bibPath);
           if (existing === null) {
             throw new Error(
-              `"${bibPath}" is not valid UTF-8 (likely Latin-1 or another legacy encoding), and ` +
+              `${quoteId(bibPath)} is not valid UTF-8 (likely Latin-1 or another legacy encoding), and ` +
                 'apply_citation_profile rewrites the whole bibliography as UTF-8. Nothing was ' +
                 'written. Convert the file to UTF-8 first (e.g. iconv -f latin1 -t utf-8).',
             );
@@ -172,7 +173,7 @@ export function registerApplyCitationProfile(server: McpServer, ctx: AppContext)
             entriesOmitted: listed.omitted,
           };
           const header =
-            `${bibPath}: profile ${describeProfile(profile)} — ` +
+            `${quoteId(bibPath)}: profile ${describeProfile(profile)} — ` +
             `${fieldsRemoved} field(s) in ${result.changed.length} entr` +
             `${result.changed.length === 1 ? 'y' : 'ies'}`;
           const body = [
@@ -193,7 +194,7 @@ export function registerApplyCitationProfile(server: McpServer, ctx: AppContext)
             throw new Error(
               `Applying the citation profile would remove ${fieldsRemoved} field(s) from ` +
                 `${result.changed.length} entr${result.changed.length === 1 ? 'y' : 'ies'} of ` +
-                `"${bibPath}", and a .bib change needs the user's approval. Show the user the ` +
+                `${quoteId(bibPath)}, and a .bib change needs the user's approval. Show the user the ` +
                 'change (dryRun: true lists it), then retry with confirmBibEdit: true.',
             );
           }

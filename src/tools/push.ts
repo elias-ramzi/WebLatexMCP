@@ -7,6 +7,7 @@ import { originNote, withOriginNote } from '../lib/originRepoint.js';
 import { errorResult } from '../lib/errors.js';
 import { redact } from '../lib/redact.js';
 import { redactGitUrlCredentials } from '../lib/gitUrlCredentials.js';
+import { quoteId } from '../lib/projectId.js';
 import { renderLandedUpstream, renderRebasedOver } from '../lib/conflictText.js';
 import {
   CONFLICT_MAX_FILES,
@@ -310,6 +311,12 @@ export function registerPush(server: McpServer, ctx: AppContext): void {
           }
           if (mode === 'branch' && !branch) {
             throw new Error('Branch mode requires a "branch" name.');
+          }
+          if (mode === 'branch' && branch?.startsWith('-')) {
+            throw new Error(`Invalid branch name ${quoteId(branch)}.`);
+          }
+          if (mode === 'branch' && base !== undefined && base.startsWith('-')) {
+            throw new Error(`Invalid base branch name ${quoteId(base)}.`);
           }
           if (mode === 'branch' && !approve && !resolving && !message) {
             throw new Error('Branch mode requires a commit "message" to stage the work.');

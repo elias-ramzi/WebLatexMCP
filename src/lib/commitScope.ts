@@ -25,6 +25,8 @@
  * take, and it is the documented single-session behaviour (`ignoredCommit.test.ts` pins it).
  */
 
+import { quoteId } from './projectId.js';
+
 export type DefaultScopeDecision = { scope: 'session' | 'all' } | { refusal: string };
 
 /** The scope for a call that passed none. A caller's own `scope` always wins and never gets here. */
@@ -43,7 +45,7 @@ export function resolveCommitScope(input: {
 }): DefaultScopeDecision {
   if (input.tracksChanges) return { scope: 'session' };
   if (input.livePeerIds.length === 0) return { scope: 'all' };
-  const named = input.livePeerIds.map((p) => `"${p}"`).join(', ');
+  const named = input.livePeerIds.map(quoteId).join(', ');
   return {
     refusal:
       'Nothing committed: this session has no changes of its own to commit (nothing it wrote ' +

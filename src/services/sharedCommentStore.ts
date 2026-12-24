@@ -1,8 +1,9 @@
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdir, readdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, unlink } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
+import { writeAtomic } from './sessionRegistry.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -60,8 +61,6 @@ export interface NewSharedComment {
   note: string;
   author?: string;
 }
-
-let tempCounter = 0;
 
 function clampText(raw: string, max: number): string {
   return raw.length > max ? raw.slice(0, max) : raw;
@@ -202,14 +201,7 @@ async function writeThreadAtomic(dir: string, thread: SharedCommentThread): Prom
   }
   await mkdir(dir, { recursive: true });
   const content = JSON.stringify({ version: FILE_VERSION, ...thread }, null, 2) + '\n';
-  const tmp = path.join(dir, `.${thread.id}.${process.pid}.${++tempCounter}.tmp`);
-  try {
-    await writeFile(tmp, content, 'utf8');
-    await rename(tmp, target);
-  } catch (err) {
-    await unlink(tmp).catch(() => {});
-    throw err;
-  }
+  await writeAtomic(target, content);
 }
 
 /**

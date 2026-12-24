@@ -9,6 +9,8 @@
  * apart from "this backend answered with zero results" or a caller error.
  */
 
+import { getServerVersion } from '../lib/version.js';
+
 /** The subset of `fetch`'s Response this client needs — keeps tests trivial. */
 export interface FetchResponse {
   ok: boolean;
@@ -107,6 +109,45 @@ export const BODY_EXCERPT = 180;
 
 /** Shared request timeout, so a hung request cannot wedge a tool. */
 export const REQUEST_TIMEOUT_MS = 15_000;
+
+/** Repo URL identified in the User-Agent, per bibliography API "polite pool" conventions. */
+const USER_AGENT_URL = '+https://github.com/elias-ramzi/WebLatexMCP';
+
+/**
+ * Default `fetch` implementation wired with an abort signal using the shared
+ * {@link REQUEST_TIMEOUT_MS}, so a hung request cannot wedge a tool.
+ * Imported, never redeclared: `transportReason` quotes that same constant back as "timed out after
+ * 15s", so a local copy drifting would make the error message lie about the wait.
+ */
+export function defaultFetchImpl(): FetchLike {
+  return (url, init) =>
+    fetch(url, { headers: init?.headers, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+}
+
+/**
+ * Identifying `User-Agent` for bibliography API polite pools. Never invents a contact address —
+ * `mailto:` is appended only when the caller configured one.
+ */
+export function buildUserAgent(contactEmail?: string): string {
+  const contact = contactEmail ? `; mailto:${contactEmail}` : '';
+  return `web-latex-mcp/${getServerVersion()} (${USER_AGENT_URL}${contact})`;
+}
+
+/**
+ * Encode a DOI for a URL path segment by segment, preserving its structural `/` (registrant/suffix)
+ * while encoding everything else within each segment.
+ */
+export function encodeDoiPath(doi: string): string {
+  return doi
+    .split('/')
+    .map((segment) => encodeURIComponent(segment))
+    .join('/');
+}
+
+/** Whether the leading slice of a response body looks like an anti-bot proof-of-work challenge. */
+export function isChallengePage(head: string): boolean {
+  return /not a bot|proof[- ]of[- ]work|anubis/i.test(head.slice(0, 2000));
+}
 
 /**
  * BibTeX entry header, e.g. `@inproceedings{DBLP:conf/cvpr/HeZRS16,`, **anchored to the start of
@@ -479,7 +520,7 @@ function nextEntryHeader(text: string, from: number): Continuation {
 export function assertApiBody(service: string, body: string, what: string): void {
   const head = body.trimStart();
   if (!head.startsWith('<')) return;
-  const challenge = /not a bot|proof[- ]of[- ]work|anubis/i.test(head.slice(0, 2000));
+  const challenge = isChallengePage(head);
   throw new BackendUnavailableError(
     service,
     `${service} answered ${what} with an HTML page instead of API data` +
@@ -547,6 +588,32 @@ export async function readBodyOrUnavailable(
       service,
       `${service} could not be reached for ${what}: ${transportReason(err)} while reading the ` +
         `response body.`,
+    );
+  }
+}
+
+/**
+ * Read a response body, reject HTML interstitials, and parse JSON — turning any failure
+ * (streaming error, HTML page, or invalid JSON) into {@link BackendUnavailableError}.
+ * Returns both the parsed value and raw `body` so callers can pass `body` to
+ * {@link assertApiShape}.
+ */
+export async function readJsonOrUnavailable<T>(
+  service: string,
+  res: FetchResponse,
+  what: string,
+): Promise<{ data: T; body: string }> {
+  const body = await readBodyOrUnavailable(service, res, what);
+  assertApiBody(service, body, what);
+  try {
+    return { data: JSON.parse(body) as T, body };
+  } catch {
+    // Unavailable, not a plain error: a backend that answers with unparseable JSON has failed
+    // to answer at all, so the resolver may substitute another one.
+    throw new BackendUnavailableError(
+      service,
+      `${service} returned a body that is not JSON for ${what}. Body began: ` +
+        JSON.stringify(body.trimStart().slice(0, BODY_EXCERPT)),
     );
   }
 }

@@ -1600,6 +1600,7 @@ export async function startVoice(requested) {
     else await startMistral();
   } catch (err) {
     if (voice.active) {
+      stopCallTimer();
       cleanupMedia();
       setPhase("error", /** @type {Error} */ (err).message);
     }

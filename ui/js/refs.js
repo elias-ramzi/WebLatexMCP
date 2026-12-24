@@ -2,6 +2,7 @@
 // In-UI References & Citation Health panel (backed by list_references, check_citations,
 // search_references, search_arxiv, and add_citation).
 import { $, h, api, flash, S } from "./dom.js";
+import { toClipboard, uiShowCopy } from "./dialogs.js";
 
 /** @type {{ onInsert?: (cite: string) => void }} */
 export const refsHooks = {};
@@ -9,10 +10,21 @@ export const refsHooks = {};
 /** @type {{ paper: string | null, tab: "bib" | "health" | "search", refs: any[], health: any }} */
 const rf = { paper: null, tab: "bib", refs: [], health: null };
 
+/** Format authors from either `authors: string[]` or legacy `author: string`.
+ *  @param {any} entry @param {number} [limit] */
+function formatAuthors(entry, limit = 3) {
+  if (Array.isArray(entry?.authors) && entry.authors.length) {
+    const shown = entry.authors.slice(0, limit).join(", ");
+    return entry.authors.length > limit ? shown + " et al." : shown;
+  }
+  return typeof entry?.author === "string" ? entry.author : "";
+}
+
 function insertCite(/** @type {string} */ key) {
   if (!key) return;
-  if (refsHooks.onInsert) refsHooks.onInsert("\\cite{" + key + "}");
-  else navigator.clipboard?.writeText("\\cite{" + key + "}").then(() => flash("Copied citation", 1500));
+  const cite = "\\cite{" + key + "}";
+  if (refsHooks.onInsert) refsHooks.onInsert(cite);
+  else void toClipboard(cite).then(() => flash("Copied citation", 1500), () => uiShowCopy("Citation", cite));
 }
 
 function renderTabs() {
@@ -32,13 +44,13 @@ function renderTabs() {
 
 function renderBibList() {
   const body = $("#refs-body"), q = (/** @type {HTMLInputElement} */ ($("#refs-filter"))?.value || "").trim().toLowerCase();
-  const list = rf.refs.filter((r) => !q || (r.key + " " + (r.title || "") + " " + (r.author || "") + " " + (r.year || "")).toLowerCase().includes(q));
+  const list = rf.refs.filter((r) => !q || (r.key + " " + (r.title || "") + " " + formatAuthors(r, 20) + " " + (r.year || "")).toLowerCase().includes(q));
   if (!list.length) {
     body.replaceChildren(h("div", { class: "small" }, rf.refs.length ? "No matching references." : "No references in your bibliography yet."));
     return;
   }
   body.replaceChildren(h("div", { class: "ref-list" }, ...list.slice(0, 200).map((r) => {
-    const meta = [r.author, r.year, r.venue].filter(Boolean).join(" · ");
+    const meta = [formatAuthors(r), r.year, r.venue].filter(Boolean).join(" · ");
     const secondary = [r.key, r.type].filter(Boolean).join(" · ");
     return h("div", { class: "ref-row" },
       h("div", { class: "ref-main" },
@@ -55,7 +67,7 @@ function renderBibList() {
 function renderHealth() {
   const body = $("#refs-body"), hl = rf.health;
   if (!hl) { body.replaceChildren(h("div", { class: "small" }, "Run a citation check to scan your paper.")); return; }
-  if (hl.raw && !hl.missing?.length && !hl.unused?.length && !hl.duplicates?.length && !hl.issues?.length) {
+  if (hl.raw && !hl.missing?.length && !hl.unused?.length && !hl.duplicates?.length && !hl.incomplete?.length) {
     body.replaceChildren(
       h("div", { class: "small" }, "Citation report ready."),
       h("details", { class: "adv-section", style: "margin-top:8px" },
@@ -67,11 +79,11 @@ function renderHealth() {
   }
   /** @type {HTMLElement[]} */
   const parts = [];
-  const block = (/** @type {string} */ title, /** @type {string[]} */ items, /** @type {string} */ cls) => {
+  const block = (/** @type {string} */ title, /** @type {any[]} */ items, /** @type {string} */ cls) => {
     if (!items || !items.length) return;
     parts.push(h("h4", { class: cls }, title + " (" + items.length + ")"));
     parts.push(h("div", { class: "ref-chips" }, ...items.slice(0, 80).map((k) =>
-      h("span", { class: "git-pill " + cls }, String(k)),
+      h("span", { class: "git-pill " + cls }, typeof k === "string" ? k : String(k?.key || "")),
     )));
   };
   block("Missing citations", hl.missing, "warn");
@@ -103,52 +115,59 @@ async function runSearch() {
       body.replaceChildren(h("div", { class: "small" }, r.text || "No results found."));
       return;
     }
-    body.replaceChildren(h("div", { class: "ref-list" }, ...items.map((/** @type {any} */ it) =>
-      h("div", { class: "ref-row" },
+    body.replaceChildren(h("div", { class: "ref-list" }, ...items.map((/** @type {any} */ it) => {
+      const addKey = (typeof it.key === "string" && it.key.trim())
+        || (typeof it.doi === "string" && it.doi.trim())
+        || "";
+      const actionBtn = addKey ? h("button", {
+        type: "button", class: "primary small",
+        onclick: async (/** @type {any} */ e) => {
+          const btn = e.currentTarget;
+          btn.disabled = true; btn.textContent = "Adding…";
+          try {
+            const prevKeys = new Set(rf.refs.map((x) => x.key));
+            const add = await api("POST", "/api/references/add", {
+              paper: rf.paper,
+              key: addKey,
+              ...(it.doi ? { doi: it.doi } : {}),
+            });
+            flash(add.text || "Reference added.", 4000);
+            btn.textContent = "Added";
+            await loadRefs();
+            const textMatch = typeof add.text === "string"
+              ? add.text.match(/^added (\S+) to /i) || add.text.match(/^(\S+) is already in /i)
+              : null;
+            const addedKey = (typeof add.key === "string" && add.key)
+              || (textMatch && textMatch[1])
+              || rf.refs.find((x) => x.key && !prevKeys.has(x.key))?.key
+              || "";
+            if (addedKey && refsHooks.onInsert && !btn.parentElement?.querySelector(".ref-cite-now")) {
+              btn.after(h("button", {
+                type: "button", class: "ghost small ref-cite-now",
+                title: "Insert citation at cursor",
+                onclick: () => insertCite(addedKey),
+              }, "Cite"));
+            }
+          } catch (err) {
+            btn.disabled = false; btn.textContent = "Add";
+            flash(/** @type {Error} */ (err).message, 7000);
+          }
+        },
+      }, "Add") : it.arxivId ? h("button", {
+        type: "button", class: "ghost small", disabled: true,
+        title: "No DOI on this arXiv record — search Papers to add verified BibTeX",
+      }, "Add") : null;
+      return h("div", { class: "ref-row" },
         h("div", { class: "ref-main" },
           h("div", { class: "ref-title" }, it.title || "(untitled)"),
           h("div", { class: "small" }, [
-            Array.isArray(it.authors) ? it.authors.slice(0, 3).join(", ") : it.author,
+            formatAuthors(it),
             it.year, it.venue, it.doi ? "DOI: " + it.doi : it.arxivId ? "arXiv: " + it.arxivId : "",
           ].filter(Boolean).join(" · ")),
         ),
-        (it.doi || it.arxivId) ? h("button", {
-          type: "button", class: "primary small",
-          onclick: async (/** @type {any} */ e) => {
-            const btn = e.currentTarget;
-            btn.disabled = true; btn.textContent = "Adding…";
-            try {
-              const prevKeys = new Set(rf.refs.map((x) => x.key));
-              const add = await api("POST", "/api/references/add", {
-                paper: rf.paper,
-                ...(it.doi ? { doi: it.doi } : {}),
-                ...(it.arxivId ? { arxivId: it.arxivId } : {}),
-              });
-              flash(add.text || "Reference added.", 4000);
-              btn.textContent = "Added";
-              await loadRefs();
-              const textMatch = typeof add.text === "string"
-                ? add.text.match(/^added (\S+) to /i) || add.text.match(/^(\S+) is already in /i)
-                : null;
-              const addedKey = (typeof add.key === "string" && add.key)
-                || (textMatch && textMatch[1])
-                || rf.refs.find((x) => x.key && !prevKeys.has(x.key))?.key
-                || "";
-              if (addedKey && refsHooks.onInsert && !btn.parentElement?.querySelector(".ref-cite-now")) {
-                btn.after(h("button", {
-                  type: "button", class: "ghost small ref-cite-now",
-                  title: "Insert citation at cursor",
-                  onclick: () => insertCite(addedKey),
-                }, "Cite"));
-              }
-            } catch (err) {
-              btn.disabled = false; btn.textContent = "Add";
-              flash(/** @type {Error} */ (err).message, 7000);
-            }
-          },
-        }, "Add") : null,
-      ),
-    )));
+        actionBtn,
+      );
+    })));
   } catch (e) {
     body.replaceChildren(h("div", { class: "dlg-err" }, /** @type {Error} */ (e).message));
   }

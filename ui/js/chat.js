@@ -6,9 +6,9 @@
 // differs is the source: /api/chat of web-latex-mcp ui, fed by the UI's agent backends, instead of
 // a transcript and a terminal.
 import { $, h, api, flash, ICONS, ago, when, sideStore, smooth, menuInit, menuOpen, menuClose, ANCHORED,
-  S, TOKEN } from "./dom.js";
+  S, TOKEN, readSseStream } from "./dom.js";
 import { uiConfirm, copyWithTick, toClipboard, uiShowCopy } from "./dialogs.js";
-import { md, mdInline, linkNodes, COPY_SVG, hydratePrs } from "./md.js";
+import { md, mdInline, linkNodes, COPY_SVG } from "./md.js";
 
 export const chat = {
   /** @type {string | null} */ paper: null,
@@ -268,7 +268,6 @@ function addItem(it) {
   } else if (it.k === "text") {
     const el = h("div", { class: "m-text" });
     el.innerHTML = md(it.text);  // md() escapes all of the text: see esc()
-    hydratePrs();
     log.append(el);
     log.append(answerActs(it));
   } else if (it.k === "thinking") {
@@ -981,41 +980,11 @@ async function startChatStream() {
     clearPollSoon();
     clearTimeout(chat.timer);
     reader = res.body.getReader();
-    const decoder = new TextDecoder("utf-8");
-    let buf = "";
-    let trailingCr = false;
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      if (ctrl.signal.aborted || gen !== chat.gen || chat.paper !== paper) {
-        reader.cancel().catch(() => {});
-        return;
-      }
-      let chunk = decoder.decode(value, { stream: true });
-      if (trailingCr) {
-        chunk = chunk.startsWith("\n") ? chunk.slice(1) : chunk;
-        trailingCr = false;
-      }
-      if (chunk.endsWith("\r")) {
-        trailingCr = true;
-        chunk = chunk.slice(0, -1) + "\n";
-      }
-      buf = (buf + chunk).replace(/\r\n/g, "\n").replace(/\r/g, "\n");
-      let idx;
-      while ((idx = buf.indexOf("\n\n")) !== -1) {
-        const block = buf.slice(0, idx);
-        buf = buf.slice(idx + 2);
-        let eventName = "message";
-        /** @type {string[]} */
-        const dataLines = [];
-        for (const line of block.split("\n")) {
-          if (!line || line.startsWith(":")) continue;
-          if (line.startsWith("event:")) eventName = line.slice(6).trim();
-          else if (line.startsWith("data:")) dataLines.push(line.slice(5).replace(/^ /, ""));
-        }
-        if (dataLines.length) handleStreamEvent(eventName, dataLines.join("\n"), paper, gen);
-      }
-    }
+    await readSseStream(
+      reader,
+      (eventName, dataStr) => handleStreamEvent(eventName, dataStr, paper, gen),
+      () => ctrl.signal.aborted || gen !== chat.gen || chat.paper !== paper,
+    );
   } catch {
     // handled below unless aborted
   } finally {
@@ -1406,15 +1375,16 @@ export function pickerKey(e) {
   return true;
 }
 
-// ---- model, effort and mode menus (as claude.ai's)
+// ---- assistant, model, effort and mode menus (as claude.ai's)
 const pop = { /** @type {string | null} */ kind: null, /** @type {any[]} */ rows: [], hl: -1,
-  /** @type {any[] | null} the effort panel's rows, while it is open */ side: null, pinned: false };
-const POP_OPENERS = { context: "#c-ctx-btn", agent: "#c-agent-btn", model: "#c-model-btn", mode: "#c-mode-btn" };
+  /** @type {any[] | null} the active vendor/effort panel's rows, while it is open */ side: null,
+  /** @type {string | null} */ sideId: null, pinned: false };
+const POP_OPENERS = { context: "#c-ctx-btn", model: "#c-model-btn", mode: "#c-mode-btn" };
 /** @param {string | null} kind */
 const opener = (kind) => $(POP_OPENERS[/** @type {keyof typeof POP_OPENERS} */ (kind)] || "#c-input");
 function popGone() {  // what the menu leaves behind once closed (by the page, or by the browser: a click outside, Esc)
   if (pop.kind) opener(pop.kind).setAttribute("aria-expanded", "false");
-  pop.kind = null; pop.side = null; pop.pinned = false;
+  pop.kind = null; pop.side = null; pop.sideId = null; pop.pinned = false;
   menuClose($("#c-pop2"));
 }
 export function closePop() {
@@ -1424,9 +1394,9 @@ export function closePop() {
   popGone();
   if (had) to.focus();  // it closed with focus in it: focus back where it came from
 }
-function sideAway() {  // the effort panel closes, unless a click opened it
+function sideAway() {  // the submenu panel closes, unless a click pinned it
   if (pop.pinned || $("#c-pop2").hidden) return;
-  menuClose($("#c-pop2")); pop.side = null;
+  menuClose($("#c-pop2")); pop.side = null; pop.sideId = null;
   document.querySelectorAll("#c-pop .row.sub-on").forEach((b) => b.classList.remove("sub-on"));
 }
 /** @param {string} kind @param {string | null} head @param {any[]} rows */
@@ -1435,14 +1405,23 @@ function showPop(kind, head, rows) {
   const el = $("#c-pop"), kids = head ? [h("div", { class: "ph" }, head)] : [];
   rows.forEach((o, i) => {
     if (o.sep) kids.push(h("hr", {}));
-    const radio = o.on !== undefined;  // a choice among others (a model, a mode): its state for a screen reader too
+    const radio = o.on !== undefined;  // a choice among others (a vendor, a mode): its state for a screen reader too
     kids.push(h("button", { type: "button", class: "row", role: radio ? "menuitemradio" : "menuitem",
       disabled: o.disabled,
-      "aria-checked": radio ? String(!!o.on) : null, "data-side": o.side ? "1" : null,
+      "aria-checked": radio ? String(!!o.on) : null,
+      "data-side": o.side ? "1" : null,
+      "data-side-id": o.sideId || null,
       onclick: (/** @type {Event} */ e) => { e.stopPropagation(); if (o.side) pop.pinned = true; o.go(); },
-      onmouseenter: o.side ? () => { if ($("#c-pop2").hidden) { pop.pinned = false; o.go(); } } : () => sideAway() },
-    h("span", { class: "what" }, o.label, o.desc ? h("span", { class: "d" }, o.desc) : null),
-    o.val ? h("span", { class: "val" }, o.val + " ›") : null,
+      onmouseenter: o.side
+        ? () => {
+            if (pop.sideId !== o.sideId || $("#c-pop2").hidden) {
+              pop.pinned = false;
+              o.go();
+            }
+          }
+        : () => sideAway() },
+    h("span", { class: o.desc ? "what col" : "what" }, o.label, o.desc ? h("span", { class: "d" }, o.desc) : null),
+    o.val !== undefined ? h("span", { class: "val" }, o.val ? o.val + " ›" : "›") : null,
     h("span", { class: "ck" }, o.on ? "✓" : ""),
     h("span", { class: "num" }, o.num === undefined ? (i < 9 ? String(i + 1) : "") : o.num)));
   });
@@ -1455,14 +1434,31 @@ function showPop(kind, head, rows) {
   menuOpen(el, opener(kind));
   opener(kind).setAttribute("aria-expanded", "true");
 }
-// the menus' keys: 1-9 pick a row, ↑ ↓ and Enter go through them, Esc closes the effort panel, then the menu
+// the menus' keys: 1-9 pick a row, ↑ ↓ and Enter go through them, → opens a submenu, ←/Esc closes it, then the menu
 function popKeys(/** @type {KeyboardEvent} */ e) {
   if (!pop.kind) return;
-  const side = !!pop.side;  // the effort panel is open: the keys go to it
+  const side = !!pop.side;  // the submenu panel is open: the keys go to it
   const btns = /** @type {HTMLElement[]} */ ([...document.querySelectorAll(side ? "#c-pop2 .row" : "#c-pop .row:not(:disabled)")]);
   if (e.key === "Escape") {
     e.preventDefault();
     if (side) { pop.pinned = false; sideAway(); } else closePop();
+  } else if (e.key === "ArrowLeft" && side) {
+    e.preventDefault();
+    const prevId = pop.sideId;
+    pop.pinned = false;
+    sideAway();
+    const back = prevId
+      ? /** @type {HTMLElement | null} */ (document.querySelector(`#c-pop .row[data-side-id="${CSS.escape(prevId)}"]`))
+      : null;
+    back?.focus();
+  } else if (e.key === "ArrowRight" && !side) {
+    const active = /** @type {HTMLElement | null} */ (document.activeElement);
+    if (active && active.closest("#c-pop") && active.dataset.side === "1") {
+      e.preventDefault();
+      active.click();
+      const firstSub = /** @type {HTMLElement | null} */ (document.querySelector("#c-pop2 .row"));
+      firstSub?.focus();
+    }
   } else if (/^[1-9]$/.test(e.key)) {
     const b = btns[Number(e.key) - 1];
     if (b && b.dataset.side !== "1") { e.preventDefault(); b.click(); }
@@ -1479,16 +1475,24 @@ function popKeys(/** @type {KeyboardEvent} */ e) {
 /** The Claude models, until /api/state's agents say which the page offers. */
 const MODELS = [["", "Default", "The account's default model"], ["fable", "Fable"], ["opus", "Opus"],
   ["sonnet", "Sonnet"], ["haiku", "Haiku"]];
+/** The models a given vendor offers, as [id, label, desc] rows. @param {string} vendorId */
+function agentModelsFor(vendorId) {
+  const m = agentsInfo()[vendorId] && agentsInfo()[vendorId].models;
+  if (m && m.length) return m.map((x) => [x.id, x.label, x.desc || ""]);
+  return vendorId === "claude" ? MODELS : [];
+}
 /** The models the current agent offers, as [id, label, desc] rows. @param {any} r */
 function agentModels(r) {
-  const m = agentsInfo()[curAgent(r)] && agentsInfo()[curAgent(r)].models;
-  if (m && m.length) return m.map((x) => [x.id, x.label, x.desc || ""]);
-  return curAgent(r) === "claude" ? MODELS : [];
+  return agentModelsFor(curAgent(r));
+}
+/** Whether a vendor has effort levels. @param {string} vendorId */
+function vendorHasEffort(vendorId) {
+  const e = agentsInfo()[vendorId] && agentsInfo()[vendorId].efforts;
+  return Array.isArray(e) && e.length > 0;
 }
 /** Whether the current agent has effort levels. @param {any} r */
 function hasEffort(r) {
-  const e = agentsInfo()[curAgent(r)] && agentsInfo()[curAgent(r)].efforts;
-  return Array.isArray(e) && e.length > 0;
+  return vendorHasEffort(curAgent(r));
 }
 const EFFORT_LABEL = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra", max: "Max" };
 const MODE_ROWS = [
@@ -1508,11 +1512,12 @@ async function setSetting(patch, label) {
   pollSoon();
 }
 
-/** The model the pill names: the one set for this paper, else the one the agent runs. @param {string} [m] */
-function modelLabel(m) {
+/** The model the pill names: the one set for this paper, else the one the agent runs. @param {string} [m] @param {string} [vendorId] */
+function modelLabel(m, vendorId) {
   if (!m) return "Default";
-  const known = agentModels(chat.last).find(([id]) => id === m)
-    || agentModels(chat.last).find(([id]) => id && m.toLowerCase().includes(id));
+  const list = vendorId ? agentModelsFor(vendorId) : agentModels(chat.last);
+  const known = list.find(([id]) => id === m)
+    || list.find(([id]) => id && m.toLowerCase().includes(id));
   return known ? known[1] : m;
 }
 
@@ -1525,42 +1530,98 @@ function toggledOff(/** @type {string} */ kind) {
 export function openModelPop() {
   if (toggledOff("model")) return;
   const r = chat.last || {};
-  const cur = r.model || "";
-  const rows = agentModels(r).map(([id, label, desc]) => ({ label, desc,
-    on: id ? (curAgent(r) === "claude" ? cur.toLowerCase().includes(id) : cur === id) : !cur,
-    go: () => setSetting({ model: id }, "Model: " + label + (r.status === "working" ? " (after this turn)" : "")) }));
-  if (hasEffort(r)) rows.push({ label: "Depth",
-    val: EFFORT_LABEL[/** @type {keyof typeof EFFORT_LABEL} */ (r.effort)] || "Default", sep: true,
-    num: "", side: true, go: openEffortPanel });
-  showPop("model", null, rows);
+  const cur = curAgent(r);
+  const rows = Object.entries(agentsInfo()).map(([id, a]) => {
+    const active = id === cur;
+    if (!a.ok) {
+      return {
+        label: a.label || id,
+        desc: a.error,
+        on: active,
+        num: "",
+        go: () => { closePop(); flash(a.error || "That assistant cannot run.", 7000); },
+      };
+    }
+    const curModelText = active && r.model ? modelLabel(r.model, cur) : "";
+    return {
+      label: a.label || id,
+      on: active,
+      val: curModelText && curModelText !== "Default" ? curModelText : "",
+      side: true,
+      sideId: id,
+      num: "",
+      go: () => openVendorPanel(id),
+    };
+  });
+  showPop("model", "Assistant", rows);
 }
 
-/** The agent menu: every agent /api/state offers, with why one that cannot run is listed. */
+/** Harmless alias kept for any caller referencing the old separate assistant button. */
 export function openAgentPop() {
-  if (toggledOff("agent")) return;
-  const r = chat.last || {};
-  const cur = curAgent(r);
-  showPop("agent", "Assistant", Object.entries(agentsInfo()).map(([id, a]) => ({
-    label: a.label || id, desc: a.ok ? (id === cur ? "active" : undefined) : a.error,
-    on: id === cur,
-    go: a.ok
-      ? () => setSetting({ agent: id }, agentLabel(id) + (r.status === "working" ? " (after this turn)" : ""))
-      : () => { closePop(); flash(a.error || "That assistant cannot run.", 7000); },
-  })));
+  openModelPop();
 }
-function openEffortPanel() {
+
+/** @param {string} vendorId */
+function openVendorPanel(vendorId) {
   const r = chat.last || {}, el = $("#c-pop2");
+  const cur = curAgent(r);
+  const info = agentsInfo()[vendorId];
+  if (!info || !info.ok) {
+    pop.pinned = false;
+    sideAway();
+    return;
+  }
+  const isCurrent = vendorId === cur;
+  const curModel = isCurrent ? (r.model || "") : "";
+  const curEffort = isCurrent ? (r.effort || "") : "";
+  const models = agentModelsFor(vendorId);
+  const efforts = Array.isArray(info.efforts) ? info.efforts : [];
+  const label = info.label || vendorId;
   /** @type {any[]} */
-  const kids = [h("div", { class: "ph" }, "Higher depth means more thorough answers, but takes longer and " +
-    "uses your limits faster.")];
-  ["", ...(agentsInfo()[curAgent(r)]?.efforts || [])].forEach((e, i) => {
-    kids.push(h("button", { type: "button", class: "row", role: "menuitemradio",
-      "aria-checked": String(e === (r.effort || "")), onclick: () => setSetting({ effort: e }, "Depth: " + (EFFORT_LABEL[/** @type {keyof typeof EFFORT_LABEL} */ (e)] || "default")) },
-    h("span", { class: "what" }, e ? EFFORT_LABEL[/** @type {keyof typeof EFFORT_LABEL} */ (e)] : "Default",
-      e === "medium" ? h("span", { class: "badge2" }, "Recommended") : null,
-      e === "max" ? h("span", { class: "badge2 warn" }, "⚠ Uses your limits much faster") : null),
-    h("span", { class: "ck" }, e === (r.effort || "") ? "✓" : ""), h("span", { class: "num small" }, String(i + 1))));
-  });
+  const kids = [];
+  if (models.length) {
+    kids.push(h("div", { class: "sec" }, label + " · Models"));
+    models.forEach(([id, mLabel, desc]) => {
+      const on = isCurrent && (id ? (vendorId === "claude" ? curModel.toLowerCase().includes(id) : curModel === id) : !curModel);
+      const patch = isCurrent ? { model: id } : { agent: vendorId, model: id };
+      const msg = (isCurrent ? "Model: " + mLabel : label + " · " + mLabel) +
+        (r.status === "working" ? " (after this turn)" : "");
+      kids.push(h("button", {
+        type: "button",
+        class: "row",
+        role: "menuitemradio",
+        "aria-checked": String(on),
+        onclick: () => setSetting(patch, msg),
+      },
+      h("span", { class: desc ? "what col" : "what" }, mLabel, desc ? h("span", { class: "d" }, desc) : null),
+      h("span", { class: "ck" }, on ? "✓" : "")));
+    });
+  }
+  if (efforts.length) {
+    if (models.length) kids.push(h("hr", {}));
+    kids.push(h("div", { class: "sec" }, "Depth"));
+    ["", ...efforts].forEach((e) => {
+      const on = isCurrent && e === curEffort;
+      const eLabel = e ? EFFORT_LABEL[/** @type {keyof typeof EFFORT_LABEL} */ (e)] || e : "Default";
+      const patch = isCurrent ? { effort: e } : { agent: vendorId, effort: e };
+      const msg = (isCurrent ? "Depth: " + eLabel.toLowerCase() : label + " · " + eLabel) +
+        (r.status === "working" ? " (after this turn)" : "");
+      kids.push(h("button", {
+        type: "button",
+        class: "row",
+        role: "menuitemradio",
+        "aria-checked": String(on),
+        onclick: () => setSetting(patch, msg),
+      },
+      h("span", { class: "what" }, eLabel,
+        e === "medium" ? h("span", { class: "badge2" }, "Recommended") : null,
+        e === "max" ? h("span", { class: "badge2 warn" }, "⚠ Uses your limits much faster") : null),
+      h("span", { class: "ck" }, on ? "✓" : "")));
+    });
+  }
+  if (!kids.length) {
+    kids.push(h("div", { class: "ph" }, label));
+  }
   el.replaceChildren(...kids);
   el.classList.add("beside-left");
   if (!ANCHORED) {
@@ -1569,13 +1630,14 @@ function openEffortPanel() {
     el.style.right = (innerWidth - p.left + 8) + "px";
   }
   menuOpen(el, $("#c-pop"));
-  pop.side = kids.slice(1);
+  pop.sideId = vendorId;
+  pop.side = kids.filter((k) => k.classList?.contains("row"));
   document.querySelectorAll("#c-pop .row").forEach((b) => b.classList.toggle("sub-on",
-    /** @type {HTMLElement} */ (b).dataset.side === "1"));
+    /** @type {HTMLElement} */ (b).dataset.sideId === vendorId));
 }
 export function openModePop() {
   if (toggledOff("mode")) return;
-  const cur = (chat.last && chat.last.mode) || "default";
+  const cur = (chat.last && chat.last.mode) || "auto";
   showPop("mode", "Mode", MODE_ROWS.map(([id, label, desc, said]) => ({ label, desc,
     on: id === cur, go: () => setSetting({ mode: id }, said + " on") })));
 }
@@ -1594,10 +1656,10 @@ async function compactNow() {
 /** @param {any} r */
 function contextDetails(r) {
   const c = r.context;
-  if (!c) return "Conversation length · Updates after a reply";
+  if (!c) return "Context · Updates after a reply";
   const pct = c.window > 0 ? Math.min(100, Math.round(100 * c.tokens / c.window)) : null;
   const used = pct !== null ? pct + "% full" : fmtTokens(c.tokens) + " used";
-  return "Conversation length · " + used + (r.costUsd ? " · $" + r.costUsd.toFixed(2) + " this run" : "");
+  return "Context · " + used + (r.costUsd ? " · $" + r.costUsd.toFixed(2) + " this run" : "");
 }
 /** @param {any} r */
 function showContextPop(r) {
@@ -1610,16 +1672,22 @@ function openContextPop() {
 
 /** @param {any} r */
 function updatePills(r) {
-  $("#c-agent-btn").textContent = agentLabel(curAgent(r));
-  $("#c-model-btn").replaceChildren(r.model ? modelLabel(r.model) : "Model", r.effort && hasEffort(r) ? h("span", { class: "sub" },
-    EFFORT_LABEL[/** @type {keyof typeof EFFORT_LABEL} */ (r.effort)] || r.effort) : "");
-  const mode = MODE_ROWS.find(([id]) => id === (r.mode || "default"));
+  const vendor = agentLabel(curAgent(r));
+  const modelText = r.model ? modelLabel(r.model, curAgent(r)) : "";
+  const pillLabel = modelText && modelText !== "Default" ? vendor + " · " + modelText : vendor;
+  $("#c-model-btn").replaceChildren(
+    pillLabel,
+    r.effort && hasEffort(r)
+      ? h("span", { class: "sub" }, EFFORT_LABEL[/** @type {keyof typeof EFFORT_LABEL} */ (r.effort)] || r.effort)
+      : "",
+  );
+  const mode = MODE_ROWS.find(([id]) => id === (r.mode || "auto"));
   $("#c-mode-btn").textContent = mode ? mode[1] : r.mode;
   const c = r.context, btn = $("#c-ctx-btn");
   btn.hidden = false;
   const pct = c?.window > 0 ? Math.min(100, Math.round(100 * c.tokens / c.window)) : null;
   $("#c-ctx-gauge").hidden = pct === null;
-  $("#c-ctx-pct").textContent = pct !== null ? pct + "%" : c ? fmtTokens(c.tokens) : "Length";
+  $("#c-ctx-pct").textContent = pct !== null ? pct + "%" : c ? fmtTokens(c.tokens) : "Context";
   btn.title = contextDetails(r);
   btn.setAttribute("aria-label", btn.title);
   if (pct !== null) {
@@ -1757,7 +1825,7 @@ export function wireChat() {
     pickerUpdate();
   };
   menuInit($("#c-pop"), popGone);
-  menuInit($("#c-pop2"), () => { pop.side = null; pop.pinned = false; });
+  menuInit($("#c-pop2"), () => { pop.side = null; pop.sideId = null; pop.pinned = false; });
   /** @type {any} */
   let sideTimer = null;
   ["#c-pop", "#c-pop2"].forEach((sel) => $(sel).addEventListener("mouseleave", () => {
@@ -1766,7 +1834,7 @@ export function wireChat() {
       if (!$("#c-pop").matches(":hover") && !$("#c-pop2").matches(":hover")) sideAway();
     }, 250);
   }));
-  [["context", openContextPop], ["agent", openAgentPop], ["model", openModelPop], ["mode", openModePop]].forEach(([kind, open]) => {
+  [["context", openContextPop], ["model", openModelPop], ["mode", openModePop]].forEach(([kind, open]) => {
     const b = opener(/** @type {string} */ (kind));
     // the press that closes its menu (a click outside, as the browser judges it) must not open it again
     let was = false;

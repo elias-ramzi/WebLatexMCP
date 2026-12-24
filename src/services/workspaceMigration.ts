@@ -477,7 +477,11 @@ export async function migrateWorkspace(opts: MigrationOptions): Promise<Migratio
     }
     // A git entry names `<to>/<id>` as its clone: a directory already there that no registry
     // entry names (an env-configured project's clone) would be adopted as this project's.
-    const isGit = typeof fromRaw[id] === 'object' && localPathOf(fromRaw[id]) === undefined;
+    const isGit =
+      typeof fromRaw[id] === 'object' &&
+      fromRaw[id] !== null &&
+      !Array.isArray(fromRaw[id]) &&
+      localPathOf(fromRaw[id]) === undefined;
     if (
       isGit &&
       !planned.has(id) &&

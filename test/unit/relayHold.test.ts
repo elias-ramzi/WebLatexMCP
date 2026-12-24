@@ -77,4 +77,15 @@ describe('the relay hold', () => {
     expect(daemon.holds()).toBe(1);
     await stop();
   });
+
+  it('treats a rejecting isAlive as not alive without an unhandled rejection', async () => {
+    const daemon = await standIn();
+    const { stop } = relayTo(daemon.url, async () => {
+      throw new Error('probe failed');
+    });
+    await expect.poll(() => daemon.holds()).toBe(1);
+    await new Promise((r) => setTimeout(r, 200));
+    expect(daemon.holds()).toBe(1);
+    await stop();
+  });
 });

@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs';
 import { open, link, mkdir, readFile, rename, rm, stat, utimes } from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
 import { threadId } from 'node:worker_threads';
-import { currentBootStamp, isSameBoot, writtenSinceProcessStart } from './bootIdentity.js';
+import { isSameBoot, pidAlive, readBootStamp, writtenSinceProcessStart } from './bootIdentity.js';
 import { toPosix } from './paths.js';
 
 /**
@@ -195,27 +195,6 @@ const newJudge = (staleMs: number, clock: () => number = () => performance.now()
   clock,
   sightings: new Map(),
 });
-
-/** `currentBootStamp()`, or undefined where `os.uptime()` throws. */
-function readBootStamp(): string | undefined {
-  try {
-    return currentBootStamp();
-  } catch {
-    return undefined;
-  }
-}
-
-/** Whether `pid` is a live process. Meaningful only on this machine — see the module comment. */
-function pidAlive(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    // EPERM means the process exists but belongs to another user — still alive.
-    return (err as NodeJS.ErrnoException).code === 'EPERM';
-  }
-}
 
 async function readRaw(file: string): Promise<string | null> {
   try {

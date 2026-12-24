@@ -6,7 +6,7 @@ body:
     attributes:
       value: |
         Thanks for the suggestion! For anything non-trivial, opening an issue first
-        (before a PR) lets us agree on the approach — see CONTRIBUTING.md.
+        (before a PR) lets us agree on the approach — see .github/CONTRIBUTING.md.
   - type: textarea
     id: problem
     attributes:

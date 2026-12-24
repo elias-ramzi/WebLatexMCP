@@ -5,6 +5,7 @@ import { errorResult } from '../lib/errors.js';
 import { changeDiff, changedPath } from '../lib/changeDiff.js';
 import { isBibFile, mergeBibEntry } from '../lib/bib.js';
 import { applyProfile } from '../lib/citationProfile.js';
+import { escapeLiteral } from '../lib/searchPattern.js';
 
 const inputSchema = {
   project: z.string().optional(),
@@ -73,7 +74,7 @@ const outputSchema = {
 
 /** 1-based line of the `@type{key,` header in a bibliography, or 1 when it cannot be located. */
 function entryLine(content: string, key: string): number {
-  const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const escaped = escapeLiteral(key);
   const idx = content.search(new RegExp(`@\\w+\\s*[{(]\\s*${escaped}\\s*,`));
   if (idx === -1) return 1;
   return content.slice(0, idx).split('\n').length;

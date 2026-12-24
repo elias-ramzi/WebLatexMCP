@@ -1,6 +1,6 @@
 {
   "name": "web-latex-mcp",
-  "version": "0.9.0",
+  "version": "1.0.0",
   "description": "Web UI and MCP server to edit, compile, review, and sync LaTeX papers (Overleaf, GitHub, or local folders) with Claude, Antigravity, Mistral Vibe, Gemini, and Codex.",
   "type": "module",
   "author": "Elias Ramzi",

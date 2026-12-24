@@ -172,7 +172,6 @@ export class ApiKeyStore {
   /** Load any persisted encrypted keys into memory (safe to call multiple times). */
   async load(): Promise<void> {
     if (this.loaded) return;
-    this.loaded = true;
     const keyPath = path.join(this.secretsDir, KEY_FILE);
     const dataPath = path.join(this.secretsDir, DATA_FILE);
     let keyBuf: Buffer;
@@ -183,7 +182,10 @@ export class ApiKeyStore {
       keyBuf = Buffer.from((await readFile(keyPath, 'utf8')).trim(), 'hex');
       raw = await readFile(dataPath, 'utf8');
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return;
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+        this.loaded = true;
+        return;
+      }
       throw err;
     }
     if (keyBuf.length !== 32) {
@@ -218,6 +220,7 @@ export class ApiKeyStore {
         });
       }
     }
+    this.loaded = true;
   }
 
   private async loadOrCreateMasterKey(): Promise<Buffer> {

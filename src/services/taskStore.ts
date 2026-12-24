@@ -130,12 +130,12 @@ export class TaskStore {
   }
 
   private update(record: TaskRecord, change: Partial<DetailedTask>): void {
-    if (record.task.status !== 'working') return;
+    if (record.task.status !== 'working' || !this.tasks.has(record.task.taskId)) return;
     record.task = { ...record.task, ...change, lastUpdatedAt: this.now().toISOString() };
   }
 
   private finish(record: TaskRecord, change: Partial<DetailedTask>): void {
-    if (record.task.status !== 'working') return;
+    if (record.task.status !== 'working' || !this.tasks.has(record.task.taskId)) return;
     const { statusMessage: _previous, ...task } = record.task;
     record.task = { ...task, ...change, lastUpdatedAt: this.now().toISOString() };
     record.dropTimer = setTimeout(() => this.tasks.delete(record.task.taskId), TASK_TTL_MS);

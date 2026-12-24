@@ -4,6 +4,7 @@ import { sessionStateDir } from '../lib/sessionPaths.js';
 import { resolveInside, toPosix } from '../lib/paths.js';
 import { assertShelfId, newShelfId, parseManifest } from '../lib/shelf.js';
 import type { ShelfFileRecord, ShelfFileStatus, ShelfManifest } from '../lib/shelf.js';
+import { quoteId } from '../lib/projectId.js';
 import { writeAtomic } from './sessionRegistry.js';
 
 /** Name of the shelves directory under a project's session-state directory. */
@@ -218,10 +219,10 @@ export class ShelfStore {
         const problem = sidesContradiction(file.status, sides);
         if (problem) {
           throw new ShelfCorruptError(
-            `Shelf ${manifest.id} is corrupt at ${file.path}: the manifest records it as ` +
+            `Shelf ${quoteId(manifest.id)} is corrupt at ${quoteId(file.path)}: the manifest records it as ` +
               `"${file.status}", but ${problem}. Nothing was written and the shelf was left ` +
               `exactly as it is, so whatever it still holds can be recovered by hand from ` +
-              `${toPosix(dir)}.`,
+              `${quoteId(toPosix(dir))}.`,
           );
         }
         return sides;
@@ -270,9 +271,13 @@ export class ShelfStore {
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
       if (code !== 'ENOENT' && code !== 'ENOTDIR') {
-        console.error(`shelfStore: could not read ${file} (${code ?? (err as Error).message}).`);
+        console.error(
+          `shelfStore: could not read ${quoteId(file)} (${code ?? (err as Error).message}).`,
+        );
       } else {
-        console.error(`shelfStore: ${dir} holds no ${MANIFEST_NAME}; not a shelf, skipping.`);
+        console.error(
+          `shelfStore: ${quoteId(dir)} holds no ${MANIFEST_NAME}; not a shelf, skipping.`,
+        );
       }
       return null;
     }
@@ -280,17 +285,19 @@ export class ShelfStore {
     try {
       parsed = JSON.parse(raw);
     } catch (err) {
-      console.error(`shelfStore: malformed JSON in ${file}, skipping: ${(err as Error).message}`);
+      console.error(
+        `shelfStore: malformed JSON in ${quoteId(file)}, skipping: ${(err as Error).message}`,
+      );
       return null;
     }
     const manifest = parseManifest(parsed);
     if (!manifest) {
-      console.error(`shelfStore: ${file} is not a valid shelf manifest, skipping.`);
+      console.error(`shelfStore: ${quoteId(file)} is not a valid shelf manifest, skipping.`);
       return null;
     }
     if (manifest.id !== name) {
       console.error(
-        `shelfStore: ${file} names shelf "${manifest.id}" but sits in "${name}", skipping.`,
+        `shelfStore: ${quoteId(file)} names shelf ${quoteId(manifest.id)} but sits in ${quoteId(name)}, skipping.`,
       );
       return null;
     }

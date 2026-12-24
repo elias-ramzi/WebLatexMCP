@@ -16,15 +16,13 @@
  * Keeping the fetch injectable lets unit tests feed canned responses with no network.
  */
 
-import { getServerVersion } from '../lib/version.js';
 import { formatRecordKey, parseRecordKey } from '../lib/referenceKey.js';
 import {
-  BODY_EXCERPT,
-  REQUEST_TIMEOUT_MS,
   BackendUnavailableError,
-  assertApiBody,
+  buildUserAgent,
+  defaultFetchImpl,
   fetchOrUnavailable,
-  readBodyOrUnavailable,
+  readJsonOrUnavailable,
   assertApiShape,
   httpHint,
   type FetchLike,
@@ -40,8 +38,6 @@ const SERVICE = 'OpenAlex';
 export type OpenAlexHit = ReferenceHit;
 
 const DEFAULT_BASE_URL = 'https://api.openalex.org';
-/** Repo URL identified in the User-Agent, per OpenAlex's "polite pool" convention. */
-const USER_AGENT_URL = '+https://github.com/elias-ramzi/WebLatexMCP';
 
 // --- OpenAlex JSON shapes (loosely typed; only the fields this client reads) ---
 
@@ -130,8 +126,7 @@ export class OpenAlexService implements ReferenceBackend {
   private readonly contactEmail: string | undefined;
 
   constructor(fetchImpl?: FetchLike, opts: { baseUrl?: string; contactEmail?: string } = {}) {
-    this.fetchImpl =
-      fetchImpl ?? ((url, init) => fetch(url, { headers: init?.headers, signal: timeoutSignal() }));
+    this.fetchImpl = fetchImpl ?? defaultFetchImpl();
     this.baseUrl = (opts.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, '');
     this.contactEmail = opts.contactEmail;
   }
@@ -166,20 +161,11 @@ export class OpenAlexService implements ReferenceBackend {
     }
     // Read as text, not `res.json()`: a 200 can still carry a bot-challenge page, and the raw
     // body is what makes that diagnosable instead of an "Unexpected token '<'" from JSON.parse.
-    const body = await readBodyOrUnavailable(SERVICE, res, `a search for "${trimmed}"`);
-    assertApiBody(SERVICE, body, `a search for "${trimmed}"`);
-    let data: OpenAlexSearchResponse;
-    try {
-      data = JSON.parse(body) as OpenAlexSearchResponse;
-    } catch {
-      // Unavailable, not a plain error: a backend that answers with unparseable JSON has failed
-      // to answer at all, so the resolver may substitute another one.
-      throw new BackendUnavailableError(
-        SERVICE,
-        `OpenAlex returned a body that is not JSON for a search for "${trimmed}". Body began: ` +
-          JSON.stringify(body.trimStart().slice(0, BODY_EXCERPT)),
-      );
-    }
+    const { data, body } = await readJsonOrUnavailable<OpenAlexSearchResponse>(
+      SERVICE,
+      res,
+      `a search for "${trimmed}"`,
+    );
 
     // OpenAlex always answers a search with a `results` array, empty or not. Its absence means
     // this is not a search response, so it is not evidence that the query found nothing.
@@ -257,18 +243,11 @@ export class OpenAlexService implements ReferenceBackend {
       const message = `OpenAlex lookup failed for work "${id}": ${res.status} ${res.statusText}.${httpHint(SERVICE, res.status, 'record')}`;
       throw res.status === 404 ? new Error(message) : new BackendUnavailableError(SERVICE, message);
     }
-    const body = await readBodyOrUnavailable(SERVICE, res, `a lookup of work "${id}"`);
-    assertApiBody(SERVICE, body, `a lookup of OpenAlex work "${id}"`);
-    let data: OpenAlexWork;
-    try {
-      data = JSON.parse(body) as OpenAlexWork;
-    } catch {
-      throw new BackendUnavailableError(
-        SERVICE,
-        `OpenAlex returned a body that is not JSON for a lookup of work "${id}". Body began: ` +
-          JSON.stringify(body.trimStart().slice(0, BODY_EXCERPT)),
-      );
-    }
+    const { data, body } = await readJsonOrUnavailable<OpenAlexWork>(
+      SERVICE,
+      res,
+      `a lookup of OpenAlex work "${id}"`,
+    );
     // The same shape guard `search` has, and it matters MORE here: without it a 200 error
     // envelope leaves `doi` undefined, this returns null, and the resolver turns that into
     // "this record carries no DOI" — a confident claim about the record, made because the
@@ -298,10 +277,7 @@ export class OpenAlexService implements ReferenceBackend {
    * browser User-Agent to defeat a bot wall, and this server does neither of those elsewhere.
    */
   private headers(): Record<string, string> {
-    const contact = this.contactEmail ? `; mailto:${this.contactEmail}` : '';
-    return {
-      'User-Agent': `web-latex-mcp/${getServerVersion()} (${USER_AGENT_URL}${contact})`,
-    };
+    return { 'User-Agent': buildUserAgent(this.contactEmail) };
   }
 
   /** Append `mailto=<email>` to the query string when a contact email is configured — the query
@@ -312,12 +288,4 @@ export class OpenAlexService implements ReferenceBackend {
     if (!this.contactEmail) return url;
     return `${url}${sep}mailto=${encodeURIComponent(this.contactEmail)}`;
   }
-}
-
-/** Abort signal that fires after the SHARED `REQUEST_TIMEOUT_MS`, so a hung request can't wedge a
- * tool. Imported, never redeclared: `transportReason` quotes that same constant back as "timed
- * out after 15s", so a local copy drifting would make the error message lie about the wait the
- * user just sat through. Same rule as `parseCompilerChoice` — both answers from one place. */
-function timeoutSignal(): AbortSignal {
-  return AbortSignal.timeout(REQUEST_TIMEOUT_MS);
 }

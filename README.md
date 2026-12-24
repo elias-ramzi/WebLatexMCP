@@ -67,7 +67,7 @@ Organize every **Overleaf**, **GitHub**, or local paper in one local workspace:
         the exact <code>.tex</code> line for your AI assistant) or <b>Comment</b> (Git-backed shared
         comments stored in <code>.weblatexmcp/comments/</code> as one file per thread with a
         <code>history/</code> folder for archived/deleted threads, shown as UI-only pop-up pins on
-        on the PDF for co-authors — never baked into the compiled PDF).
+        the PDF for co-authors — never baked into the compiled PDF).
       </p>
       <p>
         Compiles run locally with <code>latexmk</code> (matching Overleaf) or <code>tectonic</code>
@@ -105,5 +105,5 @@ bundled skill is statically audited in CI with [NVIDIA SkillSpector](https://git
 ## Contributing & License
 
 Pull requests, bug reports, and ideas are welcome ([CONTRIBUTING.md](.github/CONTRIBUTING.md), or run
-[`/session-feedback`](.claude/skills/session-feedback/SKILL.md)). Largely vibe-coded and evolving
-fast — expect rough edges. Licensed under **MIT**.
+[`/session-feedback`](.claude/skills/session-feedback/SKILL.md)). Actively developed — bug reports
+and ideas are always welcome. Licensed under **MIT**.

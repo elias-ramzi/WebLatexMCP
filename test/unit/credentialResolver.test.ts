@@ -170,6 +170,21 @@ describe('CredentialResolver.storeCredential', () => {
     await r.storeCredential('git.overleaf.com', 'git', 'olp_secret');
     expect(r.allSecrets()).toContain('olp_secret');
   });
+
+  it.each([
+    ['host', 'git.overleaf.com\npassword=evil', 'git', 'tok'],
+    ['username', 'git.overleaf.com', 'git\r\nprotocol=http', 'tok'],
+    ['token', 'git.overleaf.com', 'git', 'tok\nurl=https://evil.example'],
+    ['token with NUL', 'git.overleaf.com', 'git', 'tok\0rest'],
+  ])('rejects CR/LF/NUL in %s before invoking git', async (_label, host, user, token) => {
+    let called = false;
+    const r = new CredentialResolver({}, async () => {
+      called = true;
+      return { code: 0, stdout: '', stderr: '', timedOut: false };
+    });
+    await expect(r.storeCredential(host, user, token)).rejects.toThrow(/CR, LF, or NUL/);
+    expect(called).toBe(false);
+  });
 });
 
 describe('CredentialResolver.credentialHelpers', () => {

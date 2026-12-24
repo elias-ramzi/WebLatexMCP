@@ -162,7 +162,7 @@ describe('ArxivService.search', () => {
     const u = new URL(seen[0]!.url);
     expect(u.searchParams.get('id_list')).toBe('1706.03762');
     expect(u.searchParams.get('search_query')).toBeNull();
-    expect(seen[0]!.ua).toContain('WebLatexMCP/');
+    expect(seen[0]!.ua).toContain('web-latex-mcp/');
     expect(seen[0]!.ua).toContain('mailto:me@example.org');
   });
 

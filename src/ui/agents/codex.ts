@@ -2,6 +2,7 @@ import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child
 import { createInterface } from 'node:readline';
 import { Readable } from 'node:stream';
 import { promisify } from 'node:util';
+import { getServerVersion } from '../../lib/version.js';
 import {
   HEADER_APPROVALS,
   HEADER_DEFAULT_PROJECT,
@@ -74,7 +75,7 @@ class CodexSession implements AgentSession {
 
   constructor(private readonly ctx: AgentStartContext, launch: CodexLauncher) {
     this.input = ctx.input[Symbol.asyncIterator]();
-    this.mode = ctx.meta.mode ?? 'default';
+    this.mode = ctx.meta.mode ?? 'auto';
     ctx.abort.signal.addEventListener('abort', this.close, { once: true });
     if (ctx.abort.signal.aborted) this.close();
     else void this.start(launch).catch((err: unknown) => this.fail(err));
@@ -124,7 +125,7 @@ class CodexSession implements AgentSession {
       return;
     }
     await this.request('initialize', {
-      clientInfo: { name: 'web-latex-mcp-ui', version: '1.0.0' },
+      clientInfo: { name: 'web-latex-mcp-ui', version: getServerVersion() },
       capabilities: { experimentalApi: true },
     });
     this.send({ method: 'initialized' });
@@ -546,7 +547,7 @@ async function discoverModels(): Promise<AgentModel[]> {
     send({
       id: 1,
       method: 'initialize',
-      params: { clientInfo: { name: 'web-latex-mcp-ui', version: '1.0.0' } },
+      params: { clientInfo: { name: 'web-latex-mcp-ui', version: getServerVersion() } },
     });
     let cursor: string | undefined;
     for await (const line of reader) {

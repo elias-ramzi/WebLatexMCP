@@ -375,24 +375,28 @@ export function createSharedServices(
           }
         }
         const author = input.author?.trim() || (await sharedComments.defaultAuthor(dir));
-        return sharedComments.add(dir, { ...input, file, line, author });
+        return pm.runExclusive(id, () => sharedComments.add(dir, { ...input, file, line, author }));
       },
       reply: async (id, threadId, input) => {
         const { pm } = scopeFor(id);
         const { dir } = await pm.requireProjectDir(id);
         const author = input.author?.trim() || (await sharedComments.defaultAuthor(dir));
-        return sharedComments.reply(dir, threadId, { text: input.text, author });
+        return pm.runExclusive(id, () =>
+          sharedComments.reply(dir, threadId, { text: input.text, author }),
+        );
       },
       setResolved: async (id, threadId, resolved, by) => {
         const { pm } = scopeFor(id);
         const { dir } = await pm.requireProjectDir(id);
         const author = by?.trim() || (await sharedComments.defaultAuthor(dir));
-        return sharedComments.setResolved(dir, threadId, resolved, author);
+        return pm.runExclusive(id, () =>
+          sharedComments.setResolved(dir, threadId, resolved, author),
+        );
       },
       remove: async (id, threadId) => {
         const { pm } = scopeFor(id);
         const { dir } = await pm.requireProjectDir(id);
-        return sharedComments.remove(dir, threadId);
+        return pm.runExclusive(id, () => sharedComments.remove(dir, threadId));
       },
       author: async (id) => {
         try {

@@ -200,11 +200,9 @@ try {
           <div class="c-tools">
             <span id="c-working" hidden>working…</span>
             <span class="pills">
-              <button type="button" id="c-ctx-btn" class="pill" title="Memory" aria-haspopup="menu" aria-expanded="false" hidden>
-                <span id="c-ctx-gauge" class="gauge" aria-hidden="true" hidden><span id="c-ctx-fill"></span></span><span id="c-ctx-pct">Memory</span></button>
-              <button type="button" id="c-agent-btn" class="pill" title="Assistant"
-                aria-haspopup="menu" aria-expanded="false">Assistant</button>
-              <button type="button" id="c-model-btn" class="pill" title="Model and effort, for this paper"
+              <button type="button" id="c-ctx-btn" class="pill" title="Context" aria-haspopup="menu" aria-expanded="false" hidden>
+                <span id="c-ctx-gauge" class="gauge" aria-hidden="true" hidden><span id="c-ctx-fill"></span></span><span id="c-ctx-pct">Context</span></button>
+              <button type="button" id="c-model-btn" class="pill" title="Assistant, model, and effort for this paper"
                 aria-haspopup="menu" aria-expanded="false">Model</button>
               <button type="button" id="c-mode-btn" class="pill" title="Approval"
                 aria-haspopup="menu" aria-expanded="false">Approval</button>
@@ -247,8 +245,7 @@ try {
             <button type="button" role="menuitem" id="tx-reload" title="Reload the PDF preview">Reload preview</button>
             <a role="menuitem" id="tx-open" target="_blank" rel="noopener noreferrer" title="Open in a new tab">Open in new tab</a>
           </div>
-          <button type="button" class="ghost ico pane-max" data-pane-max="pdf" aria-pressed="false" title="Maximize PDF panel" aria-label="Maximize PDF panel"><span data-icon="expand"></span></button>
-          <button type="button" class="ghost pane-close" id="pdf-close" title="Close PDF panel" aria-label="Close PDF panel">×</button></div>
+        </div>
         <iframe id="tx-frame" title="The live PDF" hidden
           sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads"></iframe>
         <div id="tx-none" hidden></div>

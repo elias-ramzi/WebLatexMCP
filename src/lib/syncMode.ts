@@ -1,6 +1,6 @@
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { randomBytes } from 'node:crypto';
+import { writeAtomic } from '../services/sessionRegistry.js';
 import { syncModePath } from './sessionPaths.js';
 
 /**
@@ -11,9 +11,6 @@ import { syncModePath } from './sessionPaths.js';
 export type SyncConflictMode = 'pause' | 'ask' | 'propose' | 'auto';
 
 export const SYNC_CONFLICT_MODES: readonly SyncConflictMode[] = ['pause', 'ask', 'propose', 'auto'];
-
-/** Conflict modes that delegate conflict handling to the paper's working agent. */
-export const AGENT_CONFLICT_MODES: readonly SyncConflictMode[] = ['ask', 'propose', 'auto'];
 
 export interface SyncSettings {
   enabled: boolean;
@@ -94,8 +91,6 @@ export async function writeSyncSettings(
   };
   const file = syncModePath(workspaceRoot, projectId);
   await mkdir(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
-  await writeFile(tmp, JSON.stringify(next, null, 2) + '\n', { mode: 0o600 });
-  await rename(tmp, file);
+  await writeAtomic(file, JSON.stringify(next, null, 2) + '\n', { mode: 0o600 });
   return next;
 }

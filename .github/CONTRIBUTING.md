@@ -10,12 +10,12 @@ npm install
 npm run build        # emits dist/index.js
 ```
 
-See [CLAUDE.md](CLAUDE.md) for the architecture overview and repository conventions.
+See [CLAUDE.md](../CLAUDE.md) for the architecture overview and repository conventions.
 
 ## Submitting a pull request
 
 1. **Open an issue first** for anything non-trivial, so we can agree on the approach before you invest time.
-2. **Branch** off `main` and keep your change focused — one logical change per PR.
+2. **Branch** off `dev` and keep your change focused — one logical change per PR.
 3. **Run the full local gate** before pushing — all four must pass:
 
    ```bash
@@ -28,7 +28,7 @@ See [CLAUDE.md](CLAUDE.md) for the architecture overview and repository conventi
 4. **Add or update tests** for behavior changes. Tests run against a local bare repo, so no secrets or
    network are needed.
 5. **Update the docs** when you change configuration, tools, or behavior.
-6. **Open the PR** against `main` with a clear description of what changed and why. CI runs the gate on
+6. **Open the PR** against `dev` with a clear description of what changed and why. CI runs the gate on
    ubuntu, windows, and macos; please make sure it's green.
 
 ## Tests and CI
@@ -50,12 +50,14 @@ Integration tests use a local bare repo as an Overleaf/GitHub stand-in, so **no 
 Publishing is tag-triggered, so a release is a deliberate act, not a side effect of a push:
 
 ```bash
-# 1. bump the version in package.json (keep .claude-plugin/plugin.json + marketplace.json in lockstep)
+# 1. bump the version in all four manifests + lockfile in lock-step:
+#    package.json, package-lock.json, manifest.json,
+#    .claude-plugin/plugin.json, and .claude-plugin/marketplace.json
 # 2. commit, then tag and push the tag
-git tag v0.1.0 && git push origin v0.1.0
+git tag v1.0.0 && git push origin v1.0.0
 ```
 
-The [`publish` workflow](.github/workflows/publish.yml) then runs the full gate, verifies the tag
+The [`publish` workflow](workflows/publish.yml) then runs the full gate, verifies the tag
 matches `package.json`'s version, and runs `npm publish --access public`. It authenticates through
 npm **trusted publishing** (OIDC), so there is no token to store or rotate: the package's
 **Settings → Trusted Publisher** on npmjs.com names GitHub Actions, `elias-ramzi/WebLatexMCP` and the
@@ -68,7 +70,7 @@ The most useful bug reports come from the sessions themselves — the call that 
 should not have been needed, the capability that was not there. That evidence is sitting in the
 transcript, and it evaporates when the session closes.
 
-The [`session-feedback`](.claude/skills/session-feedback/SKILL.md) skill is how you keep it. Run it at
+The [`session-feedback`](../.claude/skills/session-feedback/SKILL.md) skill is how you keep it. Run it at
 the **end** of a session spent working through the server:
 
 ```
@@ -77,8 +79,8 @@ the **end** of a session spent working through the server:
 
 It walks back over the session's tool calls, keeps only what actually happened, and hands you **one
 ready-to-file issue body per finding** — headings in the same order as the fields of the
-[bug report](.github/ISSUE_TEMPLATE/bug_report.yml) and
-[feature request](.github/ISSUE_TEMPLATE/feature_request.yml) forms, so you paste a block straight down
+[bug report](ISSUE_TEMPLATE/bug_report.yml) and
+[feature request](ISSUE_TEMPLATE/feature_request.yml) forms, so you paste a block straight down
 the form without editing it. Each finding is classified (`bug`, `friction`, `gap`, `docs`, `skill`),
 rated for impact (**blocked** / **slowed** / **cosmetic**), given a frequency (once / every time /
 intermittent), and checked against the existing issues so it does not re-file a known one. The findings
@@ -113,7 +115,7 @@ Three properties make it safe to run and worth reading:
 An empty report is a normal outcome — a clean session should produce two lines saying so, not a page of
 invented nits. If the skill is not installed in your client, it ships with the server anyway: pick
 `session-feedback` from the prompt menu, or ask Claude to fetch it with `list_skills`
-(see [docs/skills.md](docs/skills.md#two-ways-a-skill-runs)).
+(see [docs/skills.md](../docs/skills.md#two-ways-a-skill-runs)).
 
 ## Reporting bugs
 

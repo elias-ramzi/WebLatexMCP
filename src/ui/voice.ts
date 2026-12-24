@@ -182,7 +182,7 @@ export const GEMINI_LIVE_TOOLS = [
         mode: {
           type: 'string',
           description:
-            "Optional permission mode when approving an ExitPlanMode plan card (e.g. 'default', 'acceptEdits', 'plan', 'bypassPermissions').",
+            "Optional permission mode when approving an ExitPlanMode plan card (e.g. 'default', 'acceptEdits', 'plan', 'auto').",
         },
       },
       required: ['decision'],
@@ -386,6 +386,21 @@ const LATEX_MATH_SYMBOLS = new Map<string, string>([
   ['dots', '…'],
 ]);
 
+function expandLatexMathTokens(expr: string): string {
+  let out = expr;
+  // Expand simple fractions (two passes handles lightly nested fractions).
+  for (let i = 0; i < 2; i++) {
+    out = out.replace(/\\(?:d|t)?frac\{([^{}]+)\}\{([^{}]+)\}/g, ' $1 over $2 ');
+  }
+  return out
+    .replace(/\\sqrt\{([^{}]+)\}/g, ' square root of $1 ')
+    // Replace known Greek letters and common math operators.
+    .replace(/\\([a-zA-Z]+)/g, (_, cmd: string) => {
+      const mapped = LATEX_MATH_SYMBOLS.get(cmd);
+      return mapped !== undefined ? ` ${mapped} ` : cmd;
+    });
+}
+
 function cleanLatexMathFragment(expr: string): string {
   let out = expr
     // Drop sizing directives like \left( and \right].
@@ -395,17 +410,7 @@ function cleanLatexMathFragment(expr: string): string {
       /\\(?:text|mathrm|mathbf|mathit|mathcal|mathbb|mathsf|mathtt|boldsymbol|operatorname)\{([^{}]*)\}/g,
       '$1',
     );
-  // Expand simple fractions (two passes handles lightly nested fractions).
-  for (let i = 0; i < 2; i++) {
-    out = out.replace(/\\(?:d|t)?frac\{([^{}]+)\}\{([^{}]+)\}/g, ' $1 over $2 ');
-  }
-  out = out
-    .replace(/\\sqrt\{([^{}]+)\}/g, ' square root of $1 ')
-    // Replace known Greek letters and common math operators.
-    .replace(/\\([a-zA-Z]+)/g, (_, cmd: string) => {
-      const mapped = LATEX_MATH_SYMBOLS.get(cmd);
-      return mapped !== undefined ? ` ${mapped} ` : cmd;
-    })
+  out = expandLatexMathTokens(out)
     // Lightly separate simple subscripts and superscripts inside math only (preserves snake_case prose).
     .replace(/([A-Za-z0-9])_\{([^{}]+)\}/g, '$1 $2')
     .replace(/([A-Za-z0-9])_([A-Za-z0-9]+)/g, '$1 $2')
@@ -445,15 +450,7 @@ export function formatTextForSpeech(raw: string): string {
       '$1',
     );
   // Expand bare fractions and known LaTeX math symbols even when written without $...$.
-  for (let i = 0; i < 2; i++) {
-    text = text.replace(/\\(?:d|t)?frac\{([^{}]+)\}\{([^{}]+)\}/g, ' $1 over $2 ');
-  }
-  text = text
-    .replace(/\\sqrt\{([^{}]+)\}/g, ' square root of $1 ')
-    .replace(/\\([a-zA-Z]+)/g, (_, cmd: string) => {
-      const mapped = LATEX_MATH_SYMBOLS.get(cmd);
-      return mapped !== undefined ? ` ${mapped} ` : cmd;
-    })
+  text = expandLatexMathTokens(text)
     // Remove escaped LaTeX punctuation and any stray braces or backslashes.
     .replace(/\\([%$&#_{}])/g, '$1')
     .replace(/\\(?:\(|\))/g, '')

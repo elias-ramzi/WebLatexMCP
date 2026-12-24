@@ -665,12 +665,12 @@ export function parseSessionId(raw: string | undefined): string {
   const value = raw?.trim();
   if (raw === undefined || !value) return `session-${randomBytes(4).toString('hex')}`;
   const safe = value.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^[-.]+|[-.]+$/g, '');
-  if (!safe) {
+  const id = safe.slice(0, 64).replace(/[-.]+$/g, '');
+  if (!id) {
     throw new Error(
       `WEB_LATEX_MCP_SESSION ${quoteId(raw)} has no usable characters; use letters, digits, ".", "_" or "-".`,
     );
   }
-  const id = safe.slice(0, 64);
   // Judged on the id actually used, case-folded: on a case-insensitive disk `Shelves/` IS
   // `shelves/`, and refusing on every platform keeps a config portable between them.
   if (RESERVED_SESSION_IDS.includes(id.toLowerCase())) {
@@ -734,7 +734,7 @@ function parseViewerPort(raw: string | undefined): number | undefined {
   const value = raw?.trim();
   if (!value) return undefined;
   const port = Number(value);
-  if (!Number.isInteger(port) || port < 0 || port > 65535) {
+  if (!/^[0-9]+$/.test(value) || !Number.isInteger(port) || port < 0 || port > 65535) {
     throw new Error(
       `WEB_LATEX_MCP_VIEWER_PORT ${quoteEnvValue(raw ?? '')} is invalid; expected a port 0-65535.`,
     );

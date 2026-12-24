@@ -34,15 +34,6 @@ import type { SyncTexLocation } from './synctex.js';
  * at boot), so no listener exists until the user asks for the viewer.
  */
 
-/** A comment POSTed from the viewer: a text selection + note at a PDF point (top-left points). */
-export interface CommentInput {
-  page: number;
-  x: number;
-  y: number;
-  quote?: string;
-  note: string;
-}
-
 /**
  * What one root resolution tells the viewer about a project: the PDF it shows (null when nothing
  * is compiled yet) and the root it follows (null when that cannot be told — not cloned, no .tex).
@@ -129,9 +120,20 @@ export interface ViewerDocument {
 
 /** Longest document path the viewer accepts in `?path=`. */
 const MAX_DOC_PATH_CHARS = 1024;
-/** Longest quote stored with a document comment (the page sends no more). */
+/** Longest quote stored with a document or PDF comment (the page sends no more). */
 const MAX_DOC_QUOTE_CHARS = 2000;
+/** Longest note stored with a PDF comment (matches `sharedCommentStore.ts`). */
+const MAX_COMMENT_NOTE_CHARS = 8000;
 const DOC_UNAVAILABLE = 'Document viewing is not available.';
+
+/** Decode a URL path component, returning null on malformed percent-encoding instead of throwing. */
+function safeDecode(s: string): string | null {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return null;
+  }
+}
 
 /**
  * The document page's CSP: its one nonce'd inline script, inline styles, same-origin fetches, and
@@ -989,6 +991,12 @@ function hideCitation() {
   citationPreview.hidden = true;
 }
 
+function decodeEscape(s) {
+  return s.replace(/%u([0-9a-fA-F]{4})|%([0-9a-fA-F]{2})/g, (_, u, h) =>
+    String.fromCharCode(parseInt(u || h, 16)),
+  );
+}
+
 function showCitation(link) {
   if (citationHover?.link === link) {
     clearTimeout(citationHideTimer);
@@ -998,7 +1006,7 @@ function showCitation(link) {
   const doc = pdfViewer.pdfDocument;
   if (!doc) return;
   // PDFLinkService encodes named destinations with escape() in the href.
-  const name = unescape(link.getAttribute('href').slice(1));
+  const name = decodeEscape(link.getAttribute('href').slice(1));
   const hover = { link, describedBy: link.getAttribute('aria-describedby') };
   citationHover = hover;
   citationShowTimer = setTimeout(async () => {
@@ -1403,29 +1411,31 @@ async function load(v) {
 }
 
 async function tick() {
-  try {
-    const r = await fetch('/p/' + encodeURIComponent(ID) + '/version', { cache: 'no-store' });
-    downloadPdf.hidden = !r.ok;
-    if (r.ok) {
-      const v = await r.text();
-      if (v !== cur) {
-        if (cur !== null) {
-          restore = { page: pdfViewer.currentPageNumber, scale: pdfViewer.currentScaleValue, scrollTop: container.scrollTop };
+  if (!document.hidden) {
+    try {
+      const r = await fetch('/p/' + encodeURIComponent(ID) + '/version', { cache: 'no-store' });
+      downloadPdf.hidden = !r.ok;
+      if (r.ok) {
+        const v = await r.text();
+        if (v !== cur) {
+          if (cur !== null) {
+            restore = { page: pdfViewer.currentPageNumber, scale: pdfViewer.currentScaleValue, scrollTop: container.scrollTop };
+          }
+          cur = v;
+          empty.removeAttribute('data-show');
+          await load(v);
+          if (restore) flash('updated');
         }
-        cur = v;
-        empty.removeAttribute('data-show');
-        await load(v);
-        if (restore) flash('updated');
+        setDot('#3fb950');
+      } else {
+        cur = null;
+        let info = null;
+        try { info = await r.json(); } catch {}
+        showEmpty(info);
+        setDot('#d29922');
       }
-      setDot('#3fb950');
-    } else {
-      cur = null;
-      let info = null;
-      try { info = await r.json(); } catch {}
-      showEmpty(info);
-      setDot('#d29922');
-    }
-  } catch { setDot('#f85149'); }
+    } catch { setDot('#f85149'); }
+  }
   setTimeout(tick, 1500);
 }
 tick();
@@ -1502,6 +1512,13 @@ function textSelectionRects(range, pageEl, pr) {
     }
   }
   if (out.length) return out;
+  const inIgnored = (n) => {
+    const el = n && (n.nodeType === 3 ? n.parentElement : n);
+    return Boolean(el && el.closest && el.closest('.endOfContent, .wlm-scard, .wlm-spin'));
+  };
+  if (inIgnored(range.commonAncestorContainer) || inIgnored(range.startContainer) || inIgnored(range.endContainer)) {
+    return [];
+  }
   return [...range.getClientRects()].filter((cr) =>
     cr.right >= pr.left && cr.left <= pr.right && cr.bottom >= pr.top && cr.top <= pr.bottom &&
     !isBogusPageRect(cr.width, cr.height, pr.width, pr.height),
@@ -1826,6 +1843,20 @@ const cbase = () => '/p/' + encodeURIComponent(ID) + '/comments';
 
 // Persistent highlights over commented regions. Rects are stored in PDF space, so they re-project
 // correctly at any zoom; layers are children of each page div, so they scroll with the page.
+function projectPdfRect(r, vp, pageW, pageH) {
+  // v6 has no rectangle converter — map the two corner points individually.
+  const [ax, ay] = vp.convertToViewportPoint(r[0], r[1]);
+  const [bx, by] = vp.convertToViewportPoint(r[2], r[3]);
+  let left = Math.min(ax, bx), top = Math.min(ay, by);
+  let right = Math.max(ax, bx), bottom = Math.max(ay, by);
+  if (isBogusPageRect(right - left, bottom - top, pageW, pageH)) return null;
+  if (pageW > 0 && pageH > 0) {
+    left = Math.max(0, left); top = Math.max(0, top);
+    right = Math.min(pageW, right); bottom = Math.min(pageH, bottom);
+  }
+  const w = right - left, h = bottom - top;
+  return w > 0 && h > 0 ? { left, top, width: w, height: h } : null;
+}
 function clearHighlights() {
   for (const l of document.querySelectorAll('.wlm-hl-layer')) l.remove();
 }
@@ -1838,29 +1869,19 @@ function renderHighlights() {
       const view = pdfViewer.getPageView(c.page - 1);
       if (!view || !view.viewport || !view.div) continue;
       const vp = view.viewport;
+      const pageW = view.div.clientWidth, pageH = view.div.clientHeight;
       const layer = document.createElement('div');
       layer.className = 'wlm-hl-layer';
       layer.dataset.cid = c.id;
       for (const r of c.rects) {
-        // v6 has no rectangle converter — map the two corner points individually.
-        const [ax, ay] = vp.convertToViewportPoint(r[0], r[1]);
-        const [bx, by] = vp.convertToViewportPoint(r[2], r[3]);
-        const pageW = view.div.clientWidth, pageH = view.div.clientHeight;
-        let left = Math.min(ax, bx), top = Math.min(ay, by);
-        let right = Math.max(ax, bx), bottom = Math.max(ay, by);
-        if (isBogusPageRect(right - left, bottom - top, pageW, pageH)) continue;
-        if (pageW > 0 && pageH > 0) {
-          left = Math.max(0, left); top = Math.max(0, top);
-          right = Math.min(pageW, right); bottom = Math.min(pageH, bottom);
-        }
-        const w = right - left, h = bottom - top;
-        if (!(w > 0 && h > 0)) continue;
+        const rect = projectPdfRect(r, vp, pageW, pageH);
+        if (!rect) continue;
         const hl = document.createElement('div');
         hl.className = 'wlm-hl';
-        hl.style.cssText = 'left:' + left + 'px;top:' + top + 'px;width:' + w + 'px;height:' + h + 'px';
+        hl.style.cssText = 'left:' + rect.left + 'px;top:' + rect.top + 'px;width:' + rect.width + 'px;height:' + rect.height + 'px';
         layer.appendChild(hl);
       }
-      view.div.appendChild(layer);
+      if (layer.childElementCount > 0) view.div.appendChild(layer);
     }
   } catch {
     /* highlights are cosmetic; ignore */
@@ -1881,7 +1902,7 @@ async function refreshComments() {
   updateToolbarSend();
   postPdfState();
   // Build the panel first so nothing (e.g. a highlight error) can keep the list from rendering.
-  panellist.innerHTML = '';
+  panellist.replaceChildren();
   if (!list.length) {
     const d = document.createElement('div');
     d.className = 'wlm-hint';
@@ -2064,9 +2085,10 @@ function clampSharedCardPos(left, top, cardW, pageDiv) {
   const pr = pageDiv.getBoundingClientRect();
   const minLeft = Math.min(4, cr.left - pr.left + 4);
   const maxLeft = Math.max(pageDiv.clientWidth - cardW - 4, cr.right - pr.left - cardW - 4);
+  const maxTop = pageDiv.clientHeight > 0 ? Math.max(4, pageDiv.clientHeight - 40) : Infinity;
   return {
     left: Math.max(minLeft, Math.min(maxLeft, left)),
-    top: Math.max(4, top),
+    top: Math.max(4, Math.min(maxTop, top)),
   };
 }
 function isSharedCollapsed(t) {
@@ -2316,22 +2338,38 @@ function setSharedHot(sid, on) {
     card.classList.toggle('hot', on);
   }
 }
-function clearSharedHighlights() {
-  for (const l of document.querySelectorAll('.wlm-shl-layer')) l.remove();
-  for (const p of document.querySelectorAll('.wlm-spin')) p.remove();
-  for (const c of document.querySelectorAll('.wlm-scard')) c.remove();
+let activeSharedDragId = null;
+let pendingSharedRender = false;
+function clearSharedHighlights(root) {
+  const scope = root || document;
+  for (const l of scope.querySelectorAll('.wlm-shl-layer')) l.remove();
+  for (const p of scope.querySelectorAll('.wlm-spin')) p.remove();
+  for (const c of scope.querySelectorAll('.wlm-scard')) c.remove();
 }
-function renderSharedHighlights() {
+function renderSharedHighlights(onlyPageNum) {
+  if (activeSharedDragId !== null) {
+    pendingSharedRender = true;
+    return;
+  }
   try {
-    clearSharedHighlights();
+    const scopedPage = Number.isInteger(onlyPageNum) && onlyPageNum > 0 ? onlyPageNum : null;
+    if (scopedPage !== null) {
+      const targetView = pdfViewer.getPageView(scopedPage - 1);
+      if (!targetView || !targetView.div) return;
+      clearSharedHighlights(targetView.div);
+    } else {
+      clearSharedHighlights();
+    }
     const showRes = sshowResolved.checked;
     const cardsByPage = new Map();
     for (const t of lastShared) {
       if (t.resolved && !showRes) continue;
       if (!t.page) continue;
+      if (scopedPage !== null && t.page !== scopedPage) continue;
       const view = pdfViewer.getPageView(t.page - 1);
       if (!view || !view.viewport || !view.div) continue;
       const vp = view.viewport;
+      const pageW = view.div.clientWidth, pageH = view.div.clientHeight;
       let pinX = null;
       let pinY = null;
       if (Array.isArray(t.rects) && t.rects.length) {
@@ -2339,31 +2377,22 @@ function renderSharedHighlights() {
         layer.className = 'wlm-shl-layer';
         layer.dataset.sid = t.id;
         for (const r of t.rects) {
-          const [ax, ay] = vp.convertToViewportPoint(r[0], r[1]);
-          const [bx, by] = vp.convertToViewportPoint(r[2], r[3]);
-          const pageW = view.div.clientWidth, pageH = view.div.clientHeight;
-          let left = Math.min(ax, bx), top = Math.min(ay, by);
-          let right = Math.max(ax, bx), bottom = Math.max(ay, by);
-          if (isBogusPageRect(right - left, bottom - top, pageW, pageH)) continue;
-          if (pageW > 0 && pageH > 0) {
-            left = Math.max(0, left); top = Math.max(0, top);
-            right = Math.min(pageW, right); bottom = Math.min(pageH, bottom);
-          }
-          const w = right - left, h = bottom - top;
-          if (!(w > 0 && h > 0)) continue;
+          const rect = projectPdfRect(r, vp, pageW, pageH);
+          if (!rect) continue;
           const hl = document.createElement('div');
           hl.className = 'wlm-shl' + (t.resolved ? ' resolved' : '');
-          hl.style.cssText = 'left:' + left + 'px;top:' + top + 'px;width:' + w + 'px;height:' + h + 'px';
+          hl.style.cssText = 'left:' + rect.left + 'px;top:' + rect.top + 'px;width:' + rect.width + 'px;height:' + rect.height + 'px';
           layer.appendChild(hl);
           if (pinX === null) {
-            pinX = Math.min(view.div.clientWidth - 14, left + w + 12);
-            pinY = top + h / 2;
+            pinX = Math.min(pageW - 14, rect.left + rect.width + 12);
+            pinY = rect.top + rect.height / 2;
           }
         }
-        view.div.appendChild(layer);
-      } else if (typeof t.x === 'number' && typeof t.y === 'number') {
+        if (layer.childElementCount > 0) view.div.appendChild(layer);
+      }
+      if (pinX === null && typeof t.x === 'number' && typeof t.y === 'number') {
         const [px, py] = vp.convertToViewportPoint(t.x + vp.viewBox[0], vp.viewBox[3] - t.y);
-        pinX = Math.min(view.div.clientWidth - 14, Math.max(14, px + 14));
+        pinX = Math.min(pageW - 14, Math.max(14, px + 14));
         pinY = Math.max(14, py);
       }
       if (pinX === null || pinY === null) continue;
@@ -2432,6 +2461,7 @@ function renderSharedHighlights() {
           let moved = false;
           let lastLeft = startLeft;
           let lastTop = startTop;
+          activeSharedDragId = t.id;
           card.classList.add('dragging');
           try { head.setPointerCapture(ev.pointerId); } catch {}
           const onMove = (me) => {
@@ -2448,6 +2478,7 @@ function renderSharedHighlights() {
           };
           const onEnd = (ue) => {
             if (ue.pointerId !== ev.pointerId) return;
+            activeSharedDragId = null;
             card.classList.remove('dragging');
             head.removeEventListener('pointermove', onMove);
             head.removeEventListener('pointerup', onEnd);
@@ -2459,6 +2490,10 @@ function renderSharedHighlights() {
                 fy: lastTop / view.div.clientHeight,
               });
               saveSharedPos();
+            }
+            if (pendingSharedRender) {
+              pendingSharedRender = false;
+              renderSharedHighlights();
             }
           };
           head.addEventListener('pointermove', onMove);
@@ -2577,8 +2612,8 @@ function renderSharedHighlights() {
     }
   } catch { /* cosmetic overlay; ignore */ }
 }
-eventBus.on('pagerendered', renderSharedHighlights);
-eventBus.on('scalechanging', () => requestAnimationFrame(renderSharedHighlights));
+eventBus.on('pagerendered', (ev) => renderSharedHighlights(ev && ev.pageNumber));
+eventBus.on('scalechanging', () => requestAnimationFrame(() => renderSharedHighlights()));
 if (typeof ResizeObserver === 'function') {
   let sharedResizeRaf = 0;
   new ResizeObserver(() => {
@@ -2639,9 +2674,12 @@ function renderSharedPanel() {
           method: 'POST', headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ resolved: !t.resolved, author: currentSharedAuthor() }),
         });
-        if (r.ok && !t.resolved) shownResolvedShared.delete(t.id);
-      } catch {}
-      await refreshSharedComments();
+        if (r.ok) {
+          if (!t.resolved) shownResolvedShared.delete(t.id);
+          await refreshSharedComments();
+        } else flash('update failed');
+      } catch { flash('update failed'); }
+      finally { resBtn.disabled = false; }
     };
     const delBtn = document.createElement('button');
     delBtn.type = 'button';
@@ -2652,9 +2690,12 @@ function renderSharedPanel() {
       delBtn.disabled = true;
       try {
         const r = await fetch(sbase() + '/' + encodeURIComponent(t.id) + '/delete', { method: 'POST' });
-        if (r.ok) forgetSharedUiState(t.id);
-      } catch {}
-      await refreshSharedComments();
+        if (r.ok) {
+          forgetSharedUiState(t.id);
+          await refreshSharedComments();
+        } else flash('delete failed');
+      } catch { flash('delete failed'); }
+      finally { delBtn.disabled = false; }
     };
     acts.append(resBtn, delBtn);
     top.append(loc, acts);
@@ -2792,7 +2833,7 @@ onGoto = (m) => {
   }, 150);
 };
 const SURFACE = null;
-${SEND_COMMENTS_JS}setInterval(refreshComments, 3000);
+${SEND_COMMENTS_JS}setInterval(() => { if (!document.hidden) void refreshComments(); }, 3000);
 setInterval(() => { if (!document.hidden) void refreshSharedComments(); }, 8000);
 refreshComments();
 void refreshSharedComments();
@@ -2859,8 +2900,8 @@ function documentHtml(id: string, docPath: string, nonce: string): string {
 <style>
   :root { color-scheme: light dark; }
   html, body { margin: 0; height: 100%; background: #3b3e41; }
-${EMBED_CSS}
 ${BAR_CSS}
+${EMBED_CSS}
   #docpath { color: #c9d1d9; font: 12px ui-monospace, SFMono-Regular, monospace; min-width: 0;
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #content { position: absolute; inset: 34px 0 0 0; overflow: auto; }
@@ -2893,8 +2934,8 @@ ${BAR_CSS}
 ${COMMENT_CSS}
   ::highlight(wlm) { background-color: rgba(255, 213, 0, 0.45); }
   ::highlight(wlm-hot) { background-color: rgba(255, 145, 0, 0.6); }
-  .wlm-outline { outline: 2px solid rgba(255, 190, 0, .85); outline-offset: 2px; border-radius: 2px; }
-  .wlm-outline.hot { outline-color: rgba(255, 120, 0, 1); }
+  .wlm-block-outline { outline: 2px solid rgba(255, 190, 0, .85); outline-offset: 2px; border-radius: 2px; }
+  .wlm-block-outline.hot { outline-color: rgba(255, 120, 0, 1); }
   .wlm-num { color: #e0863a; font-weight: 600; }
 </style></head>
 <body>
@@ -2959,21 +3000,23 @@ async function render() {
   return true;
 }
 async function tick() {
-  try {
-    const r = await fetch(DBASE + '/version' + Q, { cache: 'no-store' });
-    if (r.ok) {
-      const v = await r.text();
-      if (v !== cur) {
-        const first = cur === null;
-        if ((await render()) && !first) flash('updated');
+  if (!document.hidden) {
+    try {
+      const r = await fetch(DBASE + '/version' + Q, { cache: 'no-store' });
+      if (r.ok) {
+        const v = await r.text();
+        if (v !== cur) {
+          const first = cur === null;
+          if ((await render()) && !first) flash('updated');
+        }
+        setDot('#3fb950');
+      } else {
+        showError(await errorOf(r));
+        cur = null;
+        setDot('#d29922');
       }
-      setDot('#3fb950');
-    } else {
-      showError(await errorOf(r));
-      cur = null;
-      setDot('#d29922');
-    }
-  } catch { setDot('#f85149'); }
+    } catch { setDot('#f85149'); }
+  }
   setTimeout(tick, 1500);
 }
 tick();
@@ -3289,7 +3332,7 @@ function locate(c) {
 function renderHighlights() {
   // Best-effort: never let a highlighting error break the panel.
   try {
-    for (const el of paper.querySelectorAll('.wlm-outline')) el.classList.remove('wlm-outline', 'hot');
+    for (const el of paper.querySelectorAll('.wlm-block-outline')) el.classList.remove('wlm-block-outline', 'hot');
     marks.clear();
     const ranges = [];
     for (const c of lastComments) {
@@ -3297,7 +3340,7 @@ function renderHighlights() {
       if (!m) continue;
       marks.set(c.id, m);
       if (m.range && HL) ranges.push(m.range);
-      else m.block.classList.add('wlm-outline');
+      else m.block.classList.add('wlm-block-outline');
     }
     if (HL) {
       CSS.highlights.set('wlm', new Highlight(...ranges));
@@ -3334,7 +3377,7 @@ async function refreshComments() {
   ccount.textContent = String(list.length);
   lastComments = list;
   updateToolbarSend();
-  panellist.innerHTML = '';
+  panellist.replaceChildren();
   if (!list.length) {
     const d = document.createElement('div');
     d.className = 'wlm-hint';
@@ -3443,7 +3486,7 @@ function startEdit(item, c) {
   }
 }
 const SURFACE = DOC;
-${SEND_COMMENTS_JS}setInterval(refreshComments, 3000);
+${SEND_COMMENTS_JS}setInterval(() => { if (!document.hidden) void refreshComments(); }, 3000);
 refreshComments();
 })();
 </script>
@@ -3599,7 +3642,13 @@ export class ViewerService {
         res.writeHead(405, { Allow: 'GET, HEAD, POST' }).end();
         return;
       }
-      const url = new URL(req.url ?? '/', 'http://localhost');
+      let url: URL;
+      try {
+        url = new URL(req.url ?? '/', 'http://localhost');
+      } catch {
+        res.writeHead(400, { 'Content-Type': 'text/plain' }).end('Bad request.\n');
+        return;
+      }
       const parts = url.pathname.split('/').filter(Boolean);
 
       // /                    -> index of known projects
@@ -3614,7 +3663,11 @@ export class ViewerService {
       }
       // /p/<id>[/pdf|/version|/comments[/resolve]]
       if (parts[0] === 'p' && parts[1] !== undefined) {
-        const id = decodeURIComponent(parts[1]);
+        const id = safeDecode(parts[1]);
+        if (id === null) {
+          res.writeHead(400, { 'Content-Type': 'text/plain' }).end('Bad request.\n');
+          return;
+        }
         if (!this.deps.knownIds().includes(id)) {
           res.writeHead(404, { 'Content-Type': 'text/plain' }).end(NOT_FOUND);
           return;
@@ -3668,7 +3721,11 @@ export class ViewerService {
         }
         // /p/<id>/comments/<cid>/update|delete  (cid is never "resolve"/"undo", so no collision)
         if (parts.length === 5 && parts[2] === 'comments' && method === 'POST') {
-          const cid = decodeURIComponent(parts[3]!);
+          const cid = safeDecode(parts[3]!);
+          if (cid === null) {
+            this.sendJson(res, 400, { error: 'Invalid comment id.' });
+            return;
+          }
           if (parts[4] === 'update') {
             await this.updateComment(req, res, id, cid);
             return;
@@ -3751,21 +3808,35 @@ export class ViewerService {
     const b = body as Record<string, unknown>;
     if (
       typeof b.page !== 'number' ||
+      !Number.isInteger(b.page) ||
+      b.page < 1 ||
       typeof b.x !== 'number' ||
+      !Number.isFinite(b.x) ||
       typeof b.y !== 'number' ||
-      typeof b.note !== 'string'
+      !Number.isFinite(b.y) ||
+      typeof b.note !== 'string' ||
+      b.note.trim() === ''
     ) {
       this.sendJson(res, 400, {
-        error: 'Expected {page:number, x:number, y:number, note:string}.',
+        error:
+          'Expected {page:integer >= 1, x:finite number, y:finite number, note:string (non-empty)}.',
       });
       return;
     }
+    const note =
+      b.note.length > MAX_COMMENT_NOTE_CHARS ? b.note.slice(0, MAX_COMMENT_NOTE_CHARS) : b.note;
+    const quote =
+      typeof b.quote === 'string'
+        ? b.quote.length > MAX_DOC_QUOTE_CHARS
+          ? b.quote.slice(0, MAX_DOC_QUOTE_CHARS)
+          : b.quote
+        : undefined;
     const input: NewComment = {
       page: b.page,
       x: b.x,
       y: b.y,
-      note: b.note,
-      quote: typeof b.quote === 'string' ? b.quote : undefined,
+      note,
+      quote,
       rects: sanitizeRects(b.rects),
     };
     const comment = await this.deps.addComment(id, input);
@@ -3947,7 +4018,9 @@ export class ViewerService {
           this.sendJson(res, 200, { threads: [], author: 'Researcher' });
           return;
         }
-        const surface = url.searchParams.get('surface') ?? undefined;
+        const rawSurface = url.searchParams.get('surface');
+        const surface =
+          rawSurface === null ? undefined : rawSurface === '' ? '' : normalizeDocPath(rawSurface);
         const [threads, author] = await Promise.all([sc.list(id, surface), sc.author(id)]);
         this.sendJson(res, 200, { threads, author });
         return;
@@ -3966,8 +4039,9 @@ export class ViewerService {
         this.sendJson(res, 400, { error: 'Expected {note:string (non-empty)}.' });
         return;
       }
+      const rawSurface = typeof b.surface === 'string' ? b.surface : '';
       const input: NewSharedComment = {
-        surface: typeof b.surface === 'string' ? b.surface : '',
+        surface: rawSurface === '' ? '' : normalizeDocPath(rawSurface),
         file: typeof b.file === 'string' && b.file ? b.file : undefined,
         line:
           typeof b.line === 'number' && Number.isInteger(b.line) && b.line > 0 ? b.line : undefined,
@@ -3990,7 +4064,11 @@ export class ViewerService {
         this.sendJson(res, 404, { error: 'Shared comments are not available.' });
         return;
       }
-      const tid = decodeURIComponent(sub[0]!);
+      const tid = safeDecode(sub[0]!);
+      if (tid === null) {
+        this.sendJson(res, 400, { error: 'Invalid shared comment id.' });
+        return;
+      }
       const action = sub[1];
       if (action === 'reply') {
         const body = await readJsonBody(req);
@@ -4070,7 +4148,16 @@ export class ViewerService {
 
   /** Serve a file from under the bundled `pdfjs-dist` package; guards against path traversal. */
   private async sendStatic(res: http.ServerResponse, relParts: string[]): Promise<void> {
-    const rel = relParts.map((p) => decodeURIComponent(p)).join('/');
+    const decoded: string[] = [];
+    for (const p of relParts) {
+      const part = safeDecode(p);
+      if (part === null) {
+        res.writeHead(400, { 'Content-Type': 'text/plain' }).end('Bad request.\n');
+        return;
+      }
+      decoded.push(part);
+    }
+    const rel = decoded.join('/');
     const resolved = path.resolve(PDFJS_ROOT, rel);
     if (resolved !== PDFJS_ROOT && !resolved.startsWith(PDFJS_ROOT + path.sep)) {
       res.writeHead(403, { 'Content-Type': 'text/plain' }).end('Forbidden.\n');
@@ -4102,7 +4189,12 @@ export class ViewerService {
       res.end();
       return;
     }
-    createReadStream(pdf).pipe(res);
+    const stream = createReadStream(pdf);
+    stream.on('error', () => res.destroy());
+    res.on('close', () => {
+      if (!res.writableEnded) stream.destroy();
+    });
+    stream.pipe(res);
   }
 
   private async sendVersion(res: http.ServerResponse, id: string): Promise<void> {

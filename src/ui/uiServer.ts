@@ -183,6 +183,7 @@ export class UiServer {
   private readonly streams = new Set<() => void>();
   private projectsCache: { at: number; rows: Array<Record<string, unknown>>; legacyWorkspaceRoot?: string } | undefined;
   private projectsInflight: Promise<Array<Record<string, unknown>>> | undefined;
+  private projectsGen = 0;
   private readonly viewer = new ViewerProxy(async (paper) => {
     // Any paper will do to find the port: an old tab on a removed one must not keep it from the rest.
     const rows = await this.projects();
@@ -208,7 +209,7 @@ export class UiServer {
         return Boolean(row && row.mode !== 'local');
       },
       onUpdated: async (paper, _action, autoCompile) => {
-        this.projectsCache = undefined;
+        this.invalidateProjects();
         if (autoCompile) await this.compileAfterUpdate(paper);
       },
       onConflictAsk: async (paper, conflictText) => {
@@ -306,7 +307,7 @@ export class UiServer {
         url.pathname === '/api/file' || url.pathname === '/api/voice/mistral/transcribe'
           ? MAX_FILE_BODY
           : MAX_BODY;
-      const body = req.method === 'POST' ? await readJson(req, bodyLimit) : {};
+      const body = req.method === 'POST' ? await readJson(req, bodyLimit, res) : {};
       send(res, 200, await this.api(req.method ?? 'GET', url, body));
       return;
     }
@@ -323,7 +324,7 @@ export class UiServer {
         return;
       }
       if (!REMOTE_API.has(route)) throw new HttpError(404, 'The app has no such call.');
-      const body = req.method === 'POST' ? await readJson(req) : {};
+      const body = req.method === 'POST' ? await readJson(req, MAX_BODY, res) : {};
       if (body.paper === DEV_CHAT || url.searchParams.get('paper') === DEV_CHAT) {
         throw new HttpError(404, 'The dev chat is on the computer only.');
       }
@@ -388,11 +389,18 @@ export class UiServer {
     if (!sent) throw new HttpError(404, 'Not found.');
   }
 
-  /** The registered projects (list_projects), kept 2 s: the page polls. */
+  private invalidateProjects(): void {
+    this.projectsGen++;
+    this.projectsCache = undefined;
+    this.projectsInflight = undefined;
+  }
+
+  /** The registered projects (list_projects), kept 15 s: the page polls. */
   private async projects(fresh = false): Promise<Array<Record<string, unknown>>> {
     const c = this.projectsCache;
     if (!fresh && c && Date.now() - c.at < PROJECTS_CACHE_TTL_MS) return c.rows;
     if (!fresh && this.projectsInflight) return this.projectsInflight;
+    const gen = this.projectsGen;
     const run = (async () => {
       const r = await this.opts.backend.call('list_projects');
       if (r.isError) throw new HttpError(502, r.text || 'Could not load your papers.');
@@ -403,11 +411,13 @@ export class UiServer {
         typeof r.structured?.legacyWorkspaceRoot === 'string'
           ? r.structured.legacyWorkspaceRoot
           : undefined;
-      this.projectsCache = {
-        at: Date.now(),
-        rows,
-        ...(legacyWorkspaceRoot ? { legacyWorkspaceRoot } : {}),
-      };
+      if (gen === this.projectsGen) {
+        this.projectsCache = {
+          at: Date.now(),
+          rows,
+          ...(legacyWorkspaceRoot ? { legacyWorkspaceRoot } : {}),
+        };
+      }
       return rows;
     })().finally(() => {
       if (this.projectsInflight === run) this.projectsInflight = undefined;
@@ -740,8 +750,15 @@ export class UiServer {
           } else if (typeof body.text === 'string') {
             await chats.send(paper, body.text, body.viaVoice === true);
           } else if (typeof body.mode === 'string') await chats.setMode(paper, body.mode);
-          else if (typeof body.agent === 'string') await chats.setAgent(paper, body.agent);
-          else if (body.model !== undefined || body.effort !== undefined) {
+          else if (typeof body.agent === 'string') {
+            await chats.setAgent(paper, body.agent);
+            if (body.model !== undefined || body.effort !== undefined) {
+              await chats.settings(paper, {
+                ...(typeof body.model === 'string' ? { model: body.model } : {}),
+                ...(typeof body.effort === 'string' ? { effort: body.effort } : {}),
+              });
+            }
+          } else if (body.model !== undefined || body.effort !== undefined) {
             await chats.settings(paper, {
               ...(typeof body.model === 'string' ? { model: body.model } : {}),
               ...(typeof body.effort === 'string' ? { effort: body.effort } : {}),
@@ -1081,6 +1098,7 @@ export class UiServer {
     const papers: PaperRow[] = orderedIds([...byId.keys()], meta.order).map((id) => {
       const r = byId.get(id) as Record<string, unknown>;
       const m = Object.hasOwn(meta.papers, id) ? meta.papers[id] : undefined;
+      const syncSummary = this.interactiveSync.summary(id);
       return {
         id,
         ...(m?.title ? { title: m.title } : {}),
@@ -1098,10 +1116,10 @@ export class UiServer {
         ...(typeof r.envConfigured === 'boolean' ? { envConfigured: r.envConfigured } : {}),
         cloned: r.cloned === true,
         status: this.opts.chats.status(id),
-        ...(this.interactiveSync.summary(id)
+        ...(syncSummary
           ? {
-              syncEnabled: this.interactiveSync.summary(id)!.enabled,
-              syncStatus: this.interactiveSync.summary(id)!.status,
+              syncEnabled: syncSummary.enabled,
+              syncStatus: syncSummary.status,
             }
           : {}),
       };
@@ -1203,7 +1221,7 @@ export class UiServer {
     if (!r.isError && r.structured?.action === 'diverged') {
       r = await this.opts.backend.call('project_sync', { project: paper, mode: 'rebase' });
     }
-    this.projectsCache = undefined;
+    this.invalidateProjects();
     const action = typeof r.structured?.action === 'string' ? r.structured.action : null;
     if (r.isError && !this.localWorkRefusal(r.text)) {
       throw new HttpError(400, r.text || 'Could not sync with Overleaf.');
@@ -1237,7 +1255,7 @@ export class UiServer {
       { project: paper, confirm: true },
       { retry: false },
     );
-    this.projectsCache = undefined;
+    this.invalidateProjects();
     const action = r.structured?.status;
     if (r.isError && !this.localWorkRefusal(r.text)) {
       throw new HttpError(400, r.text || 'Could not upload changes.');
@@ -1344,7 +1362,7 @@ export class UiServer {
       args.project = name;
     }
     const r = await this.opts.backend.call('register_project', args);
-    this.projectsCache = undefined;
+    this.invalidateProjects();
     if (r.isError) throw new HttpError(400, r.text || 'Could not add this paper.');
     return { ok: true, text: r.text, project: r.structured?.project ?? args.project ?? null };
   }
@@ -1352,7 +1370,7 @@ export class UiServer {
   /** The ⋯ menu's Remove: unregister_project, which forgets the paper and deletes no file. */
   private async unregister(paper: string): Promise<unknown> {
     const r = await this.opts.backend.call('unregister_project', { project: paper });
-    this.projectsCache = undefined;
+    this.invalidateProjects();
     if (r.isError) throw new HttpError(400, r.text || 'Could not remove this paper.');
     return { ok: true, text: r.text };
   }
@@ -1392,17 +1410,21 @@ export class UiServer {
       }
     };
     addList(s.conflictedChanges, 'conflict', true);
-    addList(s.myChanges ?? s.sessionChanges, 'yours');
+    addList(s.sessionChanges, 'yours');
     addList(s.otherChanges, 'peer');
     addList(s.externalChanges, 'external');
-    addList(s.untrackedFiles, 'untracked');
-    if (!files.length && Array.isArray(s.changedFiles)) addList(s.changedFiles, 'changed');
+    addList(s.untracked, 'untracked');
     const activeSessions = Array.isArray(s.activeSessions) ? s.activeSessions : [];
-    const staleSessions = Array.isArray(s.staleSessions) ? s.staleSessions : [];
-    const sessions = [
-      ...activeSessions.map((x) => ({ ...(x as Record<string, unknown>), live: true })),
-      ...staleSessions.map((x) => ({ ...(x as Record<string, unknown>), live: false })),
-    ];
+    const sessions = activeSessions.map((x) => {
+      const rec = x as Record<string, unknown>;
+      return {
+        ...rec,
+        ...(typeof rec.id !== 'string' && typeof rec.session === 'string'
+          ? { id: rec.session }
+          : {}),
+        live: rec.live !== false,
+      };
+    });
     const shelvesRaw = !sh.isError && sh.structured && Array.isArray(sh.structured.shelves)
       ? sh.structured.shelves
       : [];
@@ -1416,7 +1438,7 @@ export class UiServer {
       clean: files.length === 0,
       changedCount: files.length,
       conflictCount,
-      livePeers: activeSessions.length,
+      livePeers: sessions.filter((x) => x.live).length,
       files,
       sessions,
       shelves: shelvesRaw,
@@ -1432,13 +1454,32 @@ export class UiServer {
       if (!msg) throw new HttpError(400, 'Add a short note describing your changes.');
       r = await this.opts.backend.call('commit', { project: paper, message: msg });
     } else if (op === 'shelve') {
-      const args: Record<string, unknown> = { project: paper };
+      let paths = Array.isArray(body.paths)
+        ? body.paths.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+        : [];
+      if (!paths.length) {
+        const st = await this.opts.backend.call('status', { project: paper });
+        if (st.isError) throw new HttpError(400, st.text || 'Could not check your changes.');
+        const s = (st.structured ?? {}) as Record<string, unknown>;
+        const unstaged = Array.isArray(s.unstaged) ? s.unstaged.filter((x): x is string => typeof x === 'string') : [];
+        const untracked = Array.isArray(s.untracked) ? s.untracked.filter((x): x is string => typeof x === 'string') : [];
+        paths = [...new Set([...unstaged, ...untracked])];
+      }
+      if (!paths.length) {
+        throw new HttpError(400, 'There are no unstaged or untracked changes to set aside.');
+      }
+      const args: Record<string, unknown> = { project: paper, paths };
       if (typeof body.label === 'string' && body.label.trim()) args.label = body.label.trim();
       r = await this.opts.backend.call('shelve', args);
     } else if (op === 'unshelve') {
-      const shelf = typeof body.shelf === 'string' ? body.shelf : '';
-      if (!shelf) throw new HttpError(400, 'Choose a saved draft to restore.');
-      r = await this.opts.backend.call('unshelve', { project: paper, shelf });
+      const shelfId =
+        typeof body.shelf === 'string' && body.shelf
+          ? body.shelf
+          : typeof body.id === 'string'
+            ? body.id
+            : '';
+      if (!shelfId) throw new HttpError(400, 'Choose a saved draft to restore.');
+      r = await this.opts.backend.call('unshelve', { project: paper, id: shelfId });
     } else if (op === 'discard') {
       const args: Record<string, unknown> = { project: paper, confirm: true };
       if (Array.isArray(body.paths)) args.paths = body.paths.filter((x) => typeof x === 'string');
@@ -1446,7 +1487,7 @@ export class UiServer {
     } else {
       throw new HttpError(400, `Unsupported history action: ${op}`);
     }
-    this.projectsCache = undefined;
+    this.invalidateProjects();
     const opFail = new Map<string, string>([
       ['commit', 'Could not save this version.'],
       ['shelve', 'Could not save this draft aside.'],
@@ -1468,11 +1509,10 @@ export class UiServer {
     if (!query.trim()) throw new HttpError(400, 'Enter a search query.');
     const r = await this.opts.backend.call('search_files', {
       project: paper,
-      query,
+      pattern: query,
       ...(body.regex === true ? { regex: true } : {}),
-      ...(body.caseSensitive === true ? { caseSensitive: true } : {}),
+      caseInsensitive: body.caseSensitive !== true,
       ...(body.excludeComments === true ? { excludeComments: true } : {}),
-      maxResults: 100,
     });
     if (r.isError) throw new HttpError(400, r.text || 'Could not search files.');
     const s = (r.structured ?? {}) as Record<string, unknown>;
@@ -1492,20 +1532,31 @@ export class UiServer {
         structured: undefined,
       })),
     ]);
+    if (list.isError) throw new HttpError(400, list.text || 'Could not load references.');
     const ls = (list.structured ?? {}) as Record<string, unknown>;
-    const entries = Array.isArray(ls.entries)
-      ? ls.entries
-      : Array.isArray(ls.references)
-        ? ls.references
-        : [];
+    const entries = Array.isArray(ls.entries) ? ls.entries : [];
     const cs = (!check.isError && check.structured ? check.structured : {}) as Record<string, unknown>;
+    const extractKeys = (arr: unknown): string[] =>
+      Array.isArray(arr)
+        ? arr
+            .map((item) =>
+              typeof item === 'string'
+                ? item
+                : item &&
+                    typeof item === 'object' &&
+                    typeof (item as Record<string, unknown>).key === 'string'
+                  ? String((item as Record<string, unknown>).key)
+                  : '',
+            )
+            .filter(Boolean)
+        : [];
     return {
       entries,
       health: {
-        missing: Array.isArray(cs.missing) ? cs.missing : Array.isArray(cs.undefinedKeys) ? cs.undefinedKeys : [],
-        unused: Array.isArray(cs.unused) ? cs.unused : Array.isArray(cs.unusedKeys) ? cs.unusedKeys : [],
-        duplicates: Array.isArray(cs.duplicates) ? cs.duplicates : Array.isArray(cs.duplicateKeys) ? cs.duplicateKeys : [],
-        incomplete: Array.isArray(cs.incomplete) ? cs.incomplete : [],
+        missing: extractKeys(cs.undefinedCitations),
+        unused: extractKeys(cs.uncitedEntries),
+        duplicates: extractKeys(cs.duplicateKeys),
+        incomplete: Array.isArray(cs.incompleteEntries) ? cs.incompleteEntries : [],
         raw: check.text || '',
       },
     };
@@ -1516,39 +1567,59 @@ export class UiServer {
     if (!query) throw new HttpError(400, 'Enter a search query.');
     const source = body.source === 'arxiv' ? 'arxiv' : 'papers';
     const tool = source === 'arxiv' ? 'search_arxiv' : 'search_references';
-    const r = await this.opts.backend.call(tool, { project: paper, query, limit: 10 });
+    const r = await this.opts.backend.call(tool, { query, maxResults: 10 });
     if (r.isError) throw new HttpError(400, r.text || 'Could not search references.');
     const s = (r.structured ?? {}) as Record<string, unknown>;
-    const results = Array.isArray(s.results)
-      ? s.results
-      : Array.isArray(s.candidates)
-        ? s.candidates
-        : Array.isArray(s.papers)
-          ? s.papers
-          : [];
+    const results = Array.isArray(s.results) ? s.results : [];
     return { results, text: r.text || '' };
   }
 
   private async addReference(paper: string, body: Record<string, unknown>): Promise<unknown> {
-    const args: Record<string, unknown> = { project: paper };
-    if (typeof body.doi === 'string' && body.doi.trim()) args.doi = body.doi.trim();
-    if (typeof body.arxivId === 'string' && body.arxivId.trim()) args.arxivId = body.arxivId.trim();
-    if (!args.doi && !args.arxivId) throw new HttpError(400, 'Provide a DOI or arXiv ID.');
+    const rawKey = typeof body.key === 'string' ? body.key.trim() : '';
+    const rawDoi = typeof body.doi === 'string' ? body.doi.trim() : '';
+    const key = rawKey || rawDoi;
+    if (!key) {
+      throw new HttpError(
+        400,
+        body.arxivId
+          ? 'This arXiv entry has no DOI or record key. Search Papers to add verified BibTeX.'
+          : 'Provide a reference key or DOI.',
+      );
+    }
+    const args: Record<string, unknown> = { project: paper, key };
+    if (typeof body.bibFile === 'string' && body.bibFile.trim()) {
+      args.bibFile = body.bibFile.trim();
+    }
     const r = await this.opts.backend.call('add_citation', args);
     if (r.isError) throw new HttpError(400, r.text || 'Could not add citation.');
-    return { ok: true, text: r.text || 'Citation added.' };
+    const s = (r.structured ?? {}) as Record<string, unknown>;
+    return {
+      ok: true,
+      ...(typeof s.key === 'string' ? { key: s.key } : {}),
+      text: r.text || 'Citation added.',
+    };
   }
 
   private async getProjectSettings(paper: string): Promise<unknown> {
-    const rows = await this.projects(true);
+    const [rows, compileRes] = await Promise.all([
+      this.projects(true),
+      this.opts.backend.call('set_compile_defaults', { project: paper }).catch(() => ({
+        isError: true,
+        text: '',
+        structured: undefined,
+      })),
+    ]);
     const row = rows.find((p) => p.project === paper) ?? {};
+    const compileDefaults =
+      !compileRes.isError &&
+      compileRes.structured?.defaults &&
+      typeof compileRes.structured.defaults === 'object'
+        ? compileRes.structured.defaults
+        : undefined;
     return {
       rewriteMode: typeof row.rewriteMode === 'string' ? row.rewriteMode : 'off',
       rewriteModeSource: typeof row.rewriteModeSource === 'string' ? row.rewriteModeSource : undefined,
-      compileDefaults:
-        typeof row.compileDefaults === 'object' && row.compileDefaults !== null
-          ? row.compileDefaults
-          : undefined,
+      compileDefaults,
       branch: typeof row.branch === 'string' ? row.branch : undefined,
       tokenEnv: typeof row.tokenEnv === 'string' ? row.tokenEnv : undefined,
       username: typeof row.username === 'string' ? row.username : undefined,
@@ -1570,12 +1641,45 @@ export class UiServer {
       );
     }
     if (body.compiler !== undefined || body.engine !== undefined || body.timeoutSec !== undefined) {
-      const args: Record<string, unknown> = { project: paper };
-      if (typeof body.compiler === 'string' && body.compiler) args.compiler = body.compiler;
-      if (typeof body.engine === 'string' && body.engine) args.engine = body.engine;
-      if (typeof body.timeoutSec === 'number' && body.timeoutSec > 0) args.timeoutSec = body.timeoutSec;
-      if (Object.keys(args).length > 1) {
-        ops.push(this.opts.backend.call('set_compile_defaults', args));
+      const currentRes = await this.opts.backend
+        .call('set_compile_defaults', { project: paper })
+        .catch(() => ({ isError: true, text: '', structured: undefined }));
+      const current =
+        !currentRes.isError &&
+        currentRes.structured?.defaults &&
+        typeof currentRes.structured.defaults === 'object'
+          ? ({ ...(currentRes.structured.defaults as Record<string, unknown>) } as Record<
+              string,
+              unknown
+            >)
+          : {};
+      const next: Record<string, unknown> = {};
+      if (current.warningsFilter !== undefined) next.warningsFilter = current.warningsFilter;
+
+      const assignString = (field: 'compiler' | 'engine'): void => {
+        if (body[field] === undefined) {
+          if (current[field] !== undefined) next[field] = current[field];
+        } else if (typeof body[field] === 'string' && (body[field] as string).trim()) {
+          next[field] = (body[field] as string).trim();
+        }
+      };
+      assignString('compiler');
+      assignString('engine');
+
+      if (body.timeoutSec === undefined) {
+        if (current.timeoutSec !== undefined) next.timeoutSec = current.timeoutSec;
+      } else if (body.timeoutSec !== null && body.timeoutSec !== '') {
+        const timeoutSec = Number(body.timeoutSec);
+        if (!Number.isInteger(timeoutSec) || timeoutSec <= 0) {
+          throw new HttpError(400, 'Timeout must be a positive whole number of seconds.');
+        }
+        next.timeoutSec = timeoutSec;
+      }
+
+      if (Object.keys(next).length === 0) {
+        ops.push(this.opts.backend.call('set_compile_defaults', { project: paper, clear: true }));
+      } else {
+        ops.push(this.opts.backend.call('set_compile_defaults', { project: paper, defaults: next }));
       }
     }
     if (body.branch !== undefined || body.tokenEnv !== undefined || body.username !== undefined) {
@@ -1590,7 +1694,7 @@ export class UiServer {
       }
     }
     const results = await Promise.all(ops);
-    this.projectsCache = undefined;
+    this.invalidateProjects();
     const failed = results.find((r) => r.isError);
     if (failed) throw new HttpError(400, failed.text || 'Could not save project settings.');
     return { ok: true };
@@ -1718,15 +1822,24 @@ function saveRequest(body: Record<string, unknown>): SaveRequest {
 async function readJson(
   req: http.IncomingMessage,
   max = MAX_BODY,
+  res?: http.ServerResponse,
 ): Promise<Record<string, unknown>> {
   const type = req.headers['content-type'] ?? '';
   // A JSON body only: a cross-site form post (text/plain, urlencoded) is not even parsed.
-  if (!/^application\/json\b/i.test(type)) throw new HttpError(415, 'Send JSON.');
+  if (!/^application\/json\b/i.test(type)) {
+    res?.setHeader('connection', 'close');
+    req.resume();
+    throw new HttpError(415, 'Send JSON.');
+  }
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req) {
     size += (chunk as Buffer).length;
-    if (size > max) throw new HttpError(413, 'The request is too large.');
+    if (size > max) {
+      res?.setHeader('connection', 'close');
+      req.resume();
+      throw new HttpError(413, 'The request is too large.');
+    }
     chunks.push(chunk as Buffer);
   }
   try {

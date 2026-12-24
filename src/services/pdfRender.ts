@@ -1369,7 +1369,10 @@ function textItemsOf(content: PdfjsTextContent): TextItemLike[] {
     if (raw.transform === undefined || typeof raw.str !== 'string') {
       continue;
     }
-    const style = raw.fontName === undefined ? undefined : styles?.[raw.fontName];
+    const style =
+      raw.fontName === undefined || !styles || !Object.hasOwn(styles, raw.fontName)
+        ? undefined
+        : styles[raw.fontName];
     items.push({
       str: raw.str,
       transform: raw.transform as unknown as Matrix,
