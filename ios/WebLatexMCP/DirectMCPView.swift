@@ -5,10 +5,11 @@ import SwiftUI
 /// version-1 pairings keep the existing papers/chat/PDF screens while this preview is evaluated.
 @MainActor @Observable
 final class DirectMCPModel {
-    struct Section: Identifiable {
+    struct Section: Identifiable, Equatable {
         let id: String
         let title: String
         let text: String
+        let isError: Bool
     }
 
     let computer: Computer
@@ -18,10 +19,14 @@ final class DirectMCPModel {
     private(set) var problem: String?
     private var generation = 0
 
-    init?(computer: Computer) {
+    convenience init?(computer: Computer) {
         guard let raw = computer.directURL, let endpoint = URL(string: raw) else { return nil }
+        self.init(computer: computer, client: DirectMCPClient(endpoint: endpoint, token: computer.token))
+    }
+
+    init(computer: Computer, client: DirectMCPClient) {
         self.computer = computer
-        client = DirectMCPClient(endpoint: endpoint, token: computer.token)
+        self.client = client
     }
 
     func refresh() async {
@@ -31,6 +36,7 @@ final class DirectMCPModel {
         defer { busy = false }
         var next: [Section] = []
         var succeeded = false
+        var fatalProblem: String?
         for (id, title, tool) in [
             ("server", "Server", "server_info"),
             ("projects", "Projects", "list_projects"),
@@ -38,18 +44,31 @@ final class DirectMCPModel {
         ] {
             guard !Task.isCancelled, own == generation else { return }
             do {
-                let text = try await client.call(tool)
+                let text = DirectMCPClient.truncate(try await client.call(tool))
+                guard !Task.isCancelled, own == generation else { return }
                 succeeded = true
-                next.append(Section(id: id, title: title, text: text))
+                next.append(Section(id: id, title: title, text: text, isError: false))
+            } catch is CancellationError {
+                return
+            } catch DirectMCPError.tool(let message) {
+                guard !Task.isCancelled, own == generation else { return }
+                next.append(Section(id: id, title: title, text: DirectMCPClient.truncate(message), isError: true))
             } catch {
                 guard !Task.isCancelled, own == generation else { return }
-                next.append(Section(id: id, title: title, text: error.localizedDescription))
+                let message = DirectMCPClient.truncate(error.localizedDescription)
+                next.append(Section(id: id, title: title, text: message, isError: true))
+                fatalProblem = message
+                break
             }
             guard own == generation else { return }
         }
         guard !Task.isCancelled, own == generation else { return }
         sections = next
-        problem = succeeded ? nil : "The direct-MCP computer did not answer."
+        if let fatalProblem {
+            problem = fatalProblem
+        } else {
+            problem = succeeded ? nil : "The direct-MCP computer did not answer."
+        }
     }
 
     func close() async {
@@ -62,6 +81,7 @@ struct DirectMCPView: View {
     @Environment(AppModel.self) private var app
     let model: DirectMCPModel
     @State private var settings = false
+    @State private var refreshTask: Task<Void, Never>?
 
     var body: some View {
         NavigationStack {
@@ -77,9 +97,20 @@ struct DirectMCPView: View {
                 }
                 ForEach(model.sections) { section in
                     Section(section.title) {
-                        Text(section.text)
-                            .textSelection(.enabled)
-                            .font(.callout.monospaced())
+                        if section.isError {
+                            Label {
+                                Text(section.text)
+                                    .textSelection(.enabled)
+                                    .font(.callout.monospaced())
+                            } icon: {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                            }
+                            .foregroundStyle(.orange)
+                        } else {
+                            Text(section.text)
+                                .textSelection(.enabled)
+                                .font(.callout.monospaced())
+                        }
                     }
                 }
                 if model.busy {
@@ -88,16 +119,24 @@ struct DirectMCPView: View {
             }
             .navigationTitle(model.computer.name)
             .navigationBarTitleDisplayMode(.inline)
+            .refreshable { await model.refresh() }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button("Refresh") { Task { await model.refresh() } }
-                        .disabled(model.busy)
+                    Button("Refresh") {
+                        refreshTask?.cancel()
+                        refreshTask = Task { await model.refresh() }
+                    }
+                    .disabled(model.busy)
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Settings", systemImage: "gearshape") { settings = true }
                 }
             }
             .task { await model.refresh() }
+            .onDisappear {
+                refreshTask?.cancel()
+                refreshTask = nil
+            }
             .sheet(isPresented: $settings) { SettingsView() }
         }
     }

@@ -451,6 +451,7 @@ class PaperChat {
       meta = await this.mgr.store.setMeta(this.paper, { sessionId: undefined });
     }
     if (meta.cwd !== cwd) meta = await this.mgr.store.setMeta(this.paper, { cwd });
+    if (this.mgr.isClosed()) throw new ChatError('This chat manager is closed.');
     this.input = new InputQueue();
     this.abort = new AbortController();
     this.endpoint = endpoint;
@@ -1169,7 +1170,12 @@ export class ChatManager {
     return snapshot;
   }
 
+  isClosed(): boolean {
+    return this.closed;
+  }
+
   async send(paper: string, text: string, viaVoice = false): Promise<void> {
+    if (this.closed) throw new ChatError('This chat manager is closed.');
     if (!text.trim()) throw new ChatError('The message is empty.');
     if (text.length > 100_000) throw new ChatError('The message is longer than 100000 characters.');
     if (paper === DEV_CHAT && !this.opts.dev) {
@@ -1179,6 +1185,7 @@ export class ChatManager {
   }
 
   async compact(paper: string): Promise<void> {
+    if (this.closed) throw new ChatError('This chat manager is closed.');
     await this.chat(paper).send('/compact', true);
   }
 

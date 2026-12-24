@@ -4,6 +4,7 @@ import Security
 /// Configuration supplied through devicectl's `DEVICECTL_CHILD_` launch-environment channel.
 /// A pairing link is only an offer: PairingLink validates it and ConfirmPairing still asks the
 /// person before any request is sent; no secret-bearing `-e` argument is used.
+/// `AppModel.init()` reads this only in `DEBUG` builds; the helper stays internal for tests.
 enum LaunchBootstrap {
     static let pairingURLKey = "WEB_LATEX_MCP_PAIRING_URL"
 
@@ -128,14 +129,31 @@ struct PairingLink: Equatable, Identifiable {
         #if targetEnvironment(simulator)
         if isLoopback(host) { return true }
         #endif
-        return scheme == "https" && host.lowercased().hasSuffix(".ts.net")
+        let lower = host.lowercased()
+        guard scheme == "https", lower.hasSuffix(".ts.net"), !lower.hasPrefix(".") else {
+            return false
+        }
+        let prefix = lower.dropLast(".ts.net".count)
+        return !prefix.isEmpty
+            && prefix.split(separator: ".", omittingEmptySubsequences: false).allSatisfy { !$0.isEmpty }
     }
 
     private static func ipv4(_ host: String) -> [Int]? {
         let pieces = host.split(separator: ".", omittingEmptySubsequences: false)
         guard pieces.count == 4 else { return nil }
-        let numbers = pieces.compactMap { Int($0) }
-        return numbers.count == 4 && numbers.allSatisfy({ (0...255).contains($0) }) ? numbers : nil
+        var numbers: [Int] = []
+        numbers.reserveCapacity(4)
+        for piece in pieces {
+            guard !piece.isEmpty,
+                  piece.count <= 3,
+                  !(piece.count > 1 && piece.first == "0"),
+                  piece.allSatisfy({ $0.isASCII && ("0"..."9").contains($0) }),
+                  let value = Int(piece),
+                  (0...255).contains(value)
+            else { return nil }
+            numbers.append(value)
+        }
+        return numbers
     }
 
     private static func isTailscaleIPv4(_ host: String) -> Bool {

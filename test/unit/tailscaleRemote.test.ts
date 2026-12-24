@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -12,21 +12,29 @@ import {
 } from '../../src/daemon/tailscaleRemote.js';
 import { daemonRemoteDir } from '../../src/daemon/daemonFiles.js';
 import {
+  HEADER_APPROVALS,
+  HEADER_CLIENT_ENV,
+  HEADER_COMPANION_OF,
   HEADER_CONNECTION,
   HEADER_CREDENTIALS,
   HEADER_DEVICE,
   HEADER_NO_OUTPUT_SCHEMA,
+  HEADER_REPLACE_WHEN_IDLE,
   HEADER_SESSION,
+  HEADER_YIELDS,
 } from '../../src/daemon/sessionHeaders.js';
+
+const RM_OPTS = { recursive: true, force: true, maxRetries: 5, retryDelay: 50 } as const;
 
 const cleanups: Array<() => Promise<unknown> | void> = [];
 afterEach(async () => {
+  vi.useRealTimers();
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
 async function workspace(): Promise<string> {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'wlm-tailscale-'));
-  cleanups.push(() => rm(dir, { recursive: true, force: true }));
+  cleanups.push(() => rm(dir, RM_OPTS));
   return dir;
 }
 
@@ -172,6 +180,7 @@ describe('Tailscale addresses and pairing links', () => {
     for (const address of [
       '100.63.255.255',
       '100.128.0.0',
+      '100.077.0.1',
       '127.0.0.1',
       '192.168.1.20',
       '10.0.0.1',
@@ -212,6 +221,16 @@ describe('Tailscale addresses and pairing links', () => {
     });
     await expect(remote.start()).rejects.toThrow(/Tailscale-only|not a Tailscale IPv4/);
     await remote.close();
+
+    const leadingZero = new TailscaleRemote({
+      workspaceRoot: await workspace(),
+      target: { port: 1, token: 'x' },
+      address: '127.00.0.1',
+      port: 0,
+      allowLoopback: true,
+    });
+    await expect(leadingZero.start()).rejects.toThrow(/Tailscale-only|not a Tailscale IPv4/);
+    await leadingZero.close();
   });
 });
 
@@ -245,11 +264,17 @@ describe('the Tailscale remote listener', () => {
         [HEADER_CONNECTION]: '00000000-0000-0000-0000-000000000000',
         [HEADER_DEVICE]: 'aaaaaaaaaaaa',
         [HEADER_NO_OUTPUT_SCHEMA]: '1',
+        [HEADER_APPROVALS]: 'auto',
+        [HEADER_REPLACE_WHEN_IDLE]: '1',
+        [HEADER_CLIENT_ENV]: '{}',
+        [HEADER_COMPANION_OF]: 'paper',
+        [HEADER_YIELDS]: '1',
+        'x-wlm-token': 'stolen',
         cookie: 'session=stolen',
         'x-api-key': 'stolen',
         'x-forwarded-host': 'evil.example',
-        connection: 'x-remove-me',
-        'x-remove-me': 'stolen',
+        Connection: 'X-Remove-Me',
+        'X-Remove-Me': 'stolen',
       },
     });
     expect(proxied.status).toBe(200);
@@ -264,27 +289,193 @@ describe('the Tailscale remote listener', () => {
     expect(sent.headers[HEADER_DEVICE]).toBe(deviceId);
     expect(sent.headers[HEADER_CREDENTIALS]).toBeUndefined();
     expect(sent.headers[HEADER_NO_OUTPUT_SCHEMA]).toBeUndefined();
+    expect(sent.headers[HEADER_APPROVALS]).toBeUndefined();
+    expect(sent.headers[HEADER_REPLACE_WHEN_IDLE]).toBeUndefined();
+    expect(sent.headers[HEADER_CLIENT_ENV]).toBeUndefined();
+    expect(sent.headers[HEADER_COMPANION_OF]).toBeUndefined();
+    expect(sent.headers[HEADER_YIELDS]).toBeUndefined();
+    expect(sent.headers['x-wlm-token']).toBeUndefined();
     expect(sent.headers.cookie).toBeUndefined();
     expect(sent.headers['x-api-key']).toBeUndefined();
     expect(sent.headers['x-forwarded-host']).toBeUndefined();
     // Node may add its own keep-alive for the new loopback hop; the client's nominated
     // connection header and its named header must not survive.
-    expect(sent.headers.connection).not.toBe('x-remove-me');
+    const connectionTokens = String(sent.headers.connection ?? '')
+      .split(',')
+      .map((name) => name.trim().toLowerCase())
+      .filter(Boolean);
+    expect(connectionTokens).not.toContain('x-remove-me');
     expect(sent.headers['x-remove-me']).toBeUndefined();
     expect(sent.body).toBe(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }));
 
     expect((await request(port, { path: '/remote/status', token })).status).toBe(404);
     expect((await request(port, { method: 'POST', path: '/shutdown', token })).status).toBe(404);
     expect((await request(port, { path: '/mcp' })).status).toBe(401);
-    expect(
-      (await request(port, { path: '/mcp', token, headers: { host: 'evil.example' } })).status,
-    ).toBe(421);
+    expect((await request(port, { path: '/health' })).status).toBe(401);
+    const health = await request(port, { path: '/health', token });
+    expect(health.status).toBe(200);
+    expect(JSON.parse(health.body)).toMatchObject({ ok: true, device: { id: deviceId } });
+    for (const host of ['evil.example', '127.0.0.1', `127.0.0.1:${port + 1}`]) {
+      expect((await request(port, { path: '/mcp', token, headers: { host } })).status, host).toBe(
+        421,
+      );
+    }
+    for (const badPath of ['//evil.example/mcp', 'http://evil.example/mcp']) {
+      expect((await request(port, { path: badPath, token })).status, badPath).toBe(400);
+    }
 
     const pairing = remote.pairing();
     const code = new URL(pairing.link).searchParams.get('code')!;
     const body = { code, name: 'Second phone' };
     expect((await request(port, { method: 'POST', path: '/pair', body })).status).toBe(200);
     expect((await request(port, { method: 'POST', path: '/pair', body })).status).toBe(403);
+  });
+
+  it('enforces POST /pair body size, JSON, timeout, and concurrency limits', async () => {
+    const { port } = await setup();
+    const oversized = await request(port, {
+      method: 'POST',
+      path: '/pair',
+      body: { code: 'x', name: 'a'.repeat(5000) },
+    });
+    expect(oversized.status).toBe(413);
+
+    const invalidJson = await new Promise<Answer>((resolve, reject) => {
+      const payload = '{not json';
+      const req = http.request(
+        {
+          host: '127.0.0.1',
+          port,
+          method: 'POST',
+          path: '/pair',
+          headers: {
+            'content-type': 'application/json',
+            'content-length': String(Buffer.byteLength(payload)),
+          },
+        },
+        (res) => {
+          const chunks: Buffer[] = [];
+          res.on('data', (chunk: Buffer) => chunks.push(chunk));
+          res.on('end', () =>
+            resolve({
+              status: res.statusCode ?? 0,
+              body: Buffer.concat(chunks).toString('utf8'),
+              headers: res.headers,
+            }),
+          );
+        },
+      );
+      req.on('error', reject);
+      req.end(payload);
+    });
+    expect(invalidJson.status).toBe(400);
+
+    const openRequests: http.ClientRequest[] = [];
+    try {
+      for (let i = 0; i < 8; i++) {
+        const req = http.request({
+          host: '127.0.0.1',
+          port,
+          method: 'POST',
+          path: '/pair',
+          headers: { 'content-type': 'application/json', 'content-length': '100' },
+        });
+        req.on('error', () => {});
+        req.write('{');
+        openRequests.push(req);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      const ninth = await request(port, {
+        method: 'POST',
+        path: '/pair',
+        body: { code: 'x', name: 'Too many' },
+      });
+      expect(ninth.status).toBe(429);
+    } finally {
+      for (const req of openRequests) req.destroy();
+    }
+
+    const realSetTimeout = globalThis.setTimeout;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const timedOut = new Promise<string>((resolve) => {
+      const req = http.request({
+        host: '127.0.0.1',
+        port,
+        method: 'POST',
+        path: '/pair',
+        headers: { 'content-type': 'application/json', 'content-length': '100' },
+      });
+      req.on('error', (err) => resolve(err.message));
+      req.on('close', () => resolve('closed'));
+      req.write('{');
+    });
+    // Wait for the loopback request to reach the server and schedule PAIR_BODY_TIMEOUT_MS.
+    await new Promise((resolve) => realSetTimeout(resolve, 30));
+    await vi.advanceTimersByTimeAsync(10_001);
+    expect(await timedOut).toBeTruthy();
+  });
+
+  it('caps concurrent proxied requests per device', async () => {
+    const holds: Array<() => void> = [];
+    const target = http.createServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.flushHeaders();
+      holds.push(() => res.end());
+    });
+    const targetPort = await listen(target);
+    const workspaceRoot = await workspace();
+    const remote = new TailscaleRemote({
+      workspaceRoot,
+      target: { port: targetPort, token: 'loopback-secret' },
+      address: '127.0.0.1',
+      port: 0,
+      allowLoopback: true,
+      computer: 'Test Mac',
+      log: () => {},
+    });
+    cleanups.push(() => remote.close());
+    const status = await remote.start();
+    const code = new URL(remote.pairing().link).searchParams.get('code')!;
+    const paired = await request(status.port, {
+      method: 'POST',
+      path: '/pair',
+      body: { code, name: 'Cap phone' },
+    });
+    const { token } = JSON.parse(paired.body) as { token: string };
+
+    const active: http.ClientRequest[] = [];
+    try {
+      const opened: Array<Promise<void>> = [];
+      for (let i = 0; i < 8; i++) {
+        opened.push(
+          new Promise<void>((resolve, reject) => {
+            const req = http.request(
+              {
+                host: '127.0.0.1',
+                port: status.port,
+                method: 'GET',
+                path: '/mcp',
+                headers: { authorization: `Bearer ${token}` },
+              },
+              (res) => {
+                res.on('error', () => {});
+                if (res.statusCode === 200) resolve();
+                else reject(new Error(`unexpected status ${res.statusCode}`));
+              },
+            );
+            req.on('error', () => {});
+            req.end();
+            active.push(req);
+          }),
+        );
+      }
+      await Promise.all(opened);
+      const ninth = await request(status.port, { token });
+      expect(ninth.status).toBe(429);
+    } finally {
+      for (const release of holds) release();
+      for (const req of active) req.destroy();
+    }
   });
 
   it('revokes the token without storing it on disk', async () => {

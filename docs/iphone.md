@@ -34,10 +34,11 @@ Management** if iOS asks. A free Apple ID expires after 7 days; a paid developer
 
 ### Automated build and install
 
-The included helper needs **Python 3.10+**, `make`, Xcode, and `xcrun devicectl`. It detects the
-signing team and the sole paired physical iPhone, writes machine-specific settings to the gitignored
-`ios/Config/Local.xcconfig`, and uses a git-derived build number. It does not put team IDs, device IDs,
-or pairing links in git.
+The included helper needs **Python 3.10+**, `make`, `git` (for the build number), `openssl`
+(for signing-team detection), `npm`/Node (for `PAIR=1`), Xcode, and `xcrun devicectl`. It detects
+the signing team and the sole paired physical iPhone, writes machine-specific settings to the
+gitignored `ios/Config/Local.xcconfig`, and uses a git-derived build number. It does not put team
+IDs, device IDs, or pairing links in git.
 
 ```bash
 make -C ios doctor
@@ -144,13 +145,18 @@ npx web-latex-mcp serve --tailscale 100.64.0.1 --tailscale-port 7798
 The command discovers the address with `tailscale status --json` when it is omitted, implies
 `--keep-alive`, and prints a version-2 QR link when no phone is paired. Scan it in the app, or run
 `npx web-latex-mcp daemon pair` later. `npx web-latex-mcp daemon devices` lists the paired device ids;
-`npx web-latex-mcp daemon unpair <device-id>` revokes one, including its open daemon sessions. These
-commands administer the daemon over loopback, not from the phone.
+`npx web-latex-mcp daemon unpair <device-id>` revokes one, including its open daemon sessions.
+`npx web-latex-mcp daemon status` prints the direct-MCP URL and paired phone count;
+`npx web-latex-mcp daemon restart` refuses to restart a daemon with direct MCP enabled (or when
+its remote status cannot be confirmed). These commands administer the daemon over loopback, not from
+the phone.
 
-The preview calls only `server_info`, `list_projects`, and the lazy `chat_snapshot` tool, and
-advertises no instructions, resources, or prompts outside that boundary. It does not send chat
-messages, answer permission cards, stream transcripts, or provide the PDF/comments UI. Provider
-credentials and the rest of the assistant migration are still future work.
+Authenticated preview sessions call only `server_info`, `list_projects`, and the lazy
+`chat_snapshot` tool, and advertise no instructions, resources, or prompts outside that boundary
+(modern `server/discover` probes do not attach remote chat and therefore list only `server_info`
+and `list_projects`). It does not send chat messages, answer permission cards, stream transcripts, or
+provide the PDF/comments UI. Provider credentials and the rest of the assistant migration are still
+future work.
 
 This listener is deliberately **Tailscale-only**: it refuses LAN and public bind addresses and uses
 plain HTTP only inside Tailscale's encrypted WireGuard tunnel (loopback is a test/simulator seam).
@@ -162,14 +168,16 @@ computer stores only its hash.
 Revocation is visible in memory immediately, and active streams and daemon sessions are closed
 before waiting for disk. It is write-ahead journaled in
 `<workspace>/.daemon/remote/revocations.json`. If updating `devices.json` fails, the running daemon
-and any later daemon that loads the journal refuse the old token, and the same
-`daemon unpair <device-id>` can be retried. Pairing new phones is refused while a revocation is
-pending. If the journal write fails, the daemon still attempts the `devices.json` removal; either
-successful write is enough to keep the token revoked after a restart. **If neither file records the
-removal** (for example, both writes fail), the intent is not durable: repair the storage error and
-retry the unpair **before restarting the daemon**. If a restart is unavoidable first, stop the daemon and remove
-`.daemon/remote/devices.json` to revoke every direct-MCP phone rather than risk reloading the old
-pairing. This is a preview limitation, not a guarantee against arbitrary disk failure.
+and any later daemon that loads the journal refuse **all** paired direct-MCP phones (not only the
+revoked token) until the same `daemon unpair <device-id>` succeeds on retry. Pairing new phones is
+also refused while a revocation is pending or the journal is unhealthy. If the journal write fails,
+the daemon still attempts the `devices.json` removal; either successful write is enough to keep the
+token revoked after a restart. **If neither file records the removal** (for example, both writes
+fail), the intent is not durable: repair the storage error and retry the unpair **before restarting
+the daemon**. If a restart is unavoidable first, stop the daemon and remove
+`.daemon/remote/devices.json` (and `.daemon/remote/revocations.json` if the journal itself is
+corrupted) to revoke every direct-MCP phone rather than risk reloading the old pairing. This is a
+preview limitation, not a guarantee against arbitrary disk failure.
 
 The automated live path is a simulator using the daemon's test-only loopback seam and MCP
 2025-11-25. A physical phone still needs an on-device Tailscale/ATS and local-network check. The

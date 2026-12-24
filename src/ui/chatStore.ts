@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
-import { appendFile, open, readdir, readFile, rename, stat } from 'node:fs/promises';
+import { appendFile, mkdir, open, readdir, readFile, rename, stat } from 'node:fs/promises';
 import { DEFAULT_AGENT } from './agents.js';
 import type { ChatItem } from './chatItems.js';
 import { UiInputError } from './paperMeta.js';
@@ -61,7 +61,7 @@ export interface ChatStoreOptions {
   namespace?: string;
   /** An alternate private directory (the daemon uses `.daemon/chats`). */
   directory?: string;
-  /** Create/check that alternate directory; the UI default remains `.ui/chats`. */
+  /** Create/check that alternate directory; defaults to `mkdir(directory)` or `.ui/chats`. */
   ensureDir?: () => Promise<string>;
 }
 
@@ -77,6 +77,7 @@ export class ChatStore {
   private async ensureDir(): Promise<void> {
     if (this.dirEnsured) return;
     if (this.opts.ensureDir) await this.opts.ensureDir();
+    else if (this.opts.directory) await mkdir(this.opts.directory, { recursive: true, mode: 0o700 });
     else await ensureUiDir(this.workspaceRoot, 'chats');
     this.dirEnsured = true;
   }

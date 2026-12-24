@@ -25,11 +25,13 @@ final class AppModel {
 
     init() {
         use(ComputerStore.load())
+        #if DEBUG
         // A build script can hand off a fresh link without copy/paste. This never calls `pair`:
         // the same confirmation sheet used for QR codes and deep links still requires approval.
         if let text = LaunchBootstrap.pairingURL(from: ProcessInfo.processInfo.environment) {
             open(text)
         }
+        #endif
     }
 
     private func use(_ c: Computer?) {
@@ -67,6 +69,7 @@ final class AppModel {
             let paired = Computer(
                 name: answer.computer ?? link.name, hosts: link.hosts, port: link.port,
                 fingerprint: "", token: answer.token, deviceId: answer.device.id, directURL: raw)
+            try Task.checkCancellation()
             try ComputerStore.save(paired)
             use(paired)
             return
@@ -80,6 +83,7 @@ final class AppModel {
         let paired = Computer(
             name: answer.computer ?? link.name, hosts: link.hosts, port: link.port,
             fingerprint: link.fingerprint, token: answer.token, deviceId: answer.device.id)
+        try Task.checkCancellation()
         try ComputerStore.save(paired)
         use(paired)
     }

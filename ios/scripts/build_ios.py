@@ -32,8 +32,18 @@ LOCAL_XCCONFIG = CONFIG_DIR / "Local.xcconfig"
 DERIVED_DATA = IOS_DIR / "DerivedData"
 DEFAULT_BUNDLE_ID = "io.github.elias-ramzi.weblatexmcp"
 PAIRING_URL_ENV = "WEB_LATEX_MCP_PAIRING_URL"
+PAIRING_SCHEME_PREFIX = "weblatex://pair?"
 DEVICECTL_CHILD_PREFIX = "DEVICECTL_CHILD_"
 FORWARDING_PREFIXES = (DEVICECTL_CHILD_PREFIX, "TEST_RUNNER_", "SIMCTL_CHILD_")
+XCODE_XCCONFIG_ERROR = (
+    "XCODE_XCCONFIG_FILE is set; unset it before running the iOS helper so it "
+    "cannot override the resolved team, bundle ID, or build number."
+)
+DEFAULT_TIMEOUT_SECONDS = 60
+XCODEBUILD_TIMEOUT_SECONDS = 1800
+DEVICECTL_LIST_TIMEOUT_SECONDS = 30
+DEVICECTL_INSTALL_TIMEOUT_SECONDS = 300
+DEVICECTL_LAUNCH_TIMEOUT_SECONDS = 60
 TAILSCALE_CANDIDATES = (
     "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
     "tailscale",
@@ -46,7 +56,12 @@ XCCONFIG_LINE_RE = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$")
 TEAM_ID_RE = re.compile(r"^[A-Z0-9]{10}$")
 BUNDLE_ID_RE = re.compile(r"^[A-Za-z0-9.-]+$")
 ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
-PAIRING_URL_RE = re.compile(r"weblatex://pair\?[^\s\x1b]+", re.IGNORECASE)
+_TRAILING_URL_PUNCT = ").,\"';:`>]}"
+PAIRING_URL_RE = re.compile(r"weblatex://pair\?[^\s\x1b\"')<>`\]}]+", re.IGNORECASE)
+PAIRING_URL_JSON_RE = re.compile(
+    r"weblatex:\\/\\/pair\\?\?[^\s\x1b\"')<>`\]}]+",
+    re.IGNORECASE,
+)
 SENSITIVE_ARGV_RE = re.compile(r"(--pairing-url(?:=|\s+))[^\s]+", re.IGNORECASE)
 
 
@@ -71,7 +86,11 @@ class DeviceInfo:
 
     @property
     def is_physical_ios(self) -> bool:
-        return self.reality == "physical" and "iphone" in self.model.lower()
+        return (
+            self.reality == "physical"
+            and self.platform.lower() == "ios"
+            and "iphone" in self.model.lower()
+        )
 
     @property
     def is_paired(self) -> bool:
@@ -99,10 +118,7 @@ def child_environment(
             del child[key]
     is_xcodebuild = bool(cmd) and Path(cmd[0]).name == "xcodebuild"
     if is_xcodebuild and xcode_override:
-        raise BuildError(
-            "XCODE_XCCONFIG_FILE is set; unset it before running the iOS helper so it "
-            "cannot override the resolved team, bundle ID, or build number."
-        )
+        raise BuildError(XCODE_XCCONFIG_ERROR)
     if pairing_handoff is not None:
         normalized = normalize_pairing_url(pairing_handoff)
         if normalized is not None:
@@ -117,17 +133,27 @@ def _run(
     env: dict[str, str] | None = None,
     cwd: Path | None = None,
     pairing_handoff: str | None = None,
+    input: str | None = None,
+    timeout: float | None = DEFAULT_TIMEOUT_SECONDS,
 ) -> subprocess.CompletedProcess[str]:
     child_env = child_environment(cmd, env, pairing_handoff=pairing_handoff)
     try:
         return subprocess.run(
             cmd,
+            input=input,
             text=True,
             capture_output=capture,
             env=child_env,
             cwd=cwd,
+            timeout=timeout,
             check=False,
         )
+    except subprocess.TimeoutExpired as exc:
+        stdout = exc.stdout if isinstance(exc.stdout, str) else ""
+        stderr = exc.stderr if isinstance(exc.stderr, str) else ""
+        detail = f"Command timed out after {timeout}s."
+        combined_err = f"{stderr}\n{detail}".strip() if stderr else detail
+        return subprocess.CompletedProcess(cmd, 124, stdout, combined_err)
     except OSError as exc:
         return subprocess.CompletedProcess(cmd, 127, "", str(exc))
 
@@ -136,12 +162,19 @@ def _detail(proc: subprocess.CompletedProcess[str]) -> str:
     return (proc.stderr or proc.stdout or "").strip()
 
 
+def _replace_url_match(match: re.Match[str]) -> str:
+    raw = match.group(0)
+    stripped = raw.rstrip(_TRAILING_URL_PUNCT)
+    trailing = raw[len(stripped) :]
+    return "<redacted-pairing-link>" + trailing
+
+
 def redact(text: str, secrets: list[str | None] | None = None) -> str:
     """Remove pairing credentials before including command output in an error."""
     result = ANSI_RE.sub("", text)
     result = SENSITIVE_ARGV_RE.sub(r"\1<redacted>", result)
-    for match in PAIRING_URL_RE.findall(result):
-        result = result.replace(match, "<redacted-pairing-link>")
+    result = PAIRING_URL_RE.sub(_replace_url_match, result)
+    result = PAIRING_URL_JSON_RE.sub(_replace_url_match, result)
     for secret in secrets or []:
         if secret:
             result = result.replace(secret, "<redacted>")
@@ -198,17 +231,10 @@ def extract_team_ids_from_certs(
     found: list[str] = []
     seen: set[str] = set()
     for block in split_pem_blocks(pem_text):
-        try:
-            proc = subprocess.run(
-                ["openssl", "x509", "-noout", "-fingerprint", "-sha1", "-subject"],
-                input=block,
-                text=True,
-                capture_output=True,
-                check=False,
-                env=child_environment(["openssl"]),
-            )
-        except OSError:
-            continue
+        proc = _run(
+            ["openssl", "x509", "-noout", "-fingerprint", "-sha1", "-subject"],
+            input=block,
+        )
         if proc.returncode != 0:
             continue
         output = proc.stdout
@@ -239,11 +265,11 @@ def detect_team_ids() -> list[str]:
     return extract_team_ids_from_certs(certificates.stdout or "", valid_hashes=valid_hashes)
 
 
-def resolve_team_id(cli_team: str | None = None) -> str:
+def resolve_team_id(cli_team: str | None = None, *, ignore_local_config: bool = False) -> str:
     candidate = cli_team
     if candidate is None:
         candidate = os.environ.get("DEVELOPMENT_TEAM", "").strip() or None
-    if candidate is None:
+    if candidate is None and not ignore_local_config:
         candidate = read_xcconfig(LOCAL_XCCONFIG).get("DEVELOPMENT_TEAM", "").strip() or None
     if candidate is not None:
         team = candidate.strip().upper()
@@ -285,11 +311,18 @@ def ensure_local_xcconfig(
     force: bool = False,
 ) -> Path:
     """Create local signing config without overwriting an existing user's file."""
+    if LOCAL_XCCONFIG.is_symlink():
+        raise BuildError(
+            f"Refusing to use symlinked local config at {LOCAL_XCCONFIG}; "
+            "replace it with a regular file."
+        )
     if LOCAL_XCCONFIG.is_file() and not force:
         return LOCAL_XCCONFIG
-    resolved_team = resolve_team_id(team_id)
+    resolved_team = resolve_team_id(team_id, ignore_local_config=force)
     resolved_bundle = resolve_bundle_id(bundle_id)
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    if LOCAL_XCCONFIG.is_symlink():
+        raise BuildError(f"Refusing to write to symlinked local config at {LOCAL_XCCONFIG}.")
     LOCAL_XCCONFIG.write_text(
         format_local_xcconfig(team_id=resolved_team, bundle_id=resolved_bundle),
         encoding="utf-8",
@@ -326,7 +359,19 @@ def list_devices() -> list[DeviceInfo]:
     with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as tmp:
         json_path = Path(tmp.name)
     try:
-        proc = _run(["xcrun", "devicectl", "list", "devices", "--json-output", str(json_path)])
+        proc = _run(
+            [
+                "xcrun",
+                "devicectl",
+                "list",
+                "devices",
+                "--timeout",
+                str(DEVICECTL_LIST_TIMEOUT_SECONDS),
+                "--json-output",
+                str(json_path),
+            ],
+            timeout=DEVICECTL_LIST_TIMEOUT_SECONDS + 15,
+        )
         if proc.returncode != 0:
             raise BuildError(f"Could not list devices with devicectl: {_detail(proc)}")
         try:
@@ -452,25 +497,27 @@ def normalize_pairing_url(raw: str | None) -> str | None:
         return None
     if len(value) > 4096 or any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in value):
         raise BuildError("The pairing link is too long or contains whitespace/control characters.")
-    if not value.startswith("weblatex://pair?"):
+    if value[: len(PAIRING_SCHEME_PREFIX)].lower() != PAIRING_SCHEME_PREFIX:
         raise BuildError("The launch bootstrap value is not a WebLatexMCP pairing link.")
-    return value
+    return PAIRING_SCHEME_PREFIX + value[len(PAIRING_SCHEME_PREFIX) :]
 
 
 def extract_pairing_url(output: str) -> str:
     """Extract the plain link printed after the terminal QR, without printing it."""
     clean = ANSI_RE.sub("", output)
-    matches = PAIRING_URL_RE.findall(clean)
-    unique = list(dict.fromkeys(matches))
+    normalized_matches: list[str] = []
+    for raw in PAIRING_URL_RE.findall(clean):
+        stripped = raw.rstrip(_TRAILING_URL_PUNCT)
+        normalized = normalize_pairing_url(stripped)
+        if normalized is not None:
+            normalized_matches.append(normalized)
+    unique = list(dict.fromkeys(normalized_matches))
     if len(unique) != 1:
         raise BuildError(
             "`daemon pair` did not return exactly one pairing link. "
             "Run `npm run dev -- daemon pair` and paste the link manually."
         )
-    normalized = normalize_pairing_url(unique[0])
-    if normalized is None:
-        raise BuildError("The daemon returned an empty pairing link; request a new one.")
-    return normalized
+    return unique[0]
 
 
 def normalize_workspace(workspace: str | None) -> str:
@@ -539,13 +586,22 @@ def launch_on_device(
         "device",
         "process",
         "launch",
+        "--timeout",
+        str(DEVICECTL_LAUNCH_TIMEOUT_SECONDS),
         "--device",
         device.target_id,
-        bundle_id,
     ]
+    if normalized:
+        # Force a cold launch so the app reads DEVICECTL_CHILD_WEB_LATEX_MCP_PAIRING_URL.
+        cmd.append("--terminate-existing")
+    cmd.append(bundle_id)
     # devicectl strips DEVICECTL_CHILD_ and forwards the value to the app. The
     # short-lived pairing link therefore stays out of argv and process listings.
-    proc = _run(cmd, pairing_handoff=normalized)
+    proc = _run(
+        cmd,
+        pairing_handoff=normalized,
+        timeout=DEVICECTL_LAUNCH_TIMEOUT_SECONDS + 15,
+    )
     if proc.returncode != 0:
         detail = redact(_detail(proc), [normalized])[:2000]
         raise BuildError(f"Could not launch {bundle_id} on {device.name}: {detail}")
@@ -598,7 +654,17 @@ def cmd_doctor(_args: argparse.Namespace) -> int:
     tailscale = find_tailscale_bin()
     if tailscale:
         status = _run([tailscale, "status", "--json"])
-        print(f"[ok]   Tailscale CLI: {tailscale} (status exit {status.returncode})")
+        if status.returncode == 0:
+            try:
+                backend_state = json.loads(status.stdout or "{}").get("BackendState")
+            except json.JSONDecodeError:
+                backend_state = None
+            state_label = str(backend_state) if backend_state else "unknown"
+            level = "ok" if state_label == "Running" else "warn"
+            prefix = "[ok]  " if level == "ok" else "[warn]"
+            print(f"{prefix} Tailscale: {tailscale} (state={state_label})")
+        else:
+            print(f"[warn] Tailscale CLI: {tailscale} (status exit {status.returncode})")
     else:
         print("[warn] Tailscale CLI not found; the direct-MCP listener still needs it.")
     return 0 if ok else 1
@@ -617,71 +683,127 @@ def cmd_init_config(args: argparse.Namespace) -> int:
     return 0
 
 
+def _require_xcode_udid(device: DeviceInfo) -> str:
+    if not device.udid:
+        raise BuildError(
+            f"Device {device.name!r} is missing a hardware UDID required for xcodebuild "
+            "-destination id=...; reconnect and unlock it, then re-run `make -C ios doctor`."
+        )
+    return device.udid
+
+
 def _device_build_args(args: argparse.Namespace) -> tuple[str, str, str, DeviceInfo]:
     configuration = "Release" if args.release else "Debug"
-    ensure_local_xcconfig(team_id=args.team, bundle_id=args.bundle_id)
+    if not args.team and not args.bundle_id:
+        ensure_local_xcconfig()
     team_id = resolve_team_id(args.team)
     bundle_id = resolve_bundle_id(args.bundle_id)
     device = select_device(list_devices(), args.device)
     return configuration, team_id, bundle_id, device
 
 
+def _run_xcodebuild(
+    *,
+    simulator: bool,
+    configuration: str,
+    team_id: str | None,
+    bundle_id: str | None,
+    build_number: str,
+    device: DeviceInfo | None = None,
+) -> Path:
+    if simulator:
+        device_udid = None
+        target = "simulator"
+    else:
+        if device is None:
+            raise BuildError("A target device is required for device builds.")
+        device_udid = _require_xcode_udid(device)
+        target = device.name
+    cmd = build_xcode_cmd(
+        simulator=simulator,
+        configuration=configuration,
+        team_id=team_id,
+        bundle_id=bundle_id,
+        build_number=build_number,
+        device_udid=device_udid,
+    )
+    print(f"Building {SCHEME} ({configuration}, build {build_number}, {target})...")
+    proc = _run(cmd, capture=False, timeout=XCODEBUILD_TIMEOUT_SECONDS)
+    if proc.returncode != 0:
+        raise BuildError(f"xcodebuild failed with exit status {proc.returncode}.")
+    return app_bundle_path(simulator=simulator, configuration=configuration)
+
+
 def cmd_build(args: argparse.Namespace) -> int:
     configuration = "Release" if args.release else "Debug"
     build_number = compute_build_number()
     if args.simulator:
-        cmd = build_xcode_cmd(
+        app = _run_xcodebuild(
             simulator=True,
             configuration=configuration,
             team_id=None,
             bundle_id=None,
             build_number=build_number,
         )
-        target = "simulator"
     else:
         configuration, team_id, bundle_id, device = _device_build_args(args)
-        cmd = build_xcode_cmd(
+        app = _run_xcodebuild(
             simulator=False,
             configuration=configuration,
             team_id=team_id,
             bundle_id=bundle_id,
             build_number=build_number,
-            device_udid=device.target_id,
+            device=device,
         )
-        target = device.name
-    print(f"Building {SCHEME} ({configuration}, build {build_number}, {target})...")
-    proc = _run(cmd, capture=False)
-    if proc.returncode != 0:
-        raise BuildError(f"xcodebuild failed with exit status {proc.returncode}.")
-    print(f"Built: {app_bundle_path(simulator=args.simulator, configuration=configuration)}")
+    print(f"Built: {app}")
     return 0
 
 
 def cmd_install(args: argparse.Namespace) -> int:
-    if args.pair and args.no_launch:
-        raise BuildError("--pair needs a launch; remove --no-launch or omit --pair.")
+    if os.environ.get("XCODE_XCCONFIG_FILE"):
+        raise BuildError(XCODE_XCCONFIG_ERROR)
+    env_pairing_url = normalize_pairing_url(os.environ.get(PAIRING_URL_ENV))
+    if args.no_launch:
+        if args.pair:
+            raise BuildError("--pair needs a launch; remove --no-launch or omit --pair.")
+        if env_pairing_url:
+            raise BuildError(
+                f"{PAIRING_URL_ENV} needs a launch; remove --no-launch or unset {PAIRING_URL_ENV}."
+            )
+    if args.pair and env_pairing_url:
+        raise BuildError(f"Use either --pair or {PAIRING_URL_ENV}, not both.")
+    selected_workspace: str | None = None
+    if args.pair:
+        selected_workspace = normalize_workspace(args.workspace)
     build_number = compute_build_number()
     configuration, team_id, bundle_id, device = _device_build_args(args)
     print(f"Target device: {device.name} ({device.model})")
-    cmd = build_xcode_cmd(
+    app = _run_xcodebuild(
         simulator=False,
         configuration=configuration,
         team_id=team_id,
         bundle_id=bundle_id,
         build_number=build_number,
-        device_udid=device.target_id,
+        device=device,
     )
-    print(f"Building {SCHEME} ({configuration}, build {build_number})...")
-    build_proc = _run(cmd, capture=False)
-    if build_proc.returncode != 0:
-        raise BuildError(f"xcodebuild failed with exit status {build_proc.returncode}.")
-    app = app_bundle_path(simulator=False, configuration=configuration)
     if not app.is_dir():
         raise BuildError(f"Expected app bundle not found at {app}")
     print(f"Installing {app.name} onto {device.name}...")
     install_proc = _run(
-        ["xcrun", "devicectl", "device", "install", "app", "--device", device.target_id, str(app)],
+        [
+            "xcrun",
+            "devicectl",
+            "device",
+            "install",
+            "app",
+            "--timeout",
+            str(DEVICECTL_INSTALL_TIMEOUT_SECONDS),
+            "--device",
+            device.target_id,
+            str(app),
+        ],
         capture=False,
+        timeout=DEVICECTL_INSTALL_TIMEOUT_SECONDS + 15,
     )
     if install_proc.returncode != 0:
         raise BuildError(
@@ -689,7 +811,7 @@ def cmd_install(args: argparse.Namespace) -> int:
         )
     if not args.no_launch:
         # Request a short-lived code only after the potentially long build/install.
-        pairing_url = resolve_pairing_url(args)
+        pairing_url = request_pairing_url(selected_workspace) if args.pair else env_pairing_url
         if pairing_url:
             print("Launching with a pairing confirmation; review the computer name on the phone.")
         else:
@@ -722,7 +844,7 @@ def cmd_test(_args: argparse.Namespace) -> int:
         ["plutil", "-lint", str(IOS_DIR / "Info.plist")],
     ]
     for command in commands:
-        proc = _run(command, capture=False, cwd=IOS_DIR)
+        proc = _run(command, capture=False, cwd=IOS_DIR, timeout=XCODEBUILD_TIMEOUT_SECONDS)
         if proc.returncode != 0:
             raise BuildError(f"Test command failed with exit status {proc.returncode}: {command[0]}")
     return 0
@@ -741,7 +863,7 @@ def cmd_test_sim(args: argparse.Namespace) -> int:
         "-destination",
         f"platform=iOS Simulator,name={args.simulator}",
     ]
-    proc = _run(command, capture=False, cwd=IOS_DIR)
+    proc = _run(command, capture=False, cwd=IOS_DIR, timeout=XCODEBUILD_TIMEOUT_SECONDS)
     if proc.returncode != 0:
         raise BuildError(f"Simulator tests failed with exit status {proc.returncode}.")
     return 0
@@ -806,7 +928,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return args.func(args)
     except BuildError as exc:
-        print(f"error: {redact(str(exc), [os.environ.get(PAIRING_URL_ENV)])}", file=sys.stderr)
+        env_secret = (os.environ.get(PAIRING_URL_ENV) or "").strip() or None
+        print(f"error: {redact(str(exc), [env_secret])}", file=sys.stderr)
         return 1
 
 

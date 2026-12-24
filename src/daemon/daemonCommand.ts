@@ -44,6 +44,7 @@ async function control(
       ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
     },
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+    signal: AbortSignal.timeout(5_000),
   });
   const text = await response.text();
   let parsed: unknown;

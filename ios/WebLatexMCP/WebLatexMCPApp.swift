@@ -27,8 +27,18 @@ struct RootView: View {
                 if let direct = model.direct {
                     DirectMCPView(model: direct)
                 } else {
-                    ContentUnavailableView("Invalid direct-MCP pairing", systemImage: "wifi.exclamationmark",
-                        description: Text("Unpair this phone and scan a new version-2 code."))
+                    NavigationStack {
+                        ContentUnavailableView {
+                            Label("Invalid direct-MCP pairing", systemImage: "wifi.exclamationmark")
+                        } description: {
+                            Text("This saved direct-MCP address cannot be used. Unpair this phone and scan a new version-2 code.")
+                        } actions: {
+                            Button("Unpair", role: .destructive) { model.unpair() }
+                                .buttonStyle(.borderedProminent)
+                        }
+                        .navigationTitle(model.computer?.name ?? "WebLatexMCP")
+                        .navigationBarTitleDisplayMode(.inline)
+                    }
                 }
             } else {
                 PapersView()

@@ -311,12 +311,15 @@ async function serve(
     opts.registry,
   );
 
+  type RpcRefusal = { status: number; message: string; code?: number };
+  type OpenModernResult = { session: Session } | { refusal: RpcRefusal };
+
   /** 2025-era sessions, by transport session id (the `Mcp-Session-Id` header). */
   const sessions = new Map<string, Session>();
   /** 2026-07-28 sessions, by the proxy's connection id (`HEADER_CONNECTION`). */
   const connections = new Map<string, Session>();
   /** 2026 sessions being opened, so two first requests of one connection open one session. */
-  const connecting = new Map<string, Promise<Session | undefined>>();
+  const connecting = new Map<string, Promise<OpenModernResult>>();
   /** Holds (`GET /hold`) open per connection, counted before its session exists too. */
   const holds = new Map<string, number>();
   /**
@@ -485,6 +488,7 @@ async function serve(
 
   /** Revocation also closes the daemon scopes; destroying a proxy stream alone is not enough. */
   const closeRemoteDeviceSessions = (id: string): void => {
+    if (!/^[0-9a-f]{12}$/.test(id)) return;
     // Modern connection keys start with the authenticated device id. Do not let a revoked
     // connection reopen under its old session id if a request raced with revocation.
     for (const key of connectionSessionIds.keys()) {
@@ -529,7 +533,7 @@ async function serve(
   };
 
   /** Keep one loopback slot and at most two opening/open sessions for each paired phone. */
-  const sessionLimitRefusal = (req: http.IncomingMessage, res: http.ServerResponse): boolean => {
+  const sessionLimitRefusal = (req: http.IncomingMessage): RpcRefusal | undefined => {
     const device = principalOf(req);
     const capacity = device === undefined ? maxSessions : Math.max(0, maxSessions - 1);
     const deviceSessions =
@@ -537,15 +541,14 @@ async function serve(
         ? 0
         : openSessions().filter((s) => s.deviceId === device).length +
           (reservedDevices.get(device) ?? 0);
-    if (openSessions().length + reserved.size < capacity && deviceSessions < 2) return false;
-    sendRpcError(
-      res,
-      503,
-      device === undefined
-        ? `Too many open sessions (at most ${maxSessions}).`
-        : 'Direct-MCP session limit reached (two per phone; one loopback slot is reserved).',
-    );
-    return true;
+    if (openSessions().length + reserved.size < capacity && deviceSessions < 2) return undefined;
+    return {
+      status: 503,
+      message:
+        device === undefined
+          ? `Too many open sessions (at most ${maxSessions}).`
+          : 'Direct-MCP session limit reached (two per phone; one loopback slot is reserved).',
+    };
   };
 
   const handle = async (req: http.IncomingMessage, res: http.ServerResponse): Promise<void> => {
@@ -742,7 +745,11 @@ async function serve(
     const key = connectionKey(req, connection);
     connectionSessionIds.delete(key);
     const pending = connecting.get(key);
-    const s = connections.get(key) ?? (pending ? await pending : undefined);
+    let s = connections.get(key);
+    if (!s && pending) {
+      const opened = await pending;
+      if ('session' in opened) s = opened.session;
+    }
     if (s && !owns(req, s)) return sendRpcError(res, 404, 'Session not found.', -32001);
     // A concurrent openModern may have populated connectionSessionIds while we awaited it.
     if (pending) connectionSessionIds.delete(key);
@@ -779,7 +786,8 @@ async function serve(
     const remoteProbe = principalOf(req) !== undefined;
     const reservation = `probe:${randomUUID()}`;
     if (remoteProbe) {
-      if (sessionLimitRefusal(req, res)) return;
+      const limit = sessionLimitRefusal(req);
+      if (limit) return sendRpcError(res, limit.status, limit.message, limit.code);
       reserveSession(req, reservation);
     }
     let done!: () => void;
@@ -862,11 +870,17 @@ async function serve(
     if (!s) {
       let opened = connecting.get(key);
       if (!opened) {
-        opened = openModern(req, res, key).finally(() => connecting.delete(key));
+        opened = openModern(req, key).finally(() => connecting.delete(key));
         connecting.set(key, opened);
       }
-      s = await opened;
-      if (!s) return; // refused, and answered
+      const result = await opened;
+      if ('refusal' in result) {
+        if (!res.headersSent) {
+          sendRpcError(res, result.refusal.status, result.refusal.message, result.refusal.code);
+        }
+        return;
+      }
+      s = result.session;
       if (!owns(req, s) || s.closing || !deviceIsPaired(req)) {
         return sendRpcError(res, 404, 'Session not found.', -32001);
       }
@@ -884,21 +898,20 @@ async function serve(
 
   /**
    * Admit a new session: enforce the local and per-device limits, parse per-connection headers,
-   * and record a replacement request when asked. Returns `undefined` when refused (already answered).
+   * and record a replacement request when asked. Returns a refusal descriptor when rejected.
    */
   const admitSession = (
     req: http.IncomingMessage,
-    res: http.ServerResponse,
-  ): ReturnType<typeof parseSessionHeaders> | undefined => {
-    if (sessionLimitRefusal(req, res)) return undefined;
+  ): { settings: ReturnType<typeof parseSessionHeaders> } | { refusal: RpcRefusal } => {
+    const limit = sessionLimitRefusal(req);
+    if (limit) return { refusal: limit };
     let settings: ReturnType<typeof parseSessionHeaders>;
     try {
       // Distinct: Node joins a repeated custom header into one "a, b" string.
       settings = parseSessionHeaders(req.headersDistinct, env);
     } catch (err) {
       if (err instanceof SessionHeaderError) {
-        sendRpcError(res, 400, err.message);
-        return undefined;
+        return { refusal: { status: 400, message: err.message } };
       }
       throw err;
     }
@@ -907,7 +920,7 @@ async function serve(
       log('a newer build asked to replace this daemon; it stops once its last session closes');
       for (const open of openSessions()) open.scope.ctx.config.restartPending = true;
     }
-    return settings;
+    return { settings };
   };
 
   /** Load per-session guides and create a configured `SessionScope` for `sessionId`. */
@@ -947,16 +960,16 @@ async function serve(
    * Open the 2026 session of `connection`, as `openSession` does a 2025 one: the same headers,
    * the same scope, the same guides. It is served by `createMcpHandler`, which builds a server per
    * request from one factory — one handler per output shape, since the client (and with it whether
-   * `outputSchema` is left out) is named in each request's envelope. `undefined` when refused (and
-   * answered).
+   * `outputSchema` is left out) is named in each request's envelope. Returns a refusal descriptor
+   * when rejected so every concurrent waiter can answer its own response.
    */
   const openModern = async (
     req: http.IncomingMessage,
-    res: http.ServerResponse,
     connection: string,
-  ): Promise<Session | undefined> => {
-    const settings = admitSession(req, res);
-    if (!settings) return undefined;
+  ): Promise<OpenModernResult> => {
+    const admitted = admitSession(req);
+    if ('refusal' in admitted) return admitted;
+    const { settings } = admitted;
     const requested = settings.requestedSessionId;
     const { sessionId, reservation } = assignId(settings, connectionSessionIds.get(connection));
     reserveSession(req, reservation);
@@ -1019,13 +1032,11 @@ async function serve(
       };
       if (stopping) {
         await scope.close();
-        sendRpcError(res, 503, 'The server is shutting down.');
-        return undefined;
+        return { refusal: { status: 503, message: 'The server is shutting down.' } };
       }
       if (!deviceIsPaired(req)) {
         await scope.close();
-        sendRpcError(res, 401, 'This phone is not paired with this daemon.');
-        return undefined;
+        return { refusal: { status: 401, message: 'This phone is not paired with this daemon.' } };
       }
       connections.set(connection, s);
       connectionSessionIds.set(connection, sessionId);
@@ -1036,7 +1047,7 @@ async function serve(
             ? ` (asked for ${quoteId(requested)}, already open)`
             : ''),
       );
-      return s;
+      return { session: s };
     } finally {
       releaseReservation(req, reservation);
       opening.delete(settled);
@@ -1050,8 +1061,16 @@ async function serve(
     res: http.ServerResponse,
     body: unknown,
   ): Promise<void> => {
-    const settings = admitSession(req, res);
-    if (!settings) return;
+    const admitted = admitSession(req);
+    if ('refusal' in admitted) {
+      return sendRpcError(
+        res,
+        admitted.refusal.status,
+        admitted.refusal.message,
+        admitted.refusal.code,
+      );
+    }
+    const { settings } = admitted;
     const requested = settings.requestedSessionId;
     const { sessionId, reservation } = assignId(settings);
     reserveSession(req, reservation);

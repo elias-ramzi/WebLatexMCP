@@ -92,18 +92,33 @@ struct ConfirmPairing: View {
 
     private var pairing: Bool { work != nil }
 
+    private var displayedDirectEndpoint: String? {
+        guard let raw = link.directURL else { return nil }
+        guard var parts = URLComponents(string: raw) else { return raw }
+        if parts.port == nil { parts.port = link.port }
+        return parts.string ?? raw
+    }
+
     var body: some View {
         NavigationStack {
             Form {
                 if pairing {
-                    Label("Looking for \(link.name). If iOS asks, let WebLatexMCP use your local network.",
-                          systemImage: "wifi")
+                    Label(
+                        link.directURL != nil
+                            ? "Looking for \(link.name) on your Tailscale or local network. If iOS asks, allow local network access."
+                            : "Looking for \(link.name). If iOS asks, let WebLatexMCP use your local network.",
+                        systemImage: "wifi")
                         .font(.callout)
                 }
                 if let problem { Text(problem).font(.callout).foregroundStyle(.red) }
                 Section {
                     LabeledContent("Computer", value: link.name)
-                    LabeledContent("Address", value: link.hosts.joined(separator: ", "))
+                    if let endpoint = displayedDirectEndpoint {
+                        LabeledContent("Connection", value: "Direct MCP (v2)")
+                        LabeledContent("Endpoint", value: endpoint)
+                    } else {
+                        LabeledContent("Address", value: link.hosts.joined(separator: ", "))
+                    }
                 } footer: {
                     Text("Pair only if this is your computer and you have just asked it for this code.")
                 }

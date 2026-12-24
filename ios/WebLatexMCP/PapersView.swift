@@ -169,9 +169,14 @@ struct SettingsView: View {
                         if let direct = c.directURL {
                             LabeledContent("Direct MCP", value: direct)
                             LabeledContent("Device ID", value: c.deviceId)
+                            if let problem = model.direct?.problem {
+                                Label(problem, systemImage: "wifi.exclamationmark")
+                                    .font(.subheadline).foregroundStyle(.orange)
+                            }
+                        } else {
+                            if let version = model.state?.version { LabeledContent("web-latex-mcp", value: version) }
+                            if let problem = model.problem { ProblemRow(problem: problem) }
                         }
-                        if let version = model.state?.version { LabeledContent("web-latex-mcp", value: version) }
-                        if let problem = model.problem { ProblemRow(problem: problem) }
                     }
                     Section {
                         Button("Unpair this phone", role: .destructive) { asking = true }

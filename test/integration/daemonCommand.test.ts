@@ -99,23 +99,32 @@ describe('the daemon command', () => {
     expect((await run(['headers'], env)).status).toBe(1);
   });
 
-  it('leaves the daemon running when direct-MCP status is inconclusive', async () => {
+  it('leaves the daemon running and reports failure when direct-MCP status is inconclusive', async () => {
     const { workspace, daemon } = await setup();
     const originalFetch = globalThis.fetch;
+    const requestUrl = (input: string | URL | Request): string =>
+      input instanceof Request ? input.url : String(input);
     let mode = '500';
     vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
-      if (String(input).endsWith('/remote/status')) {
+      if (requestUrl(input).endsWith('/remote/status')) {
         if (mode === 'timeout') throw new Error('injected timeout');
         if (mode === 'malformed') return new Response('not json', { status: 200 });
+        if (mode === 'invalid-on') {
+          return new Response(JSON.stringify({ on: true }), { status: 200 });
+        }
         return new Response(JSON.stringify({ error: 'injected failure' }), { status: 500 });
       }
       return originalFetch(input, init);
     });
-    for (const next of ['500', 'malformed', 'timeout']) {
+    for (const next of ['500', 'malformed', 'invalid-on', 'timeout']) {
       mode = next;
+      const status = await run(['status'], { WEB_LATEX_MCP_WORKSPACE: workspace });
+      expect(status.status, `status ${next}`).toBe(1);
+      expect(status.err, `status ${next}`).toContain('could not confirm direct-MCP state');
+
       const got = await run(['restart'], { WEB_LATEX_MCP_WORKSPACE: workspace });
-      expect(got.status, next).toBe(1);
-      expect(got.err, next).toContain('left untouched');
+      expect(got.status, `restart ${next}`).toBe(1);
+      expect(got.err, `restart ${next}`).toContain('left untouched');
       const health = await originalFetch(`http://127.0.0.1:${daemon.port}/health`, {
         headers: { authorization: `Bearer ${daemon.token}` },
       });

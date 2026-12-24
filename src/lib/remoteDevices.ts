@@ -13,6 +13,13 @@ import { cleanName, UiInputError } from './inputName.js';
  * - A phone trades a one-time, 128-bit pairing code for its token. A code works for ten minutes,
  *   and asking for another closes the previous one.
  * - A file that cannot be read pairs nobody: existing phones are refused and must pair again.
+ *
+ * **Single-writer ownership:** one `RemoteDeviceStore` instance owns each directory at a time
+ * (the daemon owns `.daemon/remote` and serves CLI requests over loopback HTTP IPC — the CLI never
+ * writes these files directly; the web UI owns `.ui/remote`). The in-process queue serializes all
+ * state transitions and reloads within that owner. Cross-process file locking (`withFileLock`) is
+ * intentionally not used here because `devices.json` / `revocations.json` are held in memory with
+ * synchronous revocation and authentication, and callers may inject custom FS writers.
  */
 
 export interface Device {
@@ -106,6 +113,8 @@ export class RemoteDeviceStore {
   private queue: Promise<void> = Promise.resolve();
   /** Strict listeners fail closed after an authorization-state write error. */
   private writeFailed = false;
+  /** `devices.json` failed to read or parse during `load()`; refuse `pair()` until reloaded/reset. */
+  private devicesLoadFailed = false;
   private readonly now: () => number;
   private readonly log: (line: string) => void;
   private readonly strict: boolean;
@@ -142,7 +151,7 @@ export class RemoteDeviceStore {
     const unknown = raw?.unknown;
     if (
       !Array.isArray(list) ||
-      list.some((id) => typeof id !== 'string' || !DEVICE_ID.test(id)) ||
+      list.some((id) => typeof id !== 'string' || (this.strict && !DEVICE_ID.test(id))) ||
       new Set(list).size !== list.length ||
       (unknown !== undefined && typeof unknown !== 'boolean')
     ) {
@@ -151,63 +160,72 @@ export class RemoteDeviceStore {
     return { ids: new Set(list as string[]), present: true, unknown: unknown === true };
   }
 
-  /** Load at startup or while transitions are quiescent; loads are not queued behind writes. */
+  /**
+   * Load state from disk inside the transition queue. Not a retry mechanism after a dual-file
+   * revocation failure: retry `remove()`/`revokeAll()` directly so pending in-memory revocations
+   * remain authoritative.
+   */
   async load(): Promise<void> {
-    // Do not clear latches before a reload succeeds. The old state remains authoritative after a
-    // failed read, and a missing journal cannot erase an earlier revocation uncertainty.
-    const previousFailed = this.journalFailed || this.journalUnknown;
-    const previousPending = new Set(this.pending);
-    let devices: StoredDevice[];
-    try {
-      devices = parseDevices(await readFile(await this.file(), 'utf8'), this.strict);
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') devices = [];
-      else {
-        this.writeFailed = true;
-        throw err;
+    return this.enqueue(async () => {
+      // Do not clear latches before a reload succeeds. The old state remains authoritative after a
+      // failed read, and a missing journal cannot erase an earlier revocation uncertainty.
+      const previousFailed = this.journalFailed || this.journalUnknown;
+      const previousPending = new Set(this.pending);
+      let devices: StoredDevice[];
+      try {
+        devices = parseDevices(await readFile(await this.file(), 'utf8'), this.strict);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'ENOENT') devices = [];
+        else {
+          this.devicesLoadFailed = true;
+          this.writeFailed = true;
+          throw err;
+        }
       }
-    }
-    let journal: { ids: Set<string>; present: boolean; unknown: boolean };
-    let readFailed = false;
-    try {
-      journal = await this.readPending();
-    } catch (err) {
-      readFailed = true;
-      this.writeFailed = true;
-      this.journalFailed = true;
-      this.journalUnknown = true;
-      if (this.strict) throw err;
-      journal = { ids: new Set(), present: false, unknown: true };
-    }
+      let journal: { ids: Set<string>; present: boolean; unknown: boolean };
+      let readFailed = false;
+      try {
+        journal = await this.readPending();
+      } catch (err) {
+        readFailed = true;
+        this.writeFailed = true;
+        this.journalFailed = true;
+        this.journalUnknown = true;
+        this.log(`could not read revocations.json: ${(err as Error).message}`);
+        if (this.strict) throw err;
+        journal = { ids: new Set(), present: false, unknown: true };
+      }
 
-    this.devices = devices;
-    this.pending = journal.ids;
-    this.journaled = new Set(journal.ids);
-    if (readFailed) {
-      this.writeFailed = true;
-      this.journalFailed = true;
-      this.journalUnknown = true;
-    } else if (journal.present && journal.unknown) {
-      // The durable marker preserves uncertainty across restart; it is not an explicit repair.
-      this.writeFailed = true;
-      this.journalFailed = true;
-      this.journalUnknown = true;
-    } else if (journal.present) {
-      // A complete, valid devices+journal pair without the marker is an explicit repair, including
-      // for a lenient UI store whose earlier journal was damaged.
-      this.writeFailed = journal.ids.size > 0;
-      this.journalFailed = false;
-      this.journalUnknown = false;
-    } else if ((previousFailed || previousPending.size > 0) && devices.length > 0) {
-      // Absence is not proof that an earlier damaged/missing journal held no revocations.
-      this.writeFailed = true;
-      this.journalFailed = true;
-      this.journalUnknown = true;
-    } else {
-      this.writeFailed = false;
-      this.journalFailed = false;
-      this.journalUnknown = false;
-    }
+      this.devices = devices;
+      this.devicesLoadFailed = false;
+      this.pending = journal.ids;
+      this.journaled = new Set(journal.ids);
+      if (readFailed) {
+        this.writeFailed = true;
+        this.journalFailed = true;
+        this.journalUnknown = true;
+      } else if (journal.present && journal.unknown) {
+        // The durable marker preserves uncertainty across restart; it is not an explicit repair.
+        this.writeFailed = true;
+        this.journalFailed = true;
+        this.journalUnknown = true;
+      } else if (journal.present) {
+        // A complete, valid devices+journal pair without the marker is an explicit repair, including
+        // for a lenient UI store whose earlier journal was damaged.
+        this.writeFailed = journal.ids.size > 0;
+        this.journalFailed = false;
+        this.journalUnknown = false;
+      } else if ((previousFailed || previousPending.size > 0) && devices.length > 0) {
+        // Absence is not proof that an earlier damaged/missing journal held no revocations.
+        this.writeFailed = true;
+        this.journalFailed = true;
+        this.journalUnknown = true;
+      } else {
+        this.writeFailed = false;
+        this.journalFailed = false;
+        this.journalUnknown = false;
+      }
+    });
   }
 
   /** Run one state transition or write after the previous one, including after a failure. */
@@ -220,9 +238,13 @@ export class RemoteDeviceStore {
     return next;
   }
 
-  /** Write the current list inside the queue; callers already holding the queue use this directly. */
-  private async writeCurrent(authorizationWrite = true): Promise<void> {
-    const text = `${JSON.stringify({ devices: this.devices }, null, 2)}\n`;
+  /** Write `devices` inside the queue; callers already holding the queue use this directly. */
+  private async writeDevices(
+    devices: readonly StoredDevice[],
+    authorizationWrite = true,
+    latchOnError = authorizationWrite,
+  ): Promise<void> {
+    const text = `${JSON.stringify({ devices }, null, 2)}\n`;
     try {
       await this.write(await this.file(), text);
       // A devices write alone cannot clear a pending revocation or an unrepaired journal.
@@ -232,9 +254,14 @@ export class RemoteDeviceStore {
     } catch (err) {
       // Last-seen metadata is not an authorization transition. Its failure is logged by save() and
       // retried on a later seen interval; it must not lock out otherwise valid phones.
-      if (authorizationWrite) this.writeFailed = true;
+      if (latchOnError) this.writeFailed = true;
       throw err;
     }
+  }
+
+  /** Write the current list inside the queue; callers already holding the queue use this directly. */
+  private writeCurrent(authorizationWrite = true): Promise<void> {
+    return this.writeDevices(this.devices, authorizationWrite);
   }
 
   /** Durably record the next pending set before/after the corresponding devices.json write. */
@@ -302,6 +329,12 @@ export class RemoteDeviceStore {
         );
       }
       const clean = cleanName(name, 'The phone’s name', MAX_DEVICE_NAME);
+      if (this.devicesLoadFailed) {
+        throw new UiInputError(
+          'The paired-device file could not be read or is damaged; repair and reload it before ' +
+            'pairing another phone.',
+        );
+      }
       if (this.pending.size > 0) {
         throw new UiInputError(
           'A phone revocation is still being saved; retry the removal before pairing another phone.',
@@ -324,14 +357,17 @@ export class RemoteDeviceStore {
         pairedAt: new Date(this.now()).toISOString(),
         hash: hashOf(token),
       };
+      // Write the candidate list before mutating `this.devices`, so an unpersisted device is never
+      // exposed to list(), has(), authenticate(), or revokeAll(). Strict listeners still latch
+      // `writeFailed` on a failed pairing write (preserving fail-closed behavior tested in
+      // remoteDevices.test.ts); lenient listeners leave unrelated valid devices unaffected when no
+      // revocation or load failure is active.
+      const latchOnError =
+        this.strict || this.devicesLoadFailed || this.pending.size > 0 || this.journalFailed;
+      await this.writeDevices([...this.devices, device], true, latchOnError);
+      // Use push (not assigning the pre-await snapshot) so a synchronous remove() or revokeAll()
+      // that ran while the write was in flight is preserved and subsequently persisted.
       this.devices.push(device);
-      try {
-        await this.writeCurrent();
-      } catch (err) {
-        // No other transition can interleave here; later queued writes see this rollback too.
-        this.devices = this.devices.filter((d) => d !== device);
-        throw err;
-      }
       const { hash: _hash, ...shown } = device;
       return { device: shown, token };
     });
@@ -520,6 +556,7 @@ export class RemoteDeviceStore {
         this.journalFailed = false;
         this.journalUnknown = false;
         this.writeFailed = false;
+        this.devicesLoadFailed = false;
       }
       return count;
     });

@@ -68,6 +68,25 @@ final class PairingLinkTests: XCTestCase {
         XCTAssertEqual(
             try PairingLink(directLink("https://mac.example.ts.net/mcp")).directURL,
             "https://mac.example.ts.net/mcp")
+        XCTAssertEqual(try PairingLink(directLink("https://mac.example.ts.net/mcp")).port, 443)
+        XCTAssertEqual(try PairingLink(directLink("http://100.64.0.1/mcp")).port, 80)
+        XCTAssertEqual(
+            try PairingLink(directLink("http://100.64.0.0:7798/mcp")).directURL,
+            "http://100.64.0.0:7798/mcp")
+        XCTAssertEqual(
+            try PairingLink(directLink("http://100.127.255.255:7798/mcp")).directURL,
+            "http://100.127.255.255:7798/mcp")
+        XCTAssertThrowsError(try PairingLink(directLink("http://100.63.255.255:7798/mcp")))
+        XCTAssertThrowsError(try PairingLink(directLink("http://100.128.0.0:7798/mcp")))
+        XCTAssertThrowsError(try PairingLink(directLink("http://100.077.0.1:7798/mcp")))
+        XCTAssertThrowsError(try PairingLink(directLink("http://100.064.0.1:7798/mcp")))
+        #if targetEnvironment(simulator)
+        XCTAssertThrowsError(try PairingLink(directLink("http://127.00.0.1:7798/mcp")))
+        #endif
+        XCTAssertThrowsError(try PairingLink(directLink("https://.ts.net/mcp")))
+        XCTAssertThrowsError(try PairingLink(directLink("https://..ts.net/mcp")))
+        XCTAssertThrowsError(try PairingLink(directLink("https://mac..ts.net/mcp")))
+        XCTAssertThrowsError(try PairingLink(directLink("https://ts.net/mcp")))
         XCTAssertThrowsError(try PairingLink(directLink("http://mac.example.ts.net/mcp")))
         XCTAssertThrowsError(try PairingLink(directLink("https://example.ts.net.evil.org/mcp")))
     }
@@ -78,12 +97,23 @@ final class PairingLinkTests: XCTestCase {
             "http://100.64.0.1:7798/mcp/",
             "http://user@100.64.0.1:7798/mcp", "http://100.64.0.1:7798/mcp?x=1",
             "http://100.64.0.1:7798/mcp#fragment", "https://example.org/mcp",
+            "https://\(String(repeating: "a", count: 250)).ts.net/mcp",
         ] {
             XCTAssertThrowsError(try PairingLink(directLink(endpoint)), endpoint) { error in
                 XCTAssertEqual(error as? PairingLink.Problem, .damaged, endpoint)
             }
         }
         XCTAssertThrowsError(try PairingLink("weblatex://pair?v=2&name=Mac&code=c0de"))
+        XCTAssertThrowsError(try PairingLink("weblatex://pair?v=2&url=http%3A%2F%2F100.64.0.1%3A7798%2Fmcp&code=c0de"))
+        XCTAssertThrowsError(try PairingLink("weblatex://pair?v=2&name=Mac&url=http%3A%2F%2F100.64.0.1%3A7798%2Fmcp"))
+        let tooLong = String(repeating: "x", count: 101)
+        let maxOK = String(repeating: "x", count: 100)
+        XCTAssertNoThrow(try PairingLink(
+            "weblatex://pair?v=2&name=\(maxOK)&url=http%3A%2F%2F100.64.0.1%3A7798%2Fmcp&code=\(maxOK)"))
+        XCTAssertThrowsError(try PairingLink(
+            "weblatex://pair?v=2&name=\(tooLong)&url=http%3A%2F%2F100.64.0.1%3A7798%2Fmcp&code=c0de"))
+        XCTAssertThrowsError(try PairingLink(
+            "weblatex://pair?v=2&name=Mac&url=http%3A%2F%2F100.64.0.1%3A7798%2Fmcp&code=\(tooLong)"))
     }
 
     func testLaunchBootstrapOnlyOffersANonEmptyPairingLink() {

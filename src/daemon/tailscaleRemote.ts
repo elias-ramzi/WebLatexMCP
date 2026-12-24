@@ -1,7 +1,7 @@
 import http from 'node:http';
 import os from 'node:os';
 import { createHash } from 'node:crypto';
-import type { AddressInfo } from 'node:net';
+import { isIPv4, type AddressInfo } from 'node:net';
 import { execCapture } from '../lib/exec.js';
 import { qrSvg } from '../lib/qr.js';
 import { RemoteDeviceStore, type Device } from '../lib/remoteDevices.js';
@@ -64,15 +64,13 @@ export interface TailscalePairing {
 
 /** A dotted IPv4 address in Tailscale's 100.64.0.0/10 range (RFC 6598). */
 export function isTailscaleIPv4(address: string): boolean {
-  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(address);
-  const parts = match?.slice(1).map(Number);
-  if (!parts || parts.length !== 4 || !parts.every((part) => part <= 255)) return false;
-  const [a, b] = parts as [number, number, number, number];
+  if (!isIPv4(address)) return false;
+  const [a, b] = address.split('.').map(Number) as [number, number, number, number];
   return a === 100 && b >= 64 && b < 128;
 }
 
 function isLoopbackIPv4(address: string): boolean {
-  return /^127(?:\.\d{1,3}){3}$/.test(address);
+  return isIPv4(address) && address.startsWith('127.');
 }
 
 /** This machine's first Tailscale IPv4, as reported by the local Tailscale CLI. */
@@ -81,7 +79,11 @@ export async function detectTailscaleIPv4(): Promise<string> {
   try {
     result = await execCapture('tailscale', ['status', '--json'], { timeoutMs: 10_000 });
   } catch (err) {
-    throw new Error(`Tailscale could not be queried: ${(err as Error).message}`, { cause: err });
+    const isEnoent = (err as NodeJS.ErrnoException).code === 'ENOENT';
+    const message = isEnoent
+      ? "The `tailscale` CLI was not found on PATH; pass `--tailscale <ip>` with this computer's 100.64.0.0/10 address instead."
+      : `Tailscale could not be queried: ${(err as Error).message}`;
+    throw new Error(message, { cause: err });
   }
   if (result.code !== 0) {
     throw new Error(
@@ -183,6 +185,10 @@ function connectionHeaders(value: string | string[] | undefined): Set<string> {
   );
 }
 
+const MAX_CONCURRENT_PAIRINGS = 8;
+const PAIR_BODY_TIMEOUT_MS = 10_000;
+const MAX_ACTIVE_PROXY_PER_DEVICE = 8;
+
 interface ActiveProxy {
   upstream: http.ClientRequest;
   res: http.ServerResponse;
@@ -194,6 +200,7 @@ export class TailscaleRemote {
   private readonly log: (line: string) => void;
   private readonly agent = new http.Agent({ keepAlive: true, maxSockets: 64 });
   private readonly active = new Map<string, Set<ActiveProxy>>();
+  private activePairings = 0;
   private server: http.Server | undefined;
   private address = '';
   private port = 0;
@@ -232,6 +239,8 @@ export class TailscaleRemote {
     });
     server.maxConnections = 64;
     server.requestTimeout = 0; // compiles and agent turns may take minutes
+    server.headersTimeout = 15_000;
+    server.keepAliveTimeout = 5_000;
     await new Promise<void>((resolve, reject) => {
       server.once('error', reject);
       server.listen(this.opts.port ?? TAILSCALE_REMOTE_PORT, address, () => {
@@ -301,7 +310,15 @@ export class TailscaleRemote {
     if (!this.hostAllowed(req.headers.host)) {
       return refuse(res, 421, 'Unexpected Host header; this listener is Tailscale-only.');
     }
-    const url = new URL(req.url ?? '/', 'http://tailscale.invalid');
+    if (!req.url?.startsWith('/') || req.url.startsWith('//')) {
+      return refuse(res, 400, 'Request target must be in origin form.');
+    }
+    let url: URL;
+    try {
+      url = new URL(req.url, 'http://tailscale.invalid');
+    } catch {
+      return refuse(res, 400, 'Request target is not a valid URL.');
+    }
     if (req.method === 'POST' && url.pathname === '/pair') {
       return this.pair(req, res);
     }
@@ -314,37 +331,73 @@ export class TailscaleRemote {
       return sendJson(res, 200, { ok: true, device: { id: device.id, name: device.name } });
     }
     if (url.pathname !== '/mcp') return refuse(res, 404, 'Not found.');
-    return this.proxy(req, res, device);
+    return this.proxy(req, res, device, `${url.pathname}${url.search}`);
   }
 
   private async pair(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
-    const chunks: Buffer[] = [];
-    let size = 0;
-    for await (const chunk of req) {
-      size += (chunk as Buffer).length;
-      if (size > 4096) return refuse(res, 413, 'The request is too large.');
-      chunks.push(chunk as Buffer);
+    if (this.activePairings >= MAX_CONCURRENT_PAIRINGS) {
+      return refuse(res, 429, 'Too many pairing requests in progress; try again.');
     }
-    let body: { code?: unknown; name?: unknown };
+    this.activePairings++;
+    let timer: NodeJS.Timeout | undefined;
     try {
-      body = Object(JSON.parse(Buffer.concat(chunks).toString('utf8'))) as typeof body;
-    } catch {
-      return refuse(res, 400, 'The body is not JSON.');
-    }
-    try {
-      const paired = await this.devices.pair(body.code, body.name);
-      this.log(`paired a phone: ${paired.device.name}`);
-      return sendJson(res, 200, { ...paired, computer: this.computer });
-    } catch (err) {
-      if (err instanceof UiInputError) return refuse(res, 403, err.message);
-      this.log(`pairing could not be saved: ${(err as Error).message}`);
-      return refuse(res, 500, 'The computer could not save the new phone pairing. Try again.');
+      const readBody = async (): Promise<Buffer | 'too-large'> => {
+        const chunks: Buffer[] = [];
+        let size = 0;
+        for await (const chunk of req) {
+          size += (chunk as Buffer).length;
+          if (size > 4096) return 'too-large';
+          chunks.push(chunk as Buffer);
+        }
+        return Buffer.concat(chunks);
+      };
+      const raw = await new Promise<Buffer | 'too-large' | 'timeout'>((resolve, reject) => {
+        timer = setTimeout(() => {
+          resolve('timeout');
+          req.destroy();
+          res.destroy();
+        }, PAIR_BODY_TIMEOUT_MS);
+        timer.unref?.();
+        readBody().then(resolve, reject);
+      }).finally(() => {
+        clearTimeout(timer);
+        timer = undefined;
+      });
+      if (raw === 'timeout') return;
+      if (raw === 'too-large') return refuse(res, 413, 'The request is too large.');
+      let body: { code?: unknown; name?: unknown };
+      try {
+        body = Object(JSON.parse(raw.toString('utf8'))) as typeof body;
+      } catch {
+        return refuse(res, 400, 'The body is not JSON.');
+      }
+      try {
+        const paired = await this.devices.pair(body.code, body.name);
+        this.log(`paired a phone: ${paired.device.name}`);
+        return sendJson(res, 200, { ...paired, computer: this.computer });
+      } catch (err) {
+        if (err instanceof UiInputError) return refuse(res, 403, err.message);
+        this.log(`pairing could not be saved: ${(err as Error).message}`);
+        return refuse(res, 500, 'The computer could not save the new phone pairing. Try again.');
+      }
+    } finally {
+      clearTimeout(timer);
+      this.activePairings--;
     }
   }
 
-  private proxy(req: http.IncomingMessage, res: http.ServerResponse, device: Device): void {
+  private proxy(
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+    device: Device,
+    path: string,
+  ): void {
+    let entries = this.active.get(device.id);
+    if (entries && entries.size >= MAX_ACTIVE_PROXY_PER_DEVICE) {
+      return refuse(res, 429, 'Too many concurrent requests for this device.');
+    }
     const headers: http.OutgoingHttpHeaders = {};
-    const nominated = connectionHeaders(req.headersDistinct.connection);
+    const nominated = connectionHeaders(req.headers.connection);
     for (const [name, value] of Object.entries(req.headersDistinct)) {
       const lower = name.toLowerCase();
       if (!STRIPPED_REQUEST_HEADERS.has(lower) && !nominated.has(lower)) headers[name] = value;
@@ -360,7 +413,7 @@ export class TailscaleRemote {
         hostname: '127.0.0.1',
         port: this.opts.target.port,
         method: req.method,
-        path: req.url,
+        path,
         headers,
         agent: this.agent,
       },
@@ -372,11 +425,11 @@ export class TailscaleRemote {
           ),
         );
         res.writeHead(answer.statusCode ?? 502, answerHeaders);
+        if (answer.headers['content-type']?.includes('text/event-stream')) res.flushHeaders();
         answer.pipe(res);
       },
     );
     const entry: ActiveProxy = { upstream, res };
-    let entries = this.active.get(device.id);
     if (!entries) {
       entries = new Set();
       this.active.set(device.id, entries);
@@ -391,6 +444,8 @@ export class TailscaleRemote {
       if (!res.writableFinished) upstream.destroy();
       cleanup();
     });
+    res.on('finish', cleanup);
+    res.on('error', cleanup);
     req.on('aborted', () => upstream.destroy());
     upstream.on('error', (err) => {
       cleanup();

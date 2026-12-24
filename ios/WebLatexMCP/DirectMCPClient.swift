@@ -1,9 +1,10 @@
 import Foundation
 import MCP
 
-enum DirectMCPError: LocalizedError {
+enum DirectMCPError: LocalizedError, Equatable {
     case invalidEndpoint
     case unreachable(String)
+    case unpaired
     case refused(String)
     case tool(String)
     case closed
@@ -14,6 +15,8 @@ enum DirectMCPError: LocalizedError {
         case .invalidEndpoint: "This direct-MCP address is not usable."
         case .unreachable(let name):
             "\(name) does not answer. Is `web-latex-mcp serve --tailscale` running, and is this phone on the same Tailscale network?"
+        case .unpaired:
+            "This phone is no longer authorized on the computer (its token was revoked or expired). Pair it again."
         case .refused(let message), .tool(let message): message
         case .closed: "The direct-MCP connection is closed."
         case .reset: "The direct-MCP session changed. Refresh to reconnect."
@@ -28,18 +31,82 @@ struct DirectPaired: Decodable {
     var computer: String?
 }
 
+struct DirectConnectionOps: Sendable {
+    let callTool: @Sendable (String, [String: Value]) async throws -> (text: String, isError: Bool)
+    let disconnect: @Sendable () async -> Void
+}
+
 /// A monotonic id travels with each client, so an old completion can never retire or publish a
 /// newer connection (and no recyclable ObjectIdentifier is used as identity).
 private struct DirectConnection: Sendable {
     let id: Int
-    let client: Client
+    let ops: DirectConnectionOps
+}
+
+/// Refuses HTTP redirects so pairing codes and credentials are never forwarded to another location.
+private final class RedirectRefusalDelegate: NSObject, URLSessionTaskDelegate, Sendable {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
+    }
+}
+
+/// One-shot bridge allowing a single cancelled caller to stop waiting immediately without
+/// cancelling a shared pending connect or resuming a CheckedContinuation twice.
+private final class ReadyWaiter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<DirectConnection, Error>?
+    private var earlyResult: Result<DirectConnection, Error>?
+    private var resumed = false
+
+    func install(_ continuation: CheckedContinuation<DirectConnection, Error>) {
+        let pendingResult: Result<DirectConnection, Error>? = lock.withLock {
+            if resumed { return nil }
+            if let earlyResult {
+                resumed = true
+                self.earlyResult = nil
+                return earlyResult
+            }
+            self.continuation = continuation
+            return nil
+        }
+        if let pendingResult {
+            continuation.resume(with: pendingResult)
+        }
+    }
+
+    func resume(with result: Result<DirectConnection, Error>) {
+        let cont: CheckedContinuation<DirectConnection, Error>? = lock.withLock {
+            if resumed { return nil }
+            if let continuation {
+                resumed = true
+                self.continuation = nil
+                return continuation
+            }
+            if earlyResult == nil {
+                earlyResult = result
+            }
+            return nil
+        }
+        cont?.resume(with: result)
+    }
 }
 
 /// One direct Streamable-HTTP MCP connection. The token is added to every request by the
 /// transport; it is never put in the URL, a log, or a tool argument.
 actor DirectMCPClient {
-    private let endpoint: URL
-    private let token: String
+    static let maxResponseCharacters = 65_536
+    static let maxResponseBytes = 131_072
+    private static let truncationNotice = "\n\n… (truncated; response exceeded display limit)"
+    private static let authStatusPattern = #"(?i)\b(?:http(?:\s+error)?|status(?:\s*code)?|error|code)\s*[:=]?\s*(?:401|403)\b"#
+    private static let authPhrasePattern = #"(?i)\b(?:unauthorized|authentication\s+required|access\s+forbidden|invalid\s+(?:bearer\s+)?token|token\s+revoked)\b"#
+
+    private let makeOps: @Sendable () async throws -> DirectConnectionOps
     private var connection: DirectConnection?
     private var pending: Task<DirectConnection, Error>?
     private var pendingID: Int?
@@ -48,16 +115,109 @@ actor DirectMCPClient {
     private var closing: Task<Void, Never>?
     /// Settlement and invalidation work is tracked so close is a cleanup-completion barrier.
     private var cleanups: [UUID: Task<Void, Never>] = [:]
+    /// Ensures each connection id is disconnected at most once even if close and settle overlap.
+    private var disconnectedIDs: Set<Int> = []
 
     init(endpoint: URL, token: String) {
-        self.endpoint = endpoint
-        self.token = token
+        self.makeOps = {
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.waitsForConnectivity = false
+            let transport = HTTPClientTransport(
+                endpoint: endpoint,
+                configuration: configuration,
+                requestModifier: { request in
+                    var modified = request
+                    modified.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+                    return modified
+                })
+            let client = Client(name: "WebLatexMCP-iOS", version: "1.0")
+            do {
+                try await client.connect(transport: transport)
+                return DirectConnectionOps(
+                    callTool: { name, arguments in
+                        let answer = try await client.callTool(name: name, arguments: arguments)
+                        let text = answer.content.map { item -> String in
+                            switch item {
+                            case .text(let text, _, _): return text
+                            default: return ""
+                            }
+                        }.filter { !$0.isEmpty }.joined(separator: "\n")
+                        return (text, answer.isError == true)
+                    },
+                    disconnect: {
+                        await client.disconnect()
+                    })
+            } catch {
+                await client.disconnect()
+                await transport.disconnect()
+                throw error
+            }
+        }
+    }
+
+    init(makeOps: @escaping @Sendable () async throws -> DirectConnectionOps) {
+        self.makeOps = makeOps
+    }
+
+    deinit {
+        pending?.cancel()
+    }
+
+    /// Cap tool output on Character boundaries without scanning past the limit, keeping SwiftUI
+    /// text selection responsive even if the server returns an oversized payload.
+    static func truncate(
+        _ text: String,
+        maxCharacters: Int = maxResponseCharacters,
+        maxBytes: Int = maxResponseBytes
+    ) -> String {
+        var chars = 0
+        var bytes = 0
+        var index = text.startIndex
+        while index < text.endIndex {
+            let chBytes = text[index].utf8.count
+            if chars >= maxCharacters || bytes + chBytes > maxBytes {
+                return String(text[..<index]) + truncationNotice
+            }
+            chars += 1
+            bytes += chBytes
+            index = text.index(after: index)
+        }
+        return text
+    }
+
+    static func mapError(_ error: Error) -> Error {
+        if let direct = error as? DirectMCPError { return direct }
+        if error is CancellationError || (error as? URLError)?.code == .cancelled {
+            return CancellationError()
+        }
+        if let urlError = error as? URLError, urlError.code == .userAuthenticationRequired {
+            return DirectMCPError.unpaired
+        }
+        let text = "\(error.localizedDescription) \(String(describing: error))"
+        if text.range(of: authStatusPattern, options: .regularExpression) != nil
+            || text.range(of: authPhrasePattern, options: .regularExpression) != nil
+        {
+            return DirectMCPError.unpaired
+        }
+        return error
+    }
+
+    private static func makeSession(configuration: URLSessionConfiguration) -> URLSession {
+        let config = (configuration.copy() as? URLSessionConfiguration) ?? .ephemeral
+        config.waitsForConnectivity = false
+        return URLSession(configuration: config, delegate: RedirectRefusalDelegate(), delegateQueue: nil)
     }
 
     /// Trade the one-time code for a device token. This is deliberately not an MCP call: pairing
     /// happens before the phone has a credential, and the endpoint is only the `/pair` sibling of
     /// the `/mcp` URL carried by the version-2 link.
-    static func pair(endpoint: URL, code: String, name: String) async throws -> DirectPaired {
+    static func pair(
+        endpoint: URL,
+        code: String,
+        name: String,
+        configuration: URLSessionConfiguration = .ephemeral,
+        reachTimeout: Duration = .seconds(30)
+    ) async throws -> DirectPaired {
         guard var parts = URLComponents(url: endpoint, resolvingAgainstBaseURL: false) else {
             throw DirectMCPError.invalidEndpoint
         }
@@ -67,15 +227,13 @@ actor DirectMCPClient {
         guard let url = parts.url else { throw DirectMCPError.invalidEndpoint }
         // As in version 1, give iOS's local-network question time to be answered. Only GET /health
         // is retried; the one-time-code POST below is always sent once, never blindly repeated.
-        try await reach(endpoint: endpoint, within: .seconds(30))
+        try await reach(endpoint: endpoint, within: reachTimeout, configuration: configuration)
         try Task.checkCancellation()
         var request = URLRequest(url: url, timeoutInterval: 20)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder().encode(["code": code, "name": name])
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.waitsForConnectivity = false
-        let session = URLSession(configuration: configuration)
+        let session = makeSession(configuration: configuration)
         defer { session.invalidateAndCancel() }
         let data: Data
         let response: URLResponse
@@ -90,23 +248,36 @@ actor DirectMCPClient {
             }
             throw DirectMCPError.unreachable(endpoint.host ?? "The computer")
         }
+        try Task.checkCancellation()
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if (300..<400).contains(status) {
+            throw DirectMCPError.refused(
+                "The computer redirected the pairing request (error \(status)); refusing to forward the pairing code."
+            )
+        }
         guard (200..<300).contains(status) else {
             let message = (try? JSONDecoder().decode(ErrorBody.self, from: data))?.error
             throw DirectMCPError.refused(message ?? "The computer answered with error \(status).")
         }
+        let paired: DirectPaired
         do {
-            return try JSONDecoder().decode(DirectPaired.self, from: data)
+            paired = try JSONDecoder().decode(DirectPaired.self, from: data)
         } catch {
             throw DirectMCPError.refused("The computer's pairing answer was not valid JSON.")
         }
+        try Task.checkCancellation()
+        return paired
     }
 
-    private static func reach(endpoint: URL, within: Duration) async throws {
+    private static func reach(
+        endpoint: URL,
+        within: Duration,
+        configuration: URLSessionConfiguration
+    ) async throws {
         let end = ContinuousClock.now + within
         while true {
             do {
-                try await probe(endpoint)
+                try await probe(endpoint, configuration: configuration)
                 try Task.checkCancellation()
                 return
             } catch {
@@ -125,7 +296,7 @@ actor DirectMCPClient {
     }
 
     /// Any HTTP answer proves reachability, including the expected unauthenticated 401.
-    private static func probe(_ endpoint: URL) async throws {
+    private static func probe(_ endpoint: URL, configuration: URLSessionConfiguration) async throws {
         guard var parts = URLComponents(url: endpoint, resolvingAgainstBaseURL: false) else {
             throw DirectMCPError.invalidEndpoint
         }
@@ -133,40 +304,18 @@ actor DirectMCPClient {
         parts.query = nil
         parts.fragment = nil
         guard let url = parts.url else { throw DirectMCPError.invalidEndpoint }
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.waitsForConnectivity = false
-        let session = URLSession(configuration: configuration)
+        let session = makeSession(configuration: configuration)
         defer { session.invalidateAndCancel() }
         var request = URLRequest(url: url, timeoutInterval: 5)
         request.httpMethod = "GET"
         _ = try await session.data(for: request)
     }
 
-    /// Build one client and its transport off-actor. Failed initialization tears down the SDK
-    /// client's message-loop task as well as its transport.
+    /// Build one connection off-actor.
     private func makeConnection(id: Int) -> Task<DirectConnection, Error> {
-        let endpoint = self.endpoint
-        let token = self.token
+        let makeOps = self.makeOps
         return Task { () throws -> DirectConnection in
-            let configuration = URLSessionConfiguration.ephemeral
-            configuration.waitsForConnectivity = false
-            let transport = HTTPClientTransport(
-                endpoint: endpoint,
-                configuration: configuration,
-                requestModifier: { request in
-                    var modified = request
-                    modified.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-                    return modified
-                })
-            let client = Client(name: "WebLatexMCP-iOS", version: "1.0")
-            do {
-                try await client.connect(transport: transport)
-                return DirectConnection(id: id, client: client)
-            } catch {
-                await client.disconnect()
-                await transport.disconnect()
-                throw error
-            }
+            DirectConnection(id: id, ops: try await makeOps())
         }
     }
 
@@ -187,8 +336,23 @@ actor DirectMCPClient {
         return try await ready(task, id: id)
     }
 
+    private static func awaitConnection(_ task: Task<DirectConnection, Error>) async throws -> DirectConnection {
+        let waiter = ReadyWaiter()
+        let observer = Task {
+            waiter.resume(with: await task.result)
+        }
+        defer { observer.cancel() }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                waiter.install(continuation)
+            }
+        } onCancel: {
+            waiter.resume(with: .failure(CancellationError()))
+        }
+    }
+
     private func ready(_ task: Task<DirectConnection, Error>, id: Int) async throws -> DirectConnection {
-        let connection = try await task.value
+        let connection = try await Self.awaitConnection(task)
         if closed { throw DirectMCPError.closed }
         // Settlement may already have cached the connection, or invalidation/close may have
         // retired its id. Never return a connection that is no longer current.
@@ -198,18 +362,34 @@ actor DirectMCPClient {
         return connection
     }
 
+    private func claimDisconnect(id: Int) -> Bool {
+        disconnectedIDs.insert(id).inserted
+    }
+
+    private func disconnectOnce(_ connection: DirectConnection) async {
+        guard claimDisconnect(id: connection.id) else { return }
+        await connection.ops.disconnect()
+    }
+
     private func startSettlement(_ task: Task<DirectConnection, Error>, id: Int) {
         let cleanupID = UUID()
         let cleanup = Task<Void, Never> { [weak self] in
-            _ = await self?.settle(task, id: id)
-            _ = await self?.finishCleanup(cleanupID)
+            let result = await task.result
+            guard let self else {
+                if case .success(let connection) = result {
+                    await connection.ops.disconnect()
+                }
+                return
+            }
+            await self.settle(result, id: id)
+            await self.finishCleanup(cleanupID)
         }
         cleanups[cleanupID] = cleanup
     }
 
-    private func settle(_ task: Task<DirectConnection, Error>, id: Int) async {
-        do {
-            let connection = try await task.value
+    private func settle(_ result: Result<DirectConnection, Error>, id: Int) async {
+        switch result {
+        case .success(let connection):
             let current = pendingID == id
             if current {
                 pending = nil
@@ -219,8 +399,8 @@ actor DirectMCPClient {
             // published. An invalidated/older completion disconnects without touching a newer one.
             let canCache = !closed && ((current && self.connection == nil) || self.connection?.id == id)
             if canCache { self.connection = connection }
-            else { await connection.client.disconnect() }
-        } catch {
+            else { await disconnectOnce(connection) }
+        case .failure:
             if pendingID == id {
                 pending = nil
                 pendingID = nil
@@ -240,10 +420,13 @@ actor DirectMCPClient {
             pendingID = nil
         }
         if self.connection?.id == connection.id { self.connection = nil }
+        let shouldDisconnect = claimDisconnect(id: connection.id)
         let cleanupID = UUID()
         let cleanup = Task<Void, Never> { [weak self] in
-            await connection.client.disconnect()
-            _ = await self?.finishCleanup(cleanupID)
+            if shouldDisconnect {
+                await connection.ops.disconnect()
+            }
+            await self?.finishCleanup(cleanupID)
         }
         cleanups[cleanupID] = cleanup
         return cleanup
@@ -253,17 +436,17 @@ actor DirectMCPClient {
     /// and do not reset the session; thrown transport failures do.
     func call(_ name: String, arguments: [String: Value] = [:]) async throws -> String {
         try Task.checkCancellation()
-        let connection = try await connect()
+        let connection: DirectConnection
         do {
-            let answer = try await connection.client.callTool(name: name, arguments: arguments)
+            connection = try await connect()
+        } catch {
+            throw Self.mapError(error)
+        }
+        do {
+            let answer = try await connection.ops.callTool(name, arguments)
             try Task.checkCancellation()
-            let text = answer.content.map { item -> String in
-                switch item {
-                case .text(let text, _, _): return text
-                default: return ""
-                }
-            }.filter { !$0.isEmpty }.joined(separator: "\n")
-            if answer.isError == true { throw DirectMCPError.tool(text.isEmpty ? name : text) }
+            let text = Self.truncate(answer.text)
+            if answer.isError { throw DirectMCPError.tool(text.isEmpty ? name : text) }
             return text
         } catch let error as DirectMCPError {
             throw error
@@ -275,7 +458,7 @@ actor DirectMCPClient {
             }
             await invalidate(connection).value
             if Task.isCancelled { throw CancellationError() }
-            throw error
+            throw Self.mapError(error)
         }
     }
 
@@ -303,14 +486,12 @@ actor DirectMCPClient {
             pending = nil
             pendingID = nil
             if let pendingTask {
-                do {
-                    let pendingConnection = try await pendingTask.value
-                    await pendingConnection.client.disconnect()
-                } catch {
-                    // makeConnection already tore down a failed initialize.
+                pendingTask.cancel()
+                if case .success(let pendingConnection) = await pendingTask.result {
+                    await disconnectOnce(pendingConnection)
                 }
             }
-            if let previous { await previous.client.disconnect() }
+            if let previous { await disconnectOnce(previous) }
             for cleanup in cleanupTasks { await cleanup.value }
             if connection == nil && pending == nil && cleanups.isEmpty { return }
         }

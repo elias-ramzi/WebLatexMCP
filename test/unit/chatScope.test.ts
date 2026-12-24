@@ -8,6 +8,8 @@ import { userItem } from '../../src/ui/chatItems.js';
 import { uiSessionId } from '../../src/ui/chatEngine.js';
 import type { AgentBackend } from '../../src/ui/agents.js';
 
+const RM_OPTS = { recursive: true, force: true, maxRetries: 5, retryDelay: 50 } as const;
+
 const cleanups: Array<() => Promise<unknown>> = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
@@ -15,7 +17,7 @@ afterEach(async () => {
 
 async function workspace(): Promise<string> {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'wlm-chat-scope-'));
-  cleanups.push(() => rm(dir, { recursive: true, force: true }));
+  cleanups.push(() => rm(dir, RM_OPTS));
   return dir;
 }
 
@@ -99,7 +101,6 @@ describe('isolated chat scopes', () => {
     const b = new ChatStore(ws, { namespace: 'scope-b' });
     await a.append('demo', [userItem('A archived')]);
     await a.reset('demo');
-    await new Promise((resolve) => setTimeout(resolve, 15));
     await b.append('demo', [userItem('B archived')]);
     await b.reset('demo');
     await a.append('demo', [userItem('A live')]);
@@ -132,9 +133,9 @@ describe('isolated chat scopes', () => {
     await store.append('demo', [userItem('first')]);
     await store.setMeta('demo', { sessionId: 'session' });
 
-    await rm(directory, { recursive: true, force: true });
+    await rm(directory, RM_OPTS);
     await store.append('demo', [userItem('second')]);
-    await rm(directory, { recursive: true, force: true });
+    await rm(directory, RM_OPTS);
     await store.setMeta('demo', { model: 'model' });
 
     expect((await store.read('demo')).items).toHaveLength(2);

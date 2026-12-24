@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import os from 'node:os';
 import path from 'node:path';
 import { mkdtemp, mkdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
@@ -24,8 +24,15 @@ import {
   writeDaemonInfo,
   type DaemonInfo,
 } from '../../src/daemon/daemonFiles.js';
-import { parseServeArgs } from '../../src/daemon/serveCommand.js';
+import { parseServeArgs, runServe } from '../../src/daemon/serveCommand.js';
 import { hashEnvValue } from '../../src/lib/daemonWideEnv.js';
+
+const { startDaemonMock } = vi.hoisted(() => ({
+  startDaemonMock: vi.fn(),
+}));
+vi.mock('../../src/daemon/daemon.js', () => ({
+  startDaemon: startDaemonMock,
+}));
 
 const POSIX = process.platform !== 'win32';
 const cleanups: Array<() => Promise<unknown>> = [];
@@ -276,9 +283,11 @@ describe('parseServeArgs', () => {
       tailscalePort: 7800,
     });
     expect(parseServeArgs(['--tailscale-port', '7798'], {})).toEqual(expect.any(String));
-    expect(parseServeArgs(['--tailscale', '--tailscale-port', '0'], {})).toEqual(
-      expect.any(String),
-    );
+    for (const port of ['0', '70000', 'abc']) {
+      expect(parseServeArgs(['--tailscale', '--tailscale-port', port], {}), port).toEqual(
+        expect.any(String),
+      );
+    }
     expect(parseServeArgs(['--tailscale', '--tailscale-port'], {})).toEqual(expect.any(String));
   });
 
@@ -288,5 +297,54 @@ describe('parseServeArgs', () => {
     }
     expect(parseServeArgs(['--port'], {})).toEqual(expect.any(String));
     expect(parseServeArgs(['--stdio'], {})).toEqual(expect.stringMatching(/Unknown argument/));
+  });
+});
+
+describe('runServe', () => {
+  it('implies keepAlive when --tailscale is passed and forwards tailscale options', async () => {
+    const ws = await tempDir();
+    startDaemonMock.mockReset();
+    startDaemonMock.mockResolvedValue({
+      stopped: Promise.resolve(),
+      stop: vi.fn(async () => {}),
+    });
+    const originalWrite = process.stderr.write;
+    const beforeSigint = process.listeners('SIGINT');
+    const beforeSigterm = process.listeners('SIGTERM');
+    let err = '';
+    try {
+      const code = await runServe(['--tailscale'], {
+        env: { WEB_LATEX_MCP_WORKSPACE: ws },
+        err: (text) => (err += text),
+      });
+      expect(code, err).toBe(0);
+      expect(startDaemonMock).toHaveBeenCalledTimes(1);
+      expect(startDaemonMock.mock.calls[0]?.[0]).toMatchObject({
+        keepAlive: true,
+        tailscale: {},
+      });
+
+      const codeExplicit = await runServe(
+        ['--tailscale', '100.64.0.1', '--tailscale-port', '7800'],
+        {
+          env: { WEB_LATEX_MCP_WORKSPACE: ws },
+          err: (text) => (err += text),
+        },
+      );
+      expect(codeExplicit, err).toBe(0);
+      expect(startDaemonMock).toHaveBeenCalledTimes(2);
+      expect(startDaemonMock.mock.calls[1]?.[0]).toMatchObject({
+        keepAlive: true,
+        tailscale: { address: '100.64.0.1', port: 7800 },
+      });
+    } finally {
+      process.stderr.write = originalWrite;
+      for (const listener of process.listeners('SIGINT')) {
+        if (!beforeSigint.includes(listener)) process.off('SIGINT', listener);
+      }
+      for (const listener of process.listeners('SIGTERM')) {
+        if (!beforeSigterm.includes(listener)) process.off('SIGTERM', listener);
+      }
+    }
   });
 });

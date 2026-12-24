@@ -105,6 +105,68 @@ class TestXCConfig(unittest.TestCase):
             self.assertEqual(result, path)
             self.assertEqual(path.read_text(encoding="utf-8"), original)
 
+    def test_force_refuses_symlink_and_redetects_team(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            config_dir = Path(tmp) / "Config"
+            config_dir.mkdir()
+            target = Path(tmp) / "target.xcconfig"
+            link = config_dir / "Local.xcconfig"
+            link.symlink_to(target)
+            with (
+                mock.patch.object(build_ios, "CONFIG_DIR", config_dir),
+                mock.patch.object(build_ios, "LOCAL_XCCONFIG", link),
+                self.assertRaises(build_ios.BuildError),
+            ):
+                build_ios.ensure_local_xcconfig(team_id="NEWTEAM123", force=True)
+
+            # Dangling symlinks must also be refused.
+            target.unlink(missing_ok=True)
+            with (
+                mock.patch.object(build_ios, "CONFIG_DIR", config_dir),
+                mock.patch.object(build_ios, "LOCAL_XCCONFIG", link),
+                self.assertRaises(build_ios.BuildError),
+            ):
+                build_ios.ensure_local_xcconfig(team_id="NEWTEAM123", force=False)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            config_dir = Path(tmp) / "Config"
+            config_dir.mkdir()
+            local_path = config_dir / "Local.xcconfig"
+            base_path = config_dir / "Base.xcconfig"
+            local_path.write_text("DEVELOPMENT_TEAM = OLDTEAM123\n", encoding="utf-8")
+            base_path.write_text(
+                f"PRODUCT_BUNDLE_IDENTIFIER = {build_ios.DEFAULT_BUNDLE_ID}\n",
+                encoding="utf-8",
+            )
+            with (
+                mock.patch.dict(os.environ, {}, clear=True),
+                mock.patch.object(build_ios, "CONFIG_DIR", config_dir),
+                mock.patch.object(build_ios, "LOCAL_XCCONFIG", local_path),
+                mock.patch.object(build_ios, "BASE_XCCONFIG", base_path),
+                mock.patch.object(build_ios, "detect_team_ids", return_value=["NEWTEAM456"]) as detect,
+            ):
+                args = build_ios.build_parser().parse_args(["init-config", "--force"])
+                self.assertEqual(build_ios.cmd_init_config(args), 0)
+            detect.assert_called_once()
+            self.assertEqual(
+                build_ios.read_xcconfig(local_path),
+                {"DEVELOPMENT_TEAM": "NEWTEAM456"},
+            )
+
+    def test_one_off_cli_overrides_do_not_write_local_config(self) -> None:
+        args = build_ios.build_parser().parse_args(
+            ["build", "--team", "NEWTEAM123", "--bundle-id", "com.example.Temp"]
+        )
+        with (
+            mock.patch.object(build_ios, "ensure_local_xcconfig") as ensure,
+            mock.patch.object(build_ios, "list_devices", return_value=[device()]),
+        ):
+            _, team_id, bundle_id, selected = build_ios._device_build_args(args)
+        ensure.assert_not_called()
+        self.assertEqual(team_id, "NEWTEAM123")
+        self.assertEqual(bundle_id, "com.example.Temp")
+        self.assertEqual(selected.udid, "UDID-1")
+
     def test_team_id_validation(self) -> None:
         self.assertEqual(build_ios.resolve_team_id("abcde12345"), "ABCDE12345")
         with self.assertRaises(build_ios.BuildError):
@@ -138,13 +200,15 @@ class TestSigningDiscovery(unittest.TestCase):
                 ),
             ),
         ]
-        with mock.patch("build_ios.subprocess.run", side_effect=outputs):
+        with mock.patch("build_ios._run", side_effect=outputs) as run:
             teams = build_ios.extract_team_ids_from_certs(pem, valid_hashes=valid_hashes)
         self.assertEqual(teams, ["REALTEAM01"])
+        self.assertEqual(run.call_count, 2)
+        self.assertIn("BEGIN CERTIFICATE", run.call_args_list[0].kwargs["input"])
 
     def test_no_valid_identity_does_not_trust_every_certificate(self) -> None:
         pem = "-----BEGIN CERTIFICATE-----\nFAKE\n-----END CERTIFICATE-----\n"
-        with mock.patch("build_ios.subprocess.run") as run:
+        with mock.patch("build_ios._run") as run:
             teams = build_ios.extract_team_ids_from_certs(pem, valid_hashes=set())
         self.assertEqual(teams, [])
         run.assert_not_called()
@@ -210,6 +274,51 @@ class TestDevices(unittest.TestCase):
         with self.assertRaises(build_ios.BuildError):
             build_ios.select_device([device(pairing="unpaired")])
 
+    def test_non_ios_platform_is_excluded(self) -> None:
+        non_ios = build_ios.DeviceInfo(
+            name="Watch",
+            identifier="watch-1",
+            udid="WATCH-UDID",
+            model="iPhone Companion",
+            platform="watchOS",
+            reality="physical",
+            pairing_state="paired",
+            tunnel_state="connected",
+        )
+        self.assertFalse(non_ios.is_physical_ios)
+
+    def test_missing_udid_fails_instead_of_using_coredevice_identifier(self) -> None:
+        no_udid = device(udid="", identifier="coredevice-uuid")
+        with self.assertRaises(build_ios.BuildError):
+            build_ios._require_xcode_udid(no_udid)
+
+    def test_list_devices_cleans_up_temp_file_on_errors(self) -> None:
+        for outcome in ("nonzero", "bad_json"):
+            with self.subTest(outcome=outcome), tempfile.TemporaryDirectory() as tmp:
+                tmp_path = Path(tmp) / "devices.json"
+                tmp_path.write_text("{not json", encoding="utf-8")
+
+                class _FakeNamedTemp:
+                    def __init__(self, **_kwargs: object) -> None:
+                        self.name = str(tmp_path)
+
+                    def __enter__(self) -> _FakeNamedTemp:
+                        return self
+
+                    def __exit__(self, *_args: object) -> bool:
+                        return False
+
+                rc = 1 if outcome == "nonzero" else 0
+                completed = subprocess.CompletedProcess([], rc, "", "devicectl failed" if rc else "")
+                with (
+                    mock.patch("build_ios.tempfile.NamedTemporaryFile", _FakeNamedTemp),
+                    mock.patch("build_ios._run", return_value=completed) as run,
+                    self.assertRaises(build_ios.BuildError),
+                ):
+                    build_ios.list_devices()
+                self.assertIn("--timeout", run.call_args.args[0])
+                self.assertFalse(tmp_path.exists())
+
 
 class TestBuildCommands(unittest.TestCase):
     def test_simulator_command_is_unsigned(self) -> None:
@@ -260,6 +369,11 @@ class TestBuildNumber(unittest.TestCase):
 class TestPairingHandoff(unittest.TestCase):
     def test_normalizes_and_validates_pairing_links(self) -> None:
         self.assertEqual(build_ios.normalize_pairing_url(f"  {PAIRING_URL}\n"), PAIRING_URL)
+        mixed_scheme = "WEBLATEX://PAIR?v=2&code=AbCdEf"
+        self.assertEqual(
+            build_ios.normalize_pairing_url(mixed_scheme),
+            "weblatex://pair?v=2&code=AbCdEf",
+        )
         self.assertIsNone(build_ios.normalize_pairing_url("  "))
         for value in ["https://example.org", "weblatex://pair?code=bad link", "weblatex://pair?code=x\nbad"]:
             with self.subTest(value=value), self.assertRaises(build_ios.BuildError):
@@ -268,12 +382,42 @@ class TestPairingHandoff(unittest.TestCase):
     def test_extracts_plain_link_after_ansi_qr(self) -> None:
         output = "\x1b[38;5;16m██\x1b[0m\n" + PAIRING_URL + "\n"
         self.assertEqual(build_ios.extract_pairing_url(output), PAIRING_URL)
+        # Duplicate identical links collapse cleanly.
+        self.assertEqual(build_ios.extract_pairing_url(PAIRING_URL + "\n" + PAIRING_URL), PAIRING_URL)
+        # Trailing wrapper punctuation is not captured, and scheme case is normalized without altering code.
+        self.assertEqual(
+            build_ios.extract_pairing_url(f'Link: ("{PAIRING_URL.replace("weblatex://pair?", "WEBLATEX://PAIR?")}"),'),
+            PAIRING_URL,
+        )
+        # Zero links fail.
+        with self.assertRaises(build_ios.BuildError):
+            build_ios.extract_pairing_url("no link printed here")
+        # Distinct links fail.
         with self.assertRaises(build_ios.BuildError):
             build_ios.extract_pairing_url(PAIRING_URL + "\n" + PAIRING_URL.replace("c0de", "other"))
 
     def test_redaction_removes_pairing_credentials(self) -> None:
         self.assertNotIn(PAIRING_URL, build_ios.redact(f"failed: {PAIRING_URL}"))
         self.assertNotIn(PAIRING_URL, build_ios.redact(f"failed: {PAIRING_URL}", [PAIRING_URL]))
+        redacted_punct = build_ios.redact(f'see ("{PAIRING_URL}").')
+        self.assertEqual(redacted_punct, 'see ("<redacted-pairing-link>").')
+        json_escaped = PAIRING_URL.replace("/", r"\/")
+        self.assertNotIn("c0de", build_ios.redact(f'{{"link":"{json_escaped}"}}'))
+        json_escaped_q = json_escaped.replace("?", r"\?")
+        self.assertNotIn("c0de", build_ios.redact(f'{{"link":"{json_escaped_q}"}}'))
+
+    def test_main_strips_env_pairing_url_before_redacting(self) -> None:
+        stderr = io.StringIO()
+        raw_secret = "  custom-secret-token\n"
+        with (
+            mock.patch.dict(os.environ, {build_ios.PAIRING_URL_ENV: raw_secret}, clear=True),
+            mock.patch("sys.stderr", stderr),
+            mock.patch("build_ios.cmd_doctor", side_effect=build_ios.BuildError("bad custom-secret-token")),
+        ):
+            code = build_ios.main(["doctor"])
+        self.assertEqual(code, 1)
+        self.assertNotIn("custom-secret-token", stderr.getvalue())
+        self.assertIn("<redacted>", stderr.getvalue())
 
     def test_launch_passes_link_as_app_process_environment(self) -> None:
         completed = subprocess.CompletedProcess([], 0, "", "")
@@ -281,20 +425,32 @@ class TestPairingHandoff(unittest.TestCase):
             build_ios.launch_on_device(device(), build_ios.DEFAULT_BUNDLE_ID, pairing_url=PAIRING_URL)
         cmd = run.call_args.args[0]
         self.assertEqual(cmd[-1], build_ios.DEFAULT_BUNDLE_ID)
+        self.assertIn("--terminate-existing", cmd)
+        self.assertIn("--timeout", cmd)
         self.assertNotIn("-e", cmd)
         self.assertTrue(all(PAIRING_URL not in argument for argument in cmd))
         self.assertEqual(run.call_args.kwargs["pairing_handoff"], PAIRING_URL)
+
+        with mock.patch("build_ios._run", return_value=completed) as run:
+            build_ios.launch_on_device(device(), build_ios.DEFAULT_BUNDLE_ID, pairing_url=None)
+        self.assertNotIn("--terminate-existing", run.call_args.args[0])
 
     def test_child_environment_scrubs_ambient_secrets_and_marks_handoff(self) -> None:
         prefixed_key = build_ios.DEVICECTL_CHILD_PREFIX + build_ios.PAIRING_URL_ENV
         ambient = {
             build_ios.PAIRING_URL_ENV: PAIRING_URL,
             prefixed_key: "ambient-value",
+            "TEST_RUNNER_SECRET": "scrubbed",
+            "SIMCTL_CHILD_SECRET": "scrubbed",
+            "WEB_LATEX_MCP_WORKSPACE": "/tmp/ws",
             "OTHER_SETTING": "kept",
         }
         scrubbed = build_ios.child_environment(["xcrun", "devicectl"], ambient)
         self.assertNotIn(build_ios.PAIRING_URL_ENV, scrubbed)
         self.assertNotIn(prefixed_key, scrubbed)
+        self.assertNotIn("TEST_RUNNER_SECRET", scrubbed)
+        self.assertNotIn("SIMCTL_CHILD_SECRET", scrubbed)
+        self.assertEqual(scrubbed["WEB_LATEX_MCP_WORKSPACE"], "/tmp/ws")
         self.assertEqual(scrubbed["OTHER_SETTING"], "kept")
         handed_off = build_ios.child_environment(
             ["xcrun", "devicectl"], ambient, pairing_handoff=PAIRING_URL
@@ -347,6 +503,79 @@ class TestPairingHandoff(unittest.TestCase):
         ):
             build_ios.normalize_workspace("")
 
+        with tempfile.TemporaryDirectory() as tmp:
+            real_dir = Path(tmp) / "real"
+            real_dir.mkdir()
+            link_dir = Path(tmp) / "link"
+            link_dir.symlink_to(real_dir)
+            self.assertEqual(build_ios.normalize_workspace(str(link_dir)), os.path.abspath(link_dir))
+
+    def test_cmd_install_validates_upfront_before_building(self) -> None:
+        parser = build_ios.build_parser()
+        cases = [
+            (["install"], {"XCODE_XCCONFIG_FILE": "/tmp/override.xcconfig"}),
+            (["install", "--no-launch", "--pair", "--workspace", "/tmp/ws"], {}),
+            (["install", "--no-launch"], {build_ios.PAIRING_URL_ENV: PAIRING_URL}),
+            (["install", "--pair", "--workspace", "/tmp/ws"], {build_ios.PAIRING_URL_ENV: PAIRING_URL}),
+            (["install"], {build_ios.PAIRING_URL_ENV: "https://not-a-pairing-link"}),
+            (["install", "--pair", "--workspace", ""], {"WEB_LATEX_MCP_WORKSPACE": "/tmp/ignored"}),
+            (["install", "--pair", "--workspace", "cwd"], {}),
+        ]
+        for argv, env in cases:
+            args = parser.parse_args(argv)
+            with (
+                self.subTest(argv=argv, env=env),
+                mock.patch.dict(os.environ, env, clear=True),
+                mock.patch("build_ios.ensure_local_xcconfig") as ensure,
+                mock.patch("build_ios._run_xcodebuild") as xcode,
+                mock.patch("build_ios._run") as run,
+                self.assertRaises(build_ios.BuildError),
+            ):
+                build_ios.cmd_install(args)
+            ensure.assert_not_called()
+            xcode.assert_not_called()
+            run.assert_not_called()
+
+    def test_cmd_install_requests_pairing_url_after_install(self) -> None:
+        order: list[str] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            app_path = Path(tmp) / "WebLatexMCP.app"
+            app_path.mkdir()
+
+            def fake_build(**_kwargs: object) -> Path:
+                order.append("build")
+                return app_path
+
+            def fake_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+                order.append("install")
+                self.assertIn("--timeout", cmd)
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            def fake_pair(workspace: str | None) -> str:
+                order.append("pair")
+                self.assertEqual(workspace, "/tmp/ws")
+                return PAIRING_URL
+
+            def fake_launch(*_args: object, pairing_url: str | None = None) -> None:
+                order.append("launch")
+                self.assertEqual(pairing_url, PAIRING_URL)
+
+            args = build_ios.build_parser().parse_args(["install", "--pair", "--workspace", "/tmp/ws"])
+            with (
+                mock.patch.dict(os.environ, {}, clear=True),
+                mock.patch("build_ios.compute_build_number", return_value="1"),
+                mock.patch(
+                    "build_ios._device_build_args",
+                    return_value=("Debug", "REALTEAM01", build_ios.DEFAULT_BUNDLE_ID, device()),
+                ),
+                mock.patch("build_ios._run_xcodebuild", side_effect=fake_build),
+                mock.patch("build_ios._run", side_effect=fake_run),
+                mock.patch("build_ios.request_pairing_url", side_effect=fake_pair),
+                mock.patch("build_ios.launch_on_device", side_effect=fake_launch),
+            ):
+                self.assertEqual(build_ios.cmd_install(args), 0)
+        self.assertEqual(order, ["build", "install", "pair", "launch"])
+
     def test_automatic_pairing_uses_selected_workspace_without_printing_link(self) -> None:
         completed = subprocess.CompletedProcess([], 0, PAIRING_URL + "\n", "")
         with (
@@ -386,7 +615,22 @@ class TestGuardedCommands(unittest.TestCase):
             run.call_args_list[1].args[0][-1],
             str(build_ios.PROJECT_PATH / "project.pbxproj"),
         )
+        self.assertEqual(
+            run.call_args_list[2].args[0][-1],
+            str(build_ios.IOS_DIR / "Info.plist"),
+        )
         self.assertTrue(all(call.kwargs["cwd"] == build_ios.IOS_DIR for call in run.call_args_list))
+
+        plutil_fail = [
+            subprocess.CompletedProcess([], 0, "", ""),
+            subprocess.CompletedProcess([], 0, "", ""),
+            subprocess.CompletedProcess([], 1, "", "Info.plist invalid"),
+        ]
+        with (
+            mock.patch("build_ios._run", side_effect=plutil_fail),
+            self.assertRaises(build_ios.BuildError),
+        ):
+            build_ios.cmd_test(mock.Mock())
 
         args = build_ios.build_parser().parse_args(["test-sim"])
         with mock.patch("build_ios._run", return_value=completed) as run:
@@ -417,6 +661,28 @@ class TestForwardingIsolation(unittest.TestCase):
         for key in ambient:
             self.assertNotIn(key, child_env)
         self.assertEqual(run.call_args.args[0][0], "xcodebuild")
+
+
+class TestDoctor(unittest.TestCase):
+    def test_doctor_parses_tailscale_backend_state(self) -> None:
+        stdout = io.StringIO()
+
+        def fake_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            if cmd[0] == "xcodebuild":
+                return subprocess.CompletedProcess(cmd, 0, "Xcode 16.0\n", "")
+            if cmd[0] == "/usr/bin/tailscale":
+                return subprocess.CompletedProcess(cmd, 0, '{"BackendState": "Stopped"}\n', "")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        with (
+            mock.patch("sys.stdout", stdout),
+            mock.patch("build_ios._run", side_effect=fake_run),
+            mock.patch("build_ios.resolve_team_id", return_value="REALTEAM01"),
+            mock.patch("build_ios.list_devices", return_value=[]),
+            mock.patch("build_ios.find_tailscale_bin", return_value="/usr/bin/tailscale"),
+        ):
+            self.assertEqual(build_ios.cmd_doctor(mock.Mock()), 0)
+        self.assertIn("[warn] Tailscale: /usr/bin/tailscale (state=Stopped)", stdout.getvalue())
 
 
 if __name__ == "__main__":

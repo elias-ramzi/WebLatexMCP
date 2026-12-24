@@ -1,6 +1,10 @@
 import qrcode from 'qrcode-generator';
 
-/** The QR code of a text, as rows of dark (true) and light modules, its quiet zone included. */
+/**
+ * The QR code of a text, as rows of dark (true) and light modules, its quiet zone included.
+ * Expects ASCII / percent-encoded strings (such as `weblatex://pair?...`): `qrcode-generator`
+ * truncates non-ASCII code points in Byte mode.
+ */
 export function qrModules(text: string, quiet = 4): boolean[][] {
   const qr = qrcode(0, 'M');
   qr.addData(text, 'Byte');
