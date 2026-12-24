@@ -108,6 +108,15 @@ export function dot(kind, square) {
   return svg;
 }
 
+/** Calm plain-English message for a failed HTTP response. @param {number} status */
+function httpErrorMessage(status) {
+  if (status === 401 || status === 403) return "Access expired — please reopen the app link.";
+  if (status === 404) return "That item could not be found.";
+  if (status === 429) return "Too many requests — please wait a moment.";
+  if (status >= 500) return "Something went wrong on the server. Please try again.";
+  return "The request could not be completed. Please try again.";
+}
+
 /** @param {string} method @param {string} path @param {any} [body] @param {{ timeoutMs?: number, signal?: AbortSignal }} [extra] @returns {Promise<any>} */
 export async function api(method, path, body, extra) {
   const timeoutMs = extra?.timeoutMs ?? (/\/api\/(compile|sync|push|register|doctor|voice|references)/.test(path) ? 180_000 : 30_000);
@@ -124,12 +133,12 @@ export async function api(method, path, body, extra) {
   try {
     const r = await fetch(path, opts);
     let data = null;
-    try { data = await r.json(); } catch (e) { data = { error: "HTTP " + r.status }; }
-    if (!r.ok || data.error) throw new Error(data.error || ("HTTP " + r.status));
+    try { data = await r.json(); } catch (e) { data = { error: httpErrorMessage(r.status) }; }
+    if (!r.ok || data.error) throw new Error(data.error || httpErrorMessage(r.status));
     return data;
   } catch (e) {
     if (e instanceof DOMException && e.name === "AbortError" && ctrl.signal.reason?.name === "TimeoutError") {
-      throw new Error("The server took too long to answer (" + Math.round(timeoutMs / 1000) + " s).");
+      throw new Error("This is taking longer than expected. Please try again.", { cause: e });
     }
     throw e;
   } finally {

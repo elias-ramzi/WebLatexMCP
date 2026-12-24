@@ -47,10 +47,10 @@ function applyRoot(r, paper) {
   view.rootFile = typeof r.rootFile === "string" ? r.rootFile : null;
   view.rootSource = r.rootSource === "registered" || r.rootSource === "detected" ? r.rootSource : null;
   view.what = view.rootFile ? view.rootFile : paper;
-  const srcNote = view.rootSource === "registered" ? " (selected)" : view.rootSource === "detected" ? " (auto-detected)" : "";
+  const srcNote = view.rootSource === "registered" ? " (chosen)" : view.rootSource === "detected" ? " (automatic)" : "";
   setWhat(
     view.what,
-    "Root file: " + (view.rootFile || "auto-detected") + srcNote + " — click to change",
+    "Main document: " + (view.rootFile || "automatic") + srcNote + " — click to change",
     true,
   );
   if (viewerHooks.rootChanged) viewerHooks.rootChanged(view.rootFile, view.rootSource);
@@ -66,7 +66,16 @@ function reloadFrame() {
 async function ask(path) {
   const r = await fetch(path, { cache: "no-store" });
   const data = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(data.error || "HTTP " + r.status);
+  if (!r.ok) {
+    const fallback = r.status === 404
+      ? "That item isn't available yet."
+      : r.status === 401 || r.status === 403
+        ? "Please refresh the page and try again."
+        : r.status >= 500
+          ? "The app ran into a problem while loading this."
+          : "Could not complete that request.";
+    throw new Error(data.error || fallback);
+  }
   return data;
 }
 /** @param {string} paper @param {{ page: number, x: number, y: number }} at @returns {Promise<{ file: string, line: number }>} */
@@ -76,7 +85,7 @@ export function sourceAt(paper, at) {
 /** Scroll the PDF to a source line, and mark it. @param {string} paper @param {string} file @param {number} line */
 export async function showInPdf(paper, file, line) {
   const at = await ask("/p/" + encodeURIComponent(paper) + "/synctex/view?file=" + encodeURIComponent(file) + "&line=" + line);
-  if (view.paper !== paper || !view.url) throw new Error("the PDF is not shown");
+  if (view.paper !== paper || !view.url) throw new Error("The PDF preview isn't open right now.");
   $("#tx-frame").contentWindow.postMessage({ type: "wlm-goto", page: at.page, rects: at.rects }, new URL(view.url).origin);
 }
 
@@ -98,8 +107,7 @@ function embedUrl(url) {
 function waitReady() {
   clearTimeout(view.slow);
   view.slow = window.setTimeout(() => {
-    const label = "No answer yet from " + new URL(view.url || location.href).host +
-      ", where the PDF comes from: the browser has to reach both localhost and 127.0.0.1";
+    const label = "The PDF preview is taking longer than expected. Try refreshing, or check that the app is still running.";
     $("#tx-what-label").textContent = label;
     $("#tx-what").title = label;
   }, 10000);
@@ -124,7 +132,7 @@ export async function showViewer(paper) {
     if (viewerHooks.rootChanged) viewerHooks.rootChanged(null, null);
     return;
   }
-  setWhat("Starting the viewer…", "", false);
+  setWhat("Loading PDF…", "", false);
   try {
     const r = await api("GET", "/api/viewer?paper=" + encodeURIComponent(paper));
     if (gen !== view.gen) return;
@@ -144,7 +152,7 @@ export async function showViewer(paper) {
     setWhat("", "", false);
     if (viewerHooks.rootChanged) viewerHooks.rootChanged(null, null);
     none.hidden = false;
-    none.replaceChildren(h("b", {}, "No viewer for this paper. "), /** @type {Error} */ (e).message);
+    none.replaceChildren(h("b", {}, "PDF preview unavailable. "), /** @type {Error} */ (e).message);
   }
 }
 
@@ -168,10 +176,10 @@ async function pickRoot(nextRoot) {
     view.url = url;
     reloadFrame();
     flash(nextRoot === null
-      ? "Root file reset to auto-detection" + (view.rootFile ? " (" + view.rootFile + ")." : ".")
-      : "Root file set to " + (view.rootFile || nextRoot) + " — ready to compile.", 4000);
+      ? "Main document will be chosen automatically" + (view.rootFile ? " (" + view.rootFile + ")." : ".")
+      : "Main document set to " + (view.rootFile || nextRoot) + " — click Recompile to refresh.", 4000);
   } catch (e) {
-    if (gen === view.gen) flash("Could not change root file: " + /** @type {Error} */ (e).message, 8000);
+    if (gen === view.gen) flash("Could not change main document: " + /** @type {Error} */ (e).message, 8000);
   }
 }
 
@@ -229,10 +237,10 @@ function rootMenu() {
     }
     const hits = list.filter((f) => want.every((w) => f.path.toLowerCase().includes(w)));
     const emptyMsg = list.length
-      ? (showAll ? "No .tex file matches." : "No compilable root .tex matches.")
+      ? (showAll ? "No matching text file." : "No matching main document.")
       : loading
         ? "Loading…"
-        : (showAll ? "No .tex files found." : "No compilable .tex files at the project root.");
+        : (showAll ? "No text files found." : "No main document in the top folder.");
     /** @type {any[]} */
     const rows = hits.length ? hits.map((f) => {
       const active = f.path === view.rootFile;
@@ -245,7 +253,7 @@ function rootMenu() {
     }) : [h("div", { class: "small" }, emptyMsg)];
     if (listNote) rows.push(h("div", { class: "small" }, listNote));
     if (!showAll && !loading && otherRootCount > 0) {
-      rows.push(h("div", { class: "small" }, otherRootCount + " other root .tex hidden (no \\documentclass)."));
+      rows.push(h("div", { class: "small" }, otherRootCount + " other file" + (otherRootCount === 1 ? "" : "s") + " hidden (not standalone documents)."));
     }
     rows.push(h("hr", { "aria-hidden": "true" }));
     rows.push(h("button", {
@@ -254,14 +262,14 @@ function rootMenu() {
       class: "tx-auto",
       onclick: () => { showAll = !showAll; q.focus(); loadList(); },
     }, h("span", { class: "ck", "aria-hidden": "true" }, ""),
-    h("span", { class: "nm" }, showAll ? "Show root candidates only" : "Show all .tex files…")));
+    h("span", { class: "nm" }, showAll ? "Show main documents only" : "Show all text files…")));
     if (view.rootSource === "registered") {
       rows.push(h("button", {
         type: "button",
         role: "menuitem",
         class: "tx-auto",
         onclick: () => pickRoot(null),
-      }, h("span", { class: "ck", "aria-hidden": "true" }, ""), h("span", { class: "nm" }, "Auto-detect root file")));
+      }, h("span", { class: "ck", "aria-hidden": "true" }, ""), h("span", { class: "nm" }, "Choose main document automatically")));
     }
     ul.replaceChildren(...rows);
   };
@@ -319,14 +327,14 @@ async function sendComments(m) {
   const answer = (/** @type {object} */ a) => view.url === url && frame.contentWindow && frame.contentWindow.postMessage(
     { type: "wlm-sent", ...a }, to);
   try {
-    if (!paper || chat.paper !== paper) throw new Error("this paper's chat is not open");
+    if (!paper || chat.paper !== paper) throw new Error("This paper's chat isn't open.");
     const doc = typeof m.document === "string" ? m.document : null;
     const r = await fetch("/p/" + encodeURIComponent(paper) + (doc ? "/doc/comments?path=" + encodeURIComponent(doc) : "/comments"),
       { cache: "no-store" });
-    if (!r.ok) throw new Error("the comments could not be read");
+    if (!r.ok) throw new Error("Couldn't read the comments.");
     const comments = openComments(await r.json());
-    if (!comments.length) throw new Error("no open comments");
-    if (chat.paper !== paper || view.url !== url) throw new Error("this document's chat is no longer open");
+    if (!comments.length) throw new Error("No open comments.");
+    if (chat.paper !== paper || view.url !== url) throw new Error("This document's chat is no longer open.");
     await chatSay(allCommentsMessage(comments, doc));
     answer({ ids: comments.map((c) => c.id), ok: true });
   } catch (e) { answer({ ok: false, error: /** @type {Error} */ (e).message }); }

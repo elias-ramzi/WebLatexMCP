@@ -12,7 +12,7 @@ const rf = { paper: null, tab: "bib", refs: [], health: null };
 function insertCite(/** @type {string} */ key) {
   if (!key) return;
   if (refsHooks.onInsert) refsHooks.onInsert("\\cite{" + key + "}");
-  else navigator.clipboard?.writeText("\\cite{" + key + "}").then(() => flash("Copied \\cite{" + key + "}", 1500));
+  else navigator.clipboard?.writeText("\\cite{" + key + "}").then(() => flash("Copied citation", 1500));
 }
 
 function renderTabs() {
@@ -34,26 +34,35 @@ function renderBibList() {
   const body = $("#refs-body"), q = (/** @type {HTMLInputElement} */ ($("#refs-filter"))?.value || "").trim().toLowerCase();
   const list = rf.refs.filter((r) => !q || (r.key + " " + (r.title || "") + " " + (r.author || "") + " " + (r.year || "")).toLowerCase().includes(q));
   if (!list.length) {
-    body.replaceChildren(h("div", { class: "small" }, rf.refs.length ? "No matching entries." : "No BibTeX entries found in this paper."));
+    body.replaceChildren(h("div", { class: "small" }, rf.refs.length ? "No matching references." : "No references in your bibliography yet."));
     return;
   }
-  body.replaceChildren(h("div", { class: "ref-list" }, ...list.slice(0, 200).map((r) =>
-    h("div", { class: "ref-row" },
+  body.replaceChildren(h("div", { class: "ref-list" }, ...list.slice(0, 200).map((r) => {
+    const meta = [r.author, r.year, r.venue].filter(Boolean).join(" · ");
+    const secondary = [r.key, r.type].filter(Boolean).join(" · ");
+    return h("div", { class: "ref-row" },
       h("div", { class: "ref-main" },
-        h("div", { class: "ref-title" }, r.title || r.key),
-        h("div", { class: "small" }, [r.key, r.author, r.year, r.type].filter(Boolean).join(" · ")),
+        h("div", { class: "ref-title", title: secondary || "" }, r.title || r.key),
+        meta ? h("div", { class: "small" }, meta) : null,
+        secondary ? h("div", { class: "small", style: "color:var(--muted)" }, secondary) : null,
       ),
-      h("button", { type: "button", class: "ghost small", title: "Insert \\cite{" + r.key + "} at cursor",
-        onclick: () => insertCite(r.key) }, "Insert \\cite"),
-    ),
-  )));
+      h("button", { type: "button", class: "ghost small", title: "Insert citation at cursor",
+        onclick: () => insertCite(r.key) }, "Cite"),
+    );
+  })));
 }
 
 function renderHealth() {
   const body = $("#refs-body"), hl = rf.health;
-  if (!hl) { body.replaceChildren(h("div", { class: "small" }, "No citation check data yet.")); return; }
+  if (!hl) { body.replaceChildren(h("div", { class: "small" }, "Run a citation check to scan your paper.")); return; }
   if (hl.raw && !hl.missing?.length && !hl.unused?.length && !hl.duplicates?.length && !hl.issues?.length) {
-    body.replaceChildren(h("pre", { class: "git-raw" }, hl.raw.slice(0, 6000)));
+    body.replaceChildren(
+      h("div", { class: "small" }, "Citation report ready."),
+      h("details", { class: "adv-section", style: "margin-top:8px" },
+        h("summary", { style: "cursor:pointer" }, "Show raw report"),
+        h("pre", { class: "git-raw", style: "margin-top:6px" }, hl.raw.slice(0, 6000)),
+      ),
+    );
     return;
   }
   /** @type {HTMLElement[]} */
@@ -65,9 +74,9 @@ function renderHealth() {
       h("span", { class: "git-pill " + cls }, String(k)),
     )));
   };
-  block("Missing \\cite keys (not in .bib)", hl.missing, "warn");
-  block("Duplicate .bib keys", hl.duplicates, "warn");
-  block("Unused .bib entries", hl.unused, "");
+  block("Missing citations", hl.missing, "warn");
+  block("Duplicate references", hl.duplicates, "warn");
+  block("Uncited references", hl.unused, "");
   if (Array.isArray(hl.incomplete) && hl.incomplete.length) {
     parts.push(h("h4", {}, "Incomplete entries (" + hl.incomplete.length + ")"));
     parts.push(h("div", { class: "ref-list" }, ...hl.incomplete.slice(0, 40).map((/** @type {any} */ x) =>
@@ -86,7 +95,7 @@ async function runSearch() {
   const q = input.value.trim();
   if (!q || !rf.paper) return;
   const body = $("#refs-body");
-  body.replaceChildren(h("div", { class: "small" }, "Searching verified sources…"));
+  body.replaceChildren(h("div", { class: "small" }, "Searching academic databases…"));
   try {
     const r = await api("POST", "/api/references/search", { paper: rf.paper, query: q, source: src });
     const items = Array.isArray(r.results) ? r.results : [];
@@ -100,7 +109,7 @@ async function runSearch() {
           h("div", { class: "ref-title" }, it.title || "(untitled)"),
           h("div", { class: "small" }, [
             Array.isArray(it.authors) ? it.authors.slice(0, 3).join(", ") : it.author,
-            it.year, it.venue, it.doi || it.arxivId,
+            it.year, it.venue, it.doi ? "DOI: " + it.doi : it.arxivId ? "arXiv: " + it.arxivId : "",
           ].filter(Boolean).join(" · ")),
         ),
         (it.doi || it.arxivId) ? h("button", {
@@ -109,14 +118,29 @@ async function runSearch() {
             const btn = e.currentTarget;
             btn.disabled = true; btn.textContent = "Adding…";
             try {
+              const prevKeys = new Set(rf.refs.map((x) => x.key));
               const add = await api("POST", "/api/references/add", {
                 paper: rf.paper,
                 ...(it.doi ? { doi: it.doi } : {}),
                 ...(it.arxivId ? { arxivId: it.arxivId } : {}),
               });
-              flash(add.text || "Citation added!", 4000);
+              flash(add.text || "Reference added.", 4000);
               btn.textContent = "Added";
               await loadRefs();
+              const textMatch = typeof add.text === "string"
+                ? add.text.match(/^added (\S+) to /i) || add.text.match(/^(\S+) is already in /i)
+                : null;
+              const addedKey = (typeof add.key === "string" && add.key)
+                || (textMatch && textMatch[1])
+                || rf.refs.find((x) => x.key && !prevKeys.has(x.key))?.key
+                || "";
+              if (addedKey && refsHooks.onInsert && !btn.parentElement?.querySelector(".ref-cite-now")) {
+                btn.after(h("button", {
+                  type: "button", class: "ghost small ref-cite-now",
+                  title: "Insert citation at cursor",
+                  onclick: () => insertCite(addedKey),
+                }, "Cite"));
+              }
             } catch (err) {
               btn.disabled = false; btn.textContent = "Add";
               flash(/** @type {Error} */ (err).message, 7000);

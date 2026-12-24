@@ -12,8 +12,8 @@ export type SyncConflictMode = 'pause' | 'ask' | 'propose' | 'auto';
 
 export const SYNC_CONFLICT_MODES: readonly SyncConflictMode[] = ['pause', 'ask', 'propose', 'auto'];
 
-/** Conflict modes actively implemented in Phase 1 (`propose` and `auto` are reserved for Phase 2). */
-export const PHASE1_CONFLICT_MODES: readonly SyncConflictMode[] = ['pause', 'ask'];
+/** Conflict modes that delegate conflict handling to the paper's working agent. */
+export const AGENT_CONFLICT_MODES: readonly SyncConflictMode[] = ['ask', 'propose', 'auto'];
 
 export interface SyncSettings {
   enabled: boolean;

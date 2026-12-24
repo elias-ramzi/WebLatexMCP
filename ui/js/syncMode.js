@@ -1,8 +1,37 @@
 // @ts-check
-// Interactive Sync Mode (Phase 1): per-paper background Git auto-sync against Overleaf / any Git
-// remote, with configurable conflict-resolution mode (`pause` / `ask`; `propose` / `auto` reserved
-// for Phase 2) and optional auto-compile on clean incoming edits.
+// Auto-sync (Interactive Sync Mode): per-paper background syncing with Overleaf or another remote
+// project, with configurable handling for overlapping edits (`pause` / `ask` / `propose` / `auto`)
+// and optional auto-compile on clean incoming updates.
 import { $, api, flash, when, S } from "./dom.js";
+
+/** @type {Map<string, string>} */
+const CONFLICT_MODE_LABELS = new Map([
+  ["pause", "Pauses on overlapping edits"],
+  ["ask", "Asks you before combining"],
+  ["propose", "Suggests a combined version"],
+  ["auto", "Combines obvious overlaps"],
+]);
+
+/** @type {Map<string, string>} */
+const LAST_ACTION_LABELS = new Map([
+  ["pulled", "Updated with the latest changes."],
+  ["rebased", "Updated with the latest changes."],
+  ["cloned", "Downloaded the paper."],
+  ["up-to-date", "Already up to date."],
+  ["diverged", "Found differences to combine."],
+  ["conflict", "Paused because of overlapping edits."],
+  ["error", "Could not finish checking."],
+]);
+
+/** @param {number} sec */
+function friendlyInterval(sec) {
+  const s = Number(sec) || 30;
+  if (s % 60 === 0) {
+    const m = s / 60;
+    return m === 1 ? "minute" : m + " minutes";
+  }
+  return s + " seconds";
+}
 
 /** @type {{ paper: string | null, settings: any, state: any }} */
 const sm = { paper: null, settings: null, state: null };
@@ -11,7 +40,12 @@ const sm = { paper: null, settings: null, state: null };
 export const syncModeHooks = {
   /** @type {(() => void) | null} */
   openGit: null,
+  /** @type {((paper: string) => void) | null} */
+  onSynced: null,
 };
+
+/** Last seen `lastSyncedAt` per paper, so `onSynced` fires once per clean incoming update. @type {Map<string, string>} */
+const lastSyncedSeen = new Map();
 
 /** @param {string} paper */
 export async function refreshSyncBadge(paper) {
@@ -25,6 +59,12 @@ export async function refreshSyncBadge(paper) {
     sm.state = r.state;
     updateSyncBadge(r.settings, r.state);
     if ($("#sync-dlg")?.open) renderSyncDialog(r.settings, r.state);
+    const syncedAt = r.state?.lastSyncedAt;
+    if (typeof syncedAt === "string" && syncedAt) {
+      const prev = lastSyncedSeen.get(paper);
+      lastSyncedSeen.set(paper, syncedAt);
+      if (prev && prev !== syncedAt && syncModeHooks.onSynced) syncModeHooks.onSynced(paper);
+    }
   } catch {
     // Keep last known badge state on transient failure.
   }
@@ -39,29 +79,30 @@ function updateSyncBadge(settings, state) {
   btn.classList.remove("live", "syncing", "conflict", "err");
   if (status === "conflict") {
     btn.classList.add("conflict");
-    btn.textContent = "⟳ Conflict";
-    btn.title = "Interactive sync paused on a same-line conflict.\nClick to inspect or choose how to resolve.";
+    btn.textContent = "⟳ Needs review";
+    btn.title = "Auto-sync paused because both sides edited the same line.\nClick to review and choose what to keep.";
   } else if (status === "rate-limited") {
     btn.classList.add("err");
-    btn.textContent = "⟳ Wait";
-    btn.title = "Rate-limited by remote; backing off automatically.\nClick for details.";
+    btn.textContent = "⟳ Paused briefly";
+    btn.title = "Overleaf asked us to slow down. We will check again automatically in a minute.";
   } else if (status === "error") {
     btn.classList.add("err");
-    btn.textContent = "⟳ Sync err";
-    btn.title = (state?.error || "Interactive sync error.") + "\nClick for details.";
+    btn.textContent = "⟳ Sync issue";
+    btn.title = (state?.error || "Auto-sync ran into a problem.") + "\nClick to see details and retry.";
   } else if (status === "syncing") {
     btn.classList.add("syncing");
-    btn.textContent = "⟳ Syncing…";
-    btn.title = "Checking remote for updates…";
+    btn.textContent = "⟳ Checking…";
+    btn.title = "Checking Overleaf for updates…";
   } else if (enabled) {
     btn.classList.add("live");
-    btn.textContent = "⟳ Live";
-    const last = state?.lastSyncedAt ? " · Last update " + when(state.lastSyncedAt) : "";
-    btn.title = "Interactive sync ON (" + (settings.intervalSec || 30) + " s, " +
-      (settings.conflictMode || "pause") + ")" + last + "\nClick to configure.";
+    btn.textContent = "⟳ Auto-sync";
+    const last = state?.lastSyncedAt ? " · Last updated " + when(state.lastSyncedAt) : "";
+    const modeLabel = CONFLICT_MODE_LABELS.get(settings.conflictMode || "pause") || "Pauses on overlapping edits";
+    btn.title = "Auto-sync is on · Checks every " + friendlyInterval(settings.intervalSec || 30) +
+      " · " + modeLabel + last;
   } else {
-    btn.textContent = "Sync";
-    btn.title = "Interactive sync is off.\nClick to enable background auto-sync with Overleaf.";
+    btn.textContent = "Auto-sync";
+    btn.title = "Auto-sync with Overleaf is off.";
   }
 }
 
@@ -80,11 +121,11 @@ function renderSyncDialog(settings, state) {
   if (stEl) {
     const parts = [];
     const status = state?.status || "off";
-    if (status === "conflict") parts.push("Paused on a conflict");
-    else if (status === "rate-limited") parts.push("Rate-limited (backing off)");
-    else if (status === "error") parts.push("Error");
-    else if (status === "syncing") parts.push("Syncing now…");
-    else if (settings?.enabled) parts.push("Active");
+    if (status === "conflict") parts.push("Paused because of overlapping edits");
+    else if (status === "rate-limited") parts.push("Paused briefly — Overleaf asked us to slow down");
+    else if (status === "error") parts.push("Could not finish checking");
+    else if (status === "syncing") parts.push("Checking Overleaf now…");
+    else if (settings?.enabled) parts.push("Auto-sync is on");
     else parts.push("Off");
     if (state?.lastCheckedAt) parts.push("checked " + when(state.lastCheckedAt));
     if (state?.lastSyncedAt) parts.push("updated " + when(state.lastSyncedAt));
@@ -111,10 +152,10 @@ export async function openSyncDialog() {
   if (!dlg || !S.paper || S.paper === ".dev") return;
   const p = S.state?.papers?.find((/** @type {any} */ x) => x.id === S.paper);
   if (p && p.mode === "local") {
-    flash("Interactive sync is available for git/Overleaf papers.", 3500);
+    flash("Auto-sync is only available for papers connected to Overleaf or a remote project.", 3500);
     return;
   }
-  $("#sync-title").textContent = "Interactive sync · " + (p?.title || S.paper);
+  $("#sync-title").textContent = "Auto-sync · " + (p?.title || S.paper);
   if (sm.paper === S.paper && sm.settings && sm.state) {
     renderSyncDialog(sm.settings, sm.state);
   } else {
@@ -141,7 +182,7 @@ async function saveSyncSettings(/** @type {Event} */ e) {
     sm.state = r.state;
     updateSyncBadge(r.settings, r.state);
     renderSyncDialog(r.settings, r.state);
-    flash(r.settings.enabled ? "Interactive sync enabled." : "Interactive sync turned off.", 3000);
+    flash(r.settings.enabled ? "Auto-sync turned on." : "Auto-sync turned off.", 3000);
     if (typeof /** @type {any} */ (window).wlmRefresh === "function") /** @type {any} */ (window).wlmRefresh();
   } catch (err) {
     const errEl = $("#sync-err");
@@ -149,12 +190,17 @@ async function saveSyncSettings(/** @type {Event} */ e) {
   }
 }
 
-async function syncOp(/** @type {"now" | "dismiss" | "ask"} */ op) {
+async function syncOp(/** @type {"now" | "dismiss" | "ask" | "propose" | "auto"} */ op) {
   if (!S.paper || S.paper === ".dev") return;
   try {
     const r = await api("POST", "/api/sync-mode", { paper: S.paper, op });
-    if (op === "ask") {
-      flash("Asked the agent to help resolve the sync conflict.", 4000);
+    if (op === "ask" || op === "propose" || op === "auto") {
+      const msg = op === "propose"
+        ? "Asked your assistant to suggest a combined version."
+        : op === "auto"
+          ? "Asked your assistant to combine obvious overlapping edits."
+          : "Asked your assistant to help resolve the overlapping edits.";
+      flash(msg, 4000);
       $("#sync-dlg")?.close();
       return;
     }
@@ -164,15 +210,21 @@ async function syncOp(/** @type {"now" | "dismiss" | "ask"} */ op) {
       sm.state = r.state;
       updateSyncBadge(r.settings, r.state);
       renderSyncDialog(r.settings, r.state);
+      const syncedAt = r.state?.lastSyncedAt;
+      if (typeof syncedAt === "string" && syncedAt) {
+        const prev = lastSyncedSeen.get(S.paper);
+        lastSyncedSeen.set(S.paper, syncedAt);
+        if (prev && prev !== syncedAt && syncModeHooks.onSynced) syncModeHooks.onSynced(S.paper);
+      }
     }
     if (op === "now") {
-      if (r.state?.status === "conflict") flash("Sync paused on a conflict — inspect it here.", 5000);
+      if (r.state?.status === "conflict") flash("Auto-sync paused because of overlapping edits — review below.", 5000);
       else if (r.state?.lastAction === "up-to-date") flash("Already up to date.", 2500);
       else if (r.state?.status === "error" || r.state?.status === "rate-limited") {
-        flash(r.state.error || "Sync failed.", 6000);
-      } else flash("Synced: " + (r.state?.lastAction || "done") + ".", 3000);
+        flash(r.state.error || "Could not finish checking.", 6000);
+      } else flash(LAST_ACTION_LABELS.get(r.state?.lastAction) || "Finished checking.", 3000);
     } else if (op === "dismiss") {
-      flash("Conflict dismissed; interactive sync resumed.", 3000);
+      flash("Overlapping edits dismissed; auto-sync resumed.", 3000);
     }
   } catch (err) {
     flash(/** @type {Error} */ (err).message, 6000);
@@ -190,6 +242,10 @@ export function wireSyncMode() {
   if (nowBtn) nowBtn.onclick = () => { void syncOp("now"); };
   const askBtn = $("#sync-conflict-ask");
   if (askBtn) askBtn.onclick = () => { void syncOp("ask"); };
+  const proposeBtn = $("#sync-conflict-propose");
+  if (proposeBtn) proposeBtn.onclick = () => { void syncOp("propose"); };
+  const autoBtn = $("#sync-conflict-auto");
+  if (autoBtn) autoBtn.onclick = () => { void syncOp("auto"); };
   const dismissBtn = $("#sync-conflict-dismiss");
   if (dismissBtn) dismissBtn.onclick = () => { void syncOp("dismiss"); };
   const gitBtn = $("#sync-conflict-git");

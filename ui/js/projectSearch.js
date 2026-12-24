@@ -2,6 +2,21 @@
 // Project-wide source search (backed by search_files with excludeComments) & active-file LaTeX outline.
 import { $, h, api, S } from "./dom.js";
 
+/** @type {Record<string, string>} */
+const OUTLINE_BADGES = {
+  heading: "Sec",
+  figure: "Fig",
+  table: "Table",
+  algorithm: "Alg",
+  equation: "Eq",
+  theorem: "Thm",
+  lemma: "Lem",
+  proposition: "Prop",
+  definition: "Def",
+  label: "#",
+};
+let showLabels = false;
+
 /** @type {{ openFile?: (path: string, line?: number) => void, getActive?: () => { path: string, text: string } | null, showPdf?: (path: string, line: number) => void }} */
 export const searchHooks = {};
 
@@ -60,14 +75,14 @@ async function runProjectSearch() {
   const caseSensitive = /** @type {HTMLInputElement} */ ($("#ps-case")).checked;
   const excludeComments = /** @type {HTMLInputElement} */ ($("#ps-nocom")).checked;
   const body = $("#ps-results");
-  if (!query) { body.replaceChildren(h("div", { class: "small" }, "Enter a search query.")); return; }
-  body.replaceChildren(h("div", { class: "small" }, "Searching project files…"));
+  if (!query) { body.replaceChildren(h("div", { class: "small" }, "Type a word or phrase to find.")); return; }
+  body.replaceChildren(h("div", { class: "small" }, "Searching your paper…"));
   try {
     const r = await api("POST", "/api/search", { paper, query, regex, caseSensitive, excludeComments });
     const hits = Array.isArray(r.matches) ? r.matches : [];
     if (!hits.length) {
       body.replaceChildren(h("div", { class: "small" },
-        "No matches found" + (r.commentMatches ? " (" + r.commentMatches + " hidden in % comments)." : ".")));
+        "No matches found" + (r.commentMatches ? " (" + r.commentMatches + " in commented-out notes)." : ".")));
       return;
     }
     /** @type {Map<string, any[]>} */
@@ -79,7 +94,10 @@ async function runProjectSearch() {
     }
     /** @type {HTMLElement[]} */
     const els = [];
-    if (r.commentMatches) els.push(h("div", { class: "small" }, r.commentMatches + " match(es) hidden in % comments."));
+    if (r.commentMatches) {
+      els.push(h("div", { class: "small" },
+        r.commentMatches + " match" + (r.commentMatches === 1 ? "" : "es") + " in commented-out notes."));
+    }
     for (const [file, items] of grouped) {
       els.push(h("div", { class: "ps-file" }, file + " (" + items.length + ")"));
       for (const it of items) {
@@ -106,25 +124,50 @@ export function openOutline() {
   const items = extractLatexOutline(active.text);
   $("#ol-title").textContent = "Outline · " + active.path;
   const body = $("#ol-body");
-  if (!items.length) {
-    body.replaceChildren(h("div", { class: "small" }, "No sections, figures, tables, or labels found in this file."));
-  } else {
-    body.replaceChildren(...items.map((it) =>
-      h("div", { class: "ol-row ol-lv" + it.level },
-        h("button", {
-          type: "button", class: "ghost ol-jump",
-          onclick: () => { dlg.close(); searchHooks.openFile?.(active.path, it.line); },
-        },
-        h("span", { class: "ol-kind" }, it.kind === "heading" ? "§" : it.kind === "label" ? "#" : it.kind[0].toUpperCase()),
-        h("span", { class: "ol-lbl" }, it.label),
-        h("span", { class: "ps-ln" }, String(it.line))),
-        searchHooks.showPdf ? h("button", {
-          type: "button", class: "ghost small", title: "Jump to PDF",
-          onclick: () => { dlg.close(); searchHooks.showPdf?.(active.path, it.line); },
-        }, "PDF") : null,
-      ),
-    ));
-  }
+  const hasLabels = items.some((it) => it.kind === "label");
+  const drawOutline = () => {
+    const shown = showLabels ? items : items.filter((it) => it.kind !== "label");
+    /** @type {HTMLElement[]} */
+    const els = [];
+    if (hasLabels) {
+      els.push(h("label", { class: "small", style: "display:inline-flex;align-items:center;gap:6px;margin-bottom:4px;cursor:pointer;color:var(--muted)" },
+        h("input", {
+          type: "checkbox",
+          checked: showLabels,
+          onchange: (/** @type {Event} */ e) => {
+            showLabels = /** @type {HTMLInputElement} */ (e.currentTarget).checked;
+            drawOutline();
+          },
+        }),
+        "Show labels"));
+    }
+    if (!shown.length) {
+      const labelCount = items.length - shown.length;
+      els.push(h("div", { class: "small" },
+        labelCount
+          ? "No headings, figures, or tables in this file. Check “Show labels” to see " + labelCount + (labelCount === 1 ? " label." : " labels.")
+          : "No headings, figures, or tables in this file."));
+    } else {
+      for (const it of shown) {
+        const badge = OUTLINE_BADGES[it.kind] || (it.kind[0].toUpperCase() + it.kind.slice(1, 3));
+        els.push(h("div", { class: "ol-row ol-lv" + it.level },
+          h("button", {
+            type: "button", class: "ghost ol-jump",
+            onclick: () => { dlg.close(); searchHooks.openFile?.(active.path, it.line); },
+          },
+          h("span", { class: "ol-kind", style: "min-width:36px;font-size:.75rem" }, badge),
+          h("span", { class: "ol-lbl" }, it.label),
+          h("span", { class: "ps-ln" }, String(it.line))),
+          searchHooks.showPdf ? h("button", {
+            type: "button", class: "ghost small", title: "View in PDF",
+            onclick: () => { dlg.close(); searchHooks.showPdf?.(active.path, it.line); },
+          }, "PDF") : null,
+        ));
+      }
+    }
+    body.replaceChildren(...els);
+  };
+  drawOutline();
   if (!dlg.open) dlg.showModal();
 }
 

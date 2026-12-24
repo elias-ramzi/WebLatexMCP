@@ -186,6 +186,49 @@ describe('InteractiveSyncService', () => {
     expect(callTool).not.toHaveBeenCalled();
   });
 
+  it('supports propose and auto modes and re-triggers when switching strategy', async () => {
+    const ws = await tmp();
+    const onConflictAsk = vi.fn();
+    const onConflictPropose = vi.fn();
+    const onConflictAuto = vi.fn();
+    const conflictText = 'CONFLICT in sections/intro.tex lines 4-6';
+    const svc = new InteractiveSyncService({
+      workspaceRoot: ws,
+      isGitPaper: async () => true,
+      isLocalWorkRefusal: () => false,
+      onConflictAsk,
+      onConflictPropose,
+      onConflictAuto,
+      callTool: async () => ({
+        isError: false,
+        text: conflictText,
+        structured: { action: 'conflict' },
+      }),
+    });
+
+    await writeSyncSettings(ws, 'paper', {
+      enabled: true,
+      intervalSec: 15,
+      conflictMode: 'propose',
+    });
+    const proposed = await svc.syncOne('paper', { manual: true });
+    expect(proposed.state.status).toBe('conflict');
+    expect(onConflictPropose).toHaveBeenCalledTimes(1);
+    expect(onConflictPropose).toHaveBeenCalledWith('paper', conflictText);
+    expect(onConflictAsk).not.toHaveBeenCalled();
+    expect(onConflictAuto).not.toHaveBeenCalled();
+
+    // Switching to auto mode resets dedupe key and invokes auto handler once.
+    await svc.setSettings('paper', { conflictMode: 'auto' });
+    await svc.syncOne('paper', { manual: true });
+    expect(onConflictAuto).toHaveBeenCalledTimes(1);
+    expect(onConflictAuto).toHaveBeenCalledWith('paper', conflictText);
+
+    // Repeating same conflict in same mode stays deduped.
+    await svc.syncOne('paper', { manual: true });
+    expect(onConflictAuto).toHaveBeenCalledTimes(1);
+  });
+
   it('skips local projects', async () => {
     const ws = await tmp();
     const callTool = vi.fn();

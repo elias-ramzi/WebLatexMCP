@@ -12,11 +12,13 @@ export async function openProjectSettings(p) {
   const dlg = $("#pset-dlg");
   if (!dlg || !p) return;
   activePaper = p.id;
-  $("#pset-title").textContent = "Project settings · " + (p.title || p.id);
+  $("#pset-title").textContent = "Paper settings · " + (p.title || p.id);
   $("#pset-err").textContent = "";
   $("#pset-ok").hidden = true;
   const gitSec = $("#pset-git-sec");
   gitSec.hidden = p.mode === "local";
+  const gitAdv = $("#pset-git-adv");
+  if (gitAdv) gitAdv.hidden = p.mode === "local";
   /** @type {HTMLSelectElement} */ ($("#pset-rewrite")).value = p.rewriteMode || "direct";
   /** @type {HTMLSelectElement} */ ($("#pset-compiler")).value = "";
   /** @type {HTMLInputElement} */ ($("#pset-engine")).value = "";
@@ -60,7 +62,7 @@ async function saveProjectSettings(/** @type {Event} */ e) {
   try {
     await api("POST", "/api/project-settings", payload);
     okEl.hidden = false;
-    okEl.textContent = "Saved project settings.";
+    okEl.textContent = "Paper settings saved.";
     if (typeof /** @type {any} */ (window).wlmRefresh === "function") /** @type {any} */ (window).wlmRefresh();
   } catch (err) {
     errEl.textContent = /** @type {Error} */ (err).message;
@@ -71,29 +73,29 @@ async function saveProjectSettings(/** @type {Event} */ e) {
 export async function openChatArchives(paper, label) {
   const dlg = $("#arch-dlg"), body = $("#arch-body");
   if (!dlg || !body) return;
-  $("#arch-title").textContent = "Previous conversations · " + (label || paper);
-  body.replaceChildren(h("div", { class: "small" }, "Loading archives…"));
+  $("#arch-title").textContent = "Past chats · " + (label || paper);
+  body.replaceChildren(h("div", { class: "small" }, "Loading past chats…"));
   dlg.showModal();
   try {
     const r = await api("GET", "/api/chat/history?paper=" + encodeURIComponent(paper));
     const list = Array.isArray(r.archives) ? r.archives : [];
     if (!list.length) {
-      body.replaceChildren(h("div", { class: "small" }, "No archived conversations for this paper yet."));
+      body.replaceChildren(h("div", { class: "small" }, "No past chats yet."));
       return;
     }
     body.replaceChildren(h("div", { class: "ref-list" }, ...list.map((/** @type {any} */ a) =>
       h("div", { class: "ref-row" },
         h("div", { class: "ref-main" },
-          h("div", { class: "ref-title" }, a.preview || "(empty conversation)"),
-          h("div", { class: "small" }, [when(a.updatedAt), Math.max(1, Math.round((a.size || 0) / 1024)) + " KB"].filter(Boolean).join(" · ")),
+          h("div", { class: "ref-title" }, a.preview || "(empty chat)"),
+          h("div", { class: "small" }, when(a.updatedAt) || ""),
         ),
         h("button", {
           type: "button", class: "ghost small",
           onclick: async () => {
-            if (!(await uiConfirm("Restore this conversation?\n\nYour current conversation will be archived (not deleted)."))) return;
+            if (!(await uiConfirm("Restore this chat?\n\nYour current chat will be saved in Past chats."))) return;
             try {
               await api("POST", "/api/chat/restore", { paper, stamp: a.stamp });
-              flash("Conversation restored.", 3000);
+              flash("Chat restored.", 3000);
               dlg.close();
               if (S.paper === paper && typeof /** @type {any} */ (window).wlmReopenChat === "function") {
                 /** @type {any} */ (window).wlmReopenChat(paper);

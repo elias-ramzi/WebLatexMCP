@@ -15,16 +15,16 @@ function deviceRow(d) {
 
 /** @param {any} d */
 async function removePhone(d) {
-  if (!(await uiConfirm("Remove " + d.name + "?\n\nIt is refused from now on, until you pair it again."))) return;
+  if (!(await uiConfirm("Disconnect " + d.name + "?\n\nThis phone will be disconnected until paired again.", { ok: "Disconnect", danger: true }))) return;
   try { await api("POST", "/api/remote", { op: "remove", id: d.id }); } catch (e) { flash(/** @type {Error} */ (e).message, 6000); }
   refresh();
 }
 
 async function revokeAllPhones() {
-  if (!(await uiConfirm("Revoke ALL paired phones?\n\nEvery phone will be refused until paired again."))) return;
+  if (!(await uiConfirm("Disconnect all phones?\n\nEvery phone will be disconnected until paired again.", { ok: "Disconnect all", danger: true }))) return;
   try {
     const r = await api("POST", "/api/remote", { op: "revoke-all" });
-    flash("Revoked " + (r.removed || 0) + " phone" + (r.removed === 1 ? "" : "s") + ".", 3500);
+    flash("Disconnected " + (r.removed || 0) + " phone" + (r.removed === 1 ? "" : "s") + ".", 3500);
   } catch (e) { flash(/** @type {Error} */ (e).message, 6000); }
   refresh();
 }
@@ -48,7 +48,7 @@ async function refresh() {
   phone.known = ids;
   const where = $("#phone-where");
   if (Array.isArray(r.hostDetails) && r.hostDetails.length) {
-    const kinds = { lan: "LAN", tailscale: "Tailscale", bonjour: "Bonjour" };
+    const kinds = { lan: "Same Wi-Fi", tailscale: "Private VPN (Tailscale)", bonjour: "Local network name" };
     where.replaceChildren(
       ...r.hostDetails.flatMap((/** @type {any} */ hd, /** @type {number} */ i) => [
         ...(i ? [" "] : []),
@@ -63,7 +63,9 @@ async function refresh() {
   if (prob) {
     const list = Array.isArray(r.problems) ? r.problems : [];
     prob.hidden = !list.length;
-    prob.textContent = list.length ? "Bind warnings: " + list.join("; ") : "";
+    prob.textContent = list.length ? "Connection warnings: " + list.join("; ") : "";
+    const tech = $("#phone-tech");
+    if (tech && list.length) /** @type {HTMLDetailsElement} */ (tech).open = true;
   }
   $("#phone-list").replaceChildren(...devices.map(deviceRow));
   $("#phone-none").hidden = devices.length > 0;

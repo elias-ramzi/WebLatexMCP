@@ -6,12 +6,12 @@ import { side, renderSide, toggleSide, openAdd, newGroup, paperMenu, papersOp, p
 import { chat, openChat, wireChat, resetChat, reopenChat, chatSay } from "./chat.js";
 import { wireVoice, onChatPoll, onPaperChange, voiceHooks } from "./voice.js";
 import { showViewer, wireViewer, showInPdf, getCurrentRoot } from "./viewer.js";
-import { showSource, wireSource, flushAll, openSource, sourceHooks, insertAtCursor, getActiveSource, getLastCompileErrors } from "./source.js";
+import { showSource, wireSource, flushAll, openSource, sourceHooks, insertAtCursor, getActiveSource, getLastCompileErrors, syncOpenFiles } from "./source.js";
 import { wireLayout, setWorkspace, setLayoutPaper, revealPane, maximizePane } from "./layout.js";
 import { wireSettings, openApiKeys, openCreds, openDoctor, settingsHooks, getThemes, setTheme } from "./settings.js";
 import { wirePhone } from "./phone.js";
 import { DEV, openDev, restoreDev, updateDev, wireDev } from "./dev.js";
-import { registerPalette, wirePalette, openPalette, openShortcuts } from "./palette.js";
+import { registerPalette, wirePalette, openPalette, openShortcuts, modLabel } from "./palette.js";
 import { wireGit, refreshGitBadge, openGitDrawer } from "./git.js";
 import { wireSyncMode, refreshSyncBadge, openSyncDialog, syncModeHooks } from "./syncMode.js";
 import { wireRefs, openRefs, refsHooks } from "./refs.js";
@@ -50,8 +50,8 @@ async function refresh() {
   } catch (e) {
     failCount++;
     const msg = wasDev
-      ? "The UI is restarting on a new build…"
-      : (!navigator.onLine ? "You are offline." : "Lost connection to the UI server: " + /** @type {Error} */ (e).message);
+      ? "Updating WebLatexMCP — back in a moment…"
+      : (!navigator.onLine ? "You are offline. Reconnecting when back online…" : "Connection lost. Reconnecting…");
     setConnBanner(true, msg);
     if (failCount === 1) flash(msg, 5000);
     refreshInflight = false;
@@ -117,6 +117,7 @@ voiceHooks.getEditorContext = () => {
   };
 };
 syncModeHooks.openGit = openGitDrawer;
+syncModeHooks.onSynced = (paper) => { void syncOpenFiles(paper); };
 /** @type {any} */ (window).wlmOpenSyncDialog = openSyncDialog;
 /** @type {any} */ (window).wlmRefresh = refresh;
 /** @type {any} */ (window).wlmReopenChat = (/** @type {string} */ paper) => reopenChat(paper);
@@ -128,26 +129,26 @@ function current() {
 /** Synchronize the current paper via the guarded tools. @param {"pull" | "push"} operation */
 async function syncPaper(operation) {
   const p = current(), pull = $("#c-pull"), push = $("#c-push"), isPush = operation === "push";
-  const btn = isPush ? push : pull, verb = isPush ? "Push" : "Pull";
+  const btn = isPush ? push : pull;
   if (!p || pull.disabled || push.disabled) return;
   pull.disabled = push.disabled = true;
   const label = btn.lastChild.textContent;
-  btn.lastChild.textContent = isPush ? " Pushing…" : " Pulling…";
+  btn.lastChild.textContent = isPush ? " Sending…" : " Getting…";
   try {
-    if (!(await flushAll())) { flash("Save or resolve the open source file before " + (isPush ? "pushing." : "pulling."), 6000); return; }
+    if (!(await flushAll())) { flash("Save your open file first.", 6000); return; }
     const r = await api("POST", isPush ? "/api/push" : "/api/sync", { paper: p.id });
     if (r.action === "up-to-date") flash(paperTitle(p) + " is up to date.", 3000);
     else if (r.action === "asked-agent") flash(r.text, 5000);
     else if (["pulled", "cloned", "rebased", "pushed", "nothing-to-push"].includes(r.action)) {
-      const what = isPush ? (r.text || "Push completed").replace(/\.$/, "") : r.action === "cloned" ? "Cloned " + paperTitle(p) : r.action === "rebased"
-        ? "Rebased local commits onto the latest version" : "Pulled the latest version";
-      flash(what + (r.compiled ? "; the PDF is recompiled." : r.compiled === false
-        ? ". The compile failed: " + (r.compileText || "ask the agent to look.") : "."), r.compiled === false ? 9000 : 4000);
+      const what = isPush ? (r.text || "Updates sent").replace(/\.$/, "") : r.action === "cloned" ? "Downloaded " + paperTitle(p) : r.action === "rebased"
+        ? "Updated and kept your saved edits" : "Downloaded the latest version";
+      flash(what + (r.compiled ? "; PDF updated." : r.compiled === false
+        ? ". Could not update PDF: " + (r.compileText || "ask your assistant to take a look.") : "."), r.compiled === false ? 9000 : 4000);
     } else flash(r.text || r.action, 12000);
     lastGitRefresh = 0;
     await refresh();
   } catch (e) {
-    flash(verb + " failed: " + /** @type {Error} */ (e).message, 12000);
+    flash((isPush ? "Could not send updates: " : "Could not get updates: ") + /** @type {Error} */ (e).message, 12000);
   } finally {
     pull.disabled = push.disabled = false;
     btn.lastChild.textContent = label;
@@ -169,10 +170,10 @@ function updateHead() {
     const dir = p.codeDir || "";
     const base = dir ? dir.replace(/[/\\]+$/, "").split(/[/\\]/).pop() || dir : "";
     repoBtn.classList.toggle("linked", !!dir);
-    repoLabel.textContent = dir ? base : "Link repo";
+    repoLabel.textContent = dir ? base : "Link code folder";
     repoBtn.title = dir
-      ? "Linked code repo\n" + dir + "\nClick to change or unlink."
-      : "Link code repo\nRun your coding agent in your experiment repo for this paper.";
+      ? "Linked code folder\n" + dir + "\nClick to change or unlink."
+      : "Connect a folder of scripts or data for this paper";
   }
   const isGit = !!p && p.mode !== "local" && !!p.cloned;
   $("#c-git").hidden = !p || !p.cloned;
@@ -180,7 +181,7 @@ function updateHead() {
   $("#c-pull").hidden = !p || p.mode === "local";
   $("#c-push").hidden = !isGit;
   if (!$("#c-title").isContentEditable) $("#c-title").textContent = p ? paperTitle(p) : "WebLatexMCP";
-  $("#c-meta").textContent = p ? p.id : "";
+  $("#c-meta").textContent = "";
   document.title = p ? paperTitle(p) + " · WebLatexMCP" : "WebLatexMCP";
 }
 
@@ -226,13 +227,13 @@ function route() {
     $("#c-log").replaceChildren();
     $("#c-log").append(h("div", { class: "home" },
       h("h2", {}, "WebLatexMCP"),
-      h("p", {}, "Edit, compile, review, and sync your LaTeX papers with your coding agent (Antigravity, Claude, Mistral Vibe, or Codex) " +
-        "beside a live PDF."),
+      h("p", {}, "Write, update, review, and sync your LaTeX papers with your assistant beside a live PDF."),
       h("div", { class: "home-actions" },
-        h("button", { type: "button", class: "primary", onclick: openAdd }, "+ Add paper"),
-        h("button", { type: "button", onclick: openApiKeys }, "API keys"),
-        h("button", { type: "button", onclick: openCreds }, "Git credentials"),
-        h("button", { type: "button", onclick: openDoctor }, "System check"))));
+        h("button", { type: "button", class: "primary", onclick: openAdd }, "+ Add paper")),
+      h("div", { class: "home-setup" },
+        h("button", { type: "button", class: "ghost small", onclick: openApiKeys }, "Voice service keys"),
+        h("button", { type: "button", class: "ghost small", onclick: openCreds }, "Overleaf & GitHub accounts"),
+        h("button", { type: "button", class: "ghost small", onclick: openDoctor }, "Setup check"))));
   }
 }
 
@@ -252,17 +253,22 @@ wireProjectSettings();
 wirePalette();
 
 const hasPaper = () => !!S.paper && S.paper !== DEV;
+// Friendly platform-aware shortcut hints for static controls
+if ($("#cx-btn")) $("#cx-btn").title = "Save & update PDF (" + modLabel("Mod+S") + ")";
+if ($("#src-outline")) $("#src-outline").title = "Document outline (" + modLabel("Mod+Shift+O") + ")";
+if ($("#src-pdf")) $("#src-pdf").title = "Show this line in the PDF (" + modLabel("Mod+Enter") + ")";
+if ($("#src-say-note")) $("#src-say-note").placeholder = "What should the assistant do with it? (" + modLabel("Mod+Enter") + " sends)";
 registerPalette([
-  { id: "compile", group: "Paper", label: "Save & compile", shortcut: "Mod+S", when: hasPaper, run: () => $("#cx-btn")?.click() },
-  { id: "pull", group: "Paper", label: "Pull from remote", when: () => { const p = current(); return !!p && p.mode !== "local"; }, run: () => syncPaper("pull") },
-  { id: "push", group: "Paper", label: "Push to remote", when: () => { const p = current(); return !!p && p.mode !== "local" && !!p.cloned; }, run: () => syncPaper("push") },
-  { id: "git", group: "Paper", label: "Git status, diffs & shelves", when: hasPaper, run: openGitDrawer },
-  { id: "sync-mode", group: "Paper", label: "Interactive sync mode…", when: () => { const p = current(); return !!p && p.mode !== "local" && !!p.cloned; }, run: openSyncDialog },
-  { id: "refs", group: "Paper", label: "References & citation health", when: hasPaper, run: () => openRefs("bib") },
-  { id: "search", group: "Paper", label: "Search across project files", shortcut: "Mod+Shift+F", when: hasPaper, run: openProjectSearch },
-  { id: "outline", group: "Paper", label: "LaTeX document outline", shortcut: "Mod+Shift+O", when: hasPaper, run: openOutline },
-  { id: "pset", group: "Paper", label: "Project settings…", when: hasPaper, run: () => { const p = current(); if (p) openProjectSettings(p); } },
-  { id: "arch", group: "Paper", label: "Previous conversations…", when: hasPaper, run: () => { const p = current(); if (p) openChatArchives(p.id, paperTitle(p)); } },
+  { id: "compile", group: "Paper", label: "Recompile", shortcut: "Mod+S", when: hasPaper, run: () => $("#cx-btn")?.click() },
+  { id: "pull", group: "Paper", label: "Get updates", when: () => { const p = current(); return !!p && p.mode !== "local"; }, run: () => syncPaper("pull") },
+  { id: "push", group: "Paper", label: "Send updates", when: () => { const p = current(); return !!p && p.mode !== "local" && !!p.cloned; }, run: () => syncPaper("push") },
+  { id: "git", group: "Paper", label: "History (changes, saved versions & drafts)", when: hasPaper, run: openGitDrawer },
+  { id: "sync-mode", group: "Paper", label: "Auto-sync…", when: () => { const p = current(); return !!p && p.mode !== "local" && !!p.cloned; }, run: openSyncDialog },
+  { id: "refs", group: "Paper", label: "Bibliography & citation health", when: hasPaper, run: () => openRefs("bib") },
+  { id: "search", group: "Paper", label: "Find in paper", shortcut: "Mod+Shift+F", when: hasPaper, run: openProjectSearch },
+  { id: "outline", group: "Paper", label: "Document outline", shortcut: "Mod+Shift+O", when: hasPaper, run: openOutline },
+  { id: "pset", group: "Paper", label: "Paper settings…", when: hasPaper, run: () => { const p = current(); if (p) openProjectSettings(p); } },
+  { id: "arch", group: "Paper", label: "Past chats…", when: hasPaper, run: () => { const p = current(); if (p) openChatArchives(p.id, paperTitle(p)); } },
   { id: "add", group: "Workspace", label: "Add paper…", run: openAdd },
   { id: "side", group: "Workspace", label: "Toggle sidebar", shortcut: "Alt+S", run: toggleSide },
   { id: "layout", group: "Workspace", label: "Arrange panels", shortcut: "Alt+A", when: hasPaper, run: () => $("#layout-btn")?.click() },
@@ -270,18 +276,18 @@ registerPalette([
   { id: "max-pdf", group: "Workspace", label: "Maximize / restore PDF", when: hasPaper, run: () => maximizePane("pdf") },
   { id: "max-latex", group: "Workspace", label: "Maximize / restore LaTeX", when: hasPaper, run: () => maximizePane("latex") },
   { id: "voice", group: "Workspace", label: "Toggle Voice mode", shortcut: "Alt+V", when: hasPaper, run: () => $("#c-voice-btn")?.click() },
-  { id: "keys", group: "Settings", label: "API keys…", run: openApiKeys },
-  { id: "creds", group: "Settings", label: "Git credentials…", run: openCreds },
-  { id: "doctor", group: "Settings", label: "System check…", run: openDoctor },
+  { id: "keys", group: "Settings", label: "Voice service keys…", run: openApiKeys },
+  { id: "creds", group: "Settings", label: "Overleaf & GitHub accounts…", run: openCreds },
+  { id: "doctor", group: "Settings", label: "Setup check…", run: openDoctor },
   { id: "shortcuts", group: "Settings", label: "Keyboard shortcuts", shortcut: "?", run: openShortcuts },
   ...getThemes().map((t) => ({ id: "theme:" + t.id, group: "Theme", label: "Theme: " + t.label, run: () => setTheme(t.id) })),
 ], [
-  { keys: "Mod+K", label: "Open command palette" },
+  { keys: "Mod+K", label: "Open quick jump" },
   { keys: "?", label: "Show keyboard shortcuts" },
-  { keys: "Mod+S", label: "Save and compile active paper" },
-  { keys: "Mod+Shift+F", label: "Search across project files" },
-  { keys: "Mod+Shift+O", label: "Open LaTeX document outline" },
-  { keys: "Mod+Enter", label: "Show current source line in PDF" },
+  { keys: "Mod+S", label: "Save and update PDF" },
+  { keys: "Mod+Shift+F", label: "Find in paper" },
+  { keys: "Mod+Shift+O", label: "Open document outline" },
+  { keys: "Mod+Enter", label: "Show current line in PDF" },
   { keys: "Alt+S", label: "Toggle papers sidebar" },
   { keys: "Alt+A", label: "Arrange workspace panels" },
   { keys: "Alt+V", label: "Toggle Voice mode" },
@@ -303,7 +309,7 @@ $("#s-filter").addEventListener("input", () => {
 const retryBtn = $("#conn-retry");
 if (retryBtn) retryBtn.onclick = () => { failCount = 0; refresh(); };
 window.addEventListener("online", () => { failCount = 0; setConnBanner(false); refresh(); });
-window.addEventListener("offline", () => { setConnBanner(true, "You are offline."); });
+window.addEventListener("offline", () => { setConnBanner(true, "You are offline. Reconnecting when back online…"); });
 
 // Toolbar buttons inside #srcv
 const srcSearch = $("#src-search");

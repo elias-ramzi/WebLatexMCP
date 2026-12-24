@@ -40,6 +40,76 @@ export const chat = {
 
 const VIEW = { stepsOpen: sideStore("steps-open") === true };
 
+// ---- plain-English tool labels (internal branching stays on canonical tool names)
+/** @type {Record<string, [string, string, string]>} [label, active, plural] */
+const TOOL_LABEL = {
+  edit_file: ["Edited file", "Editing", "Edited files"],
+  Edit: ["Edited file", "Editing", "Edited files"],
+  MultiEdit: ["Edited file", "Editing", "Edited files"],
+  NotebookEdit: ["Edited notebook", "Editing", "Edited notebooks"],
+  write_file: ["Updated file", "Updating", "Updated files"],
+  Write: ["Updated file", "Updating", "Updated files"],
+  delete_file: ["Deleted file", "Deleting", "Deleted files"],
+  read_file: ["Read file", "Reading", "Read files"],
+  Read: ["Read file", "Reading", "Read files"],
+  search_files: ["Searched paper", "Searching", "Searched paper"],
+  Grep: ["Searched paper", "Searching", "Searched paper"],
+  Glob: ["Listed files", "Listing files", "Listed files"],
+  list_files: ["Listed files", "Listing files", "Listed files"],
+  compile: ["Updated PDF", "Updating PDF", "Updated PDF"],
+  project_sync: ["Synced with Overleaf", "Syncing with Overleaf", "Synced with Overleaf"],
+  push: ["Sent to Overleaf", "Sending to Overleaf", "Sent to Overleaf"],
+  commit: ["Saved version", "Saving version", "Saved versions"],
+  revert: ["Undid version", "Undoing version", "Undid versions"],
+  reset_to_remote: ["Restored Overleaf version", "Restoring Overleaf version", "Restored Overleaf version"],
+  discard: ["Discarded changes", "Discarding changes", "Discarded changes"],
+  status: ["Checked status", "Checking status", "Checked status"],
+  diff: ["Reviewed changes", "Reviewing changes", "Reviewed changes"],
+  log: ["Checked history", "Checking history", "Checked history"],
+  shelve: ["Set draft aside", "Setting draft aside", "Set drafts aside"],
+  unshelve: ["Restored draft", "Restoring draft", "Restored drafts"],
+  add_asset: ["Added figure/file", "Adding figure/file", "Added figures/files"],
+  search_references: ["Searched references", "Searching references", "Searched references"],
+  search_arxiv: ["Searched references", "Searching references", "Searched references"],
+  verify_citations: ["Checked citations", "Checking citations", "Checked citations"],
+  list_references: ["Listed references", "Listing references", "Listed references"],
+  add_citation: ["Added citation", "Adding citation", "Added citations"],
+  render_pages: ["Checked PDF", "Checking PDF", "Checked PDF"],
+  extract_text: ["Checked PDF", "Checking PDF", "Checked PDF"],
+  pdf_geometry: ["Checked PDF", "Checking PDF", "Checked PDF"],
+  list_comments: ["Reviewed comments", "Reviewing comments", "Reviewed comments"],
+  resolve_comments: ["Reviewed comments", "Reviewing comments", "Reviewed comments"],
+  Bash: ["Ran a check", "Running a check", "Ran checks"],
+  WebFetch: ["Checked web source", "Checking web source", "Checked web sources"],
+  WebSearch: ["Checked web source", "Checking web source", "Checked web sources"],
+  set_rewrite_mode: ["Changed editing style", "Changing editing style", "Changed editing style"],
+  set_compile_defaults: ["Changed PDF settings", "Changing PDF settings", "Changed PDF settings"],
+  register_project: ["Added paper", "Adding paper", "Added papers"],
+  unregister_project: ["Removed paper", "Removing paper", "Removed papers"],
+  list_projects: ["Listed papers", "Listing papers", "Listed papers"],
+  server_info: ["Checked setup", "Checking setup", "Checked setup"],
+};
+
+/** @param {string} name @param {"label" | "active" | "plural"} [form] */
+function friendlyTool(name, form = "label") {
+  const entry = name && Object.hasOwn(TOOL_LABEL, name) ? TOOL_LABEL[name] : null;
+  if (!entry) return name ? name.replace(/[_-]+/g, " ") : "Action";
+  return form === "active" ? entry[1] : form === "plural" ? entry[2] : entry[0];
+}
+
+/** @param {string} name @param {string} [summary] */
+function activeToolPhrase(name, summary) {
+  const active = friendlyTool(name, "active");
+  const isTargetVerb = active === "Editing" || active === "Updating" || active === "Deleting" ||
+    active === "Reading" || active === "Searching";
+  if (isTargetVerb) {
+    const clean = (summary || "").trim();
+    if (clean && !clean.includes("\n") && clean.length <= 60) return active + " " + clean + "…";
+    return active + (active === "Searching" ? " paper…" : " file…");
+  }
+  return active + "…";
+}
+
 // ---- items
 function stepsGroup() {
   const log = $("#c-log"), last = log.lastElementChild;
@@ -54,9 +124,18 @@ function stepsGroup() {
 }
 /** @param {any} g */
 function stepsLabel(g) {
-  const names = [...g.names].map(([n, c]) => (c > 1 ? n + " ×" + c : n)).join(", ");
-  g.sum.textContent = g.n + (g.n === 1 ? " step" : " steps") + (names ? " · " + names : "") +
-    (g.errors ? " · " + g.errors + " failed" : "");
+  /** @type {Map<string, { label: string, plural: string, count: number }>} */
+  const grouped = new Map();
+  for (const [n, c] of g.names) {
+    const label = friendlyTool(n, "label");
+    const plural = friendlyTool(n, "plural");
+    const prev = grouped.get(label);
+    if (prev) prev.count += c;
+    else grouped.set(label, { label, plural, count: c });
+  }
+  const names = [...grouped.values()].map((x) => (x.count > 1 ? x.plural : x.label)).join(" · ");
+  const issueText = g.errors ? " (" + g.errors + (g.errors === 1 ? " issue)" : " issues)") : "";
+  g.sum.textContent = (names || "Working notes") + issueText;
 }
 function closeSteps() {
   const last = $("#c-log").lastElementChild;
@@ -80,12 +159,15 @@ function answerActs(it) {
     onclick: () => copyWithTick(copy, it.text, "The answer") });
   copy.innerHTML = COPY_SVG;  // constant SVG
   const exact = it.t ? new Date(it.t).toLocaleString() : "";
-  const who = [
-    it.agent ? agentLabel(it.agent) : "",
-    it.model ? modelLabel(it.model) : "",
-  ].filter(Boolean).join(" · ");
+  const assistantName = it.agent ? agentLabel(it.agent) : "";
+  const friendlyModel = it.model ? modelLabel(it.model) : "";
+  const modelTip = friendlyModel
+    ? (it.model && it.model !== friendlyModel ? friendlyModel + " (" + it.model + ")" : friendlyModel)
+    : "";
+  const tip = [assistantName, modelTip].filter(Boolean).join(" · ");
+  const shown = assistantName || friendlyModel;
   return h("div", { class: "m-acts" }, copy,
-    who ? h("span", { class: "ago", title: who }, who) : null,
+    shown ? h("span", { class: "ago", title: tip }, shown) : null,
     it.t ? h("span", { class: "ago", "data-t": it.t, title: exact }, ago(it.t)) : null);
 }
 /** Put text into the message box ready to edit and send. @param {string} text */
@@ -190,26 +272,44 @@ function addItem(it) {
     log.append(el);
     log.append(answerActs(it));
   } else if (it.k === "thinking") {
-    log.append(h("details", { class: "m-think" }, h("summary", {}, "Thinking"),
+    log.append(h("details", { class: "m-think" }, h("summary", {}, "Working notes"),
       h("div", { class: "tbody" }, h("pre", {}, it.text))));
   } else if (it.k === "tool") {
-    const dur = typeof it.durationMs === "number"
-      ? h("span", { class: "tsum", style: "flex:none" }, fmtDuration(it.durationMs)) : null;
+    const showDur = typeof it.durationMs === "number" && it.durationMs >= 1000;
+    const dur = showDur ? h("span", { class: "tsum", style: "flex:none" }, fmtDuration(it.durationMs)) : null;
     const state = h("span", { class: "tstate run" }, "…");
-    const body = h("div", { class: "tbody" }, toolInput(it));
+    const tname = h("span", { class: "tname" }, activeToolPhrase(it.name, it.name === "Bash" ? "" : it.summary));
+    const headSum = it.name === "Bash"
+      ? (it.input && it.input.description ? String(it.input.description) : "")
+      : (it.summary || "");
+    const advDur = h("div", { class: "lbl", hidden: typeof it.durationMs !== "number" },
+      typeof it.durationMs === "number" ? "Duration: " + fmtDuration(it.durationMs) : "");
+    const adv = buildAdvSection(it, typeof it.durationMs === "number" ? it.durationMs : undefined, advDur);
+    const primary = toolPrimaryView(it);
+    const body = h("div", { class: "tbody" }, ...primary, adv);
     const el = h("details", { class: "m-tool" },
-      h("summary", {}, h("span", { class: "tname" }, it.name), h("span", { class: "tsum" }, it.summary), dur, state), body);
-    if (it.id) chat.tools.set(it.id, { el, state, body, dur, it });
+      h("summary", {}, tname, h("span", { class: "tsum" }, headSum), dur, state), body);
+    if (it.id) chat.tools.set(it.id, { el, tname, state, body, dur, advDur, it });
     log.append(el);
   } else if (it.k === "result") {
     const t = chat.tools.get(it.id);
     if (!t) return;
     t.done = true;
+    if (t.tname && t.it?.name) t.tname.textContent = friendlyTool(t.it.name);
     if (typeof it.durationMs === "number") {
-      if (t.dur) t.dur.textContent = fmtDuration(it.durationMs);
-      else {
-        t.dur = h("span", { class: "tsum", style: "flex:none" }, fmtDuration(it.durationMs));
-        t.state.before(t.dur);
+      if (t.advDur) {
+        t.advDur.textContent = "Duration: " + fmtDuration(it.durationMs);
+        t.advDur.hidden = false;
+      }
+      if (it.durationMs >= 1000) {
+        if (t.dur) t.dur.textContent = fmtDuration(it.durationMs);
+        else {
+          t.dur = h("span", { class: "tsum", style: "flex:none" }, fmtDuration(it.durationMs));
+          t.state.before(t.dur);
+        }
+      } else if (t.dur) {
+        t.dur.remove();
+        t.dur = null;
       }
     }
     if (t.plan) {
@@ -225,9 +325,12 @@ function addItem(it) {
     t.state.className = "tstate " + (it.error ? "bad" : "ok");
     const g = t.el.closest(".m-steps");
     if (it.error && g && !t.it?.parentToolUseId) { g._g.errors++; stepsLabel(g._g); }
-    t.state.textContent = it.error ? "✗ error" : "✓";
-    t.body.append(h("div", { class: "lbl" }, it.error ? "Error" : "Result"),
-      h("pre", { class: it.error ? "err" : "" }, it.text ? linkNodes(it.text) : "(no output)"));
+    t.state.textContent = it.error ? "✗ issue" : "✓";
+    const resultNodes = [h("div", { class: "lbl" }, it.error ? "Issue" : "Result"),
+      h("pre", { class: it.error ? "err" : "" }, it.text ? linkNodes(it.text) : "(no output)")];
+    const advEl = t.body.querySelector(":scope > details.adv-section");
+    if (advEl) advEl.before(...resultNodes);
+    else t.body.append(...resultNodes);
   } else if (it.k === "cmd") {
     log.append(h("div", { class: "m-cmd" }, it.text));
   } else if (it.k === "note") {
@@ -316,9 +419,8 @@ function renderUnifiedDiff(pre, a, b, cm) {
   for (const group of hunks) {
     const first = group[0], last = group[group.length - 1];
     const startA = Math.max(0, first.sA - CTX), endA = Math.min(aLines.length, last.eA + CTX);
-    const startB = Math.max(0, first.sB - CTX), endB = Math.min(bLines.length, last.eB + CTX);
-    pre.append(h("span", { class: "hunk" },
-      "@@ -" + (startA + 1) + "," + (endA - startA) + " +" + (startB + 1) + "," + (endB - startB) + " @@\n"));
+    const startB = Math.max(0, first.sB - CTX);
+    pre.append(h("span", { class: "hunk" }, "Line " + (startB + 1) + "\n"));
     let posA = startA;
     for (const r of group) {
       while (posA < r.sA) {
@@ -355,48 +457,64 @@ function diffLines(pre, oldS, newS) {
   });
 }
 
-/** What a call was asked to do, readable: a command, a diff, a file. @param {any} it */
-function toolInput(it) {
+/** Primary human-readable input view for a tool card or permission card (diffs/content only). @param {any} it */
+function toolPrimaryView(it) {
   const inp = it.input || {};
-  if (it.name === "Bash" && inp.command) {
-    return [inp.description ? h("div", { class: "lbl" }, inp.description) : null,
-      h("pre", {}, linkNodes("$ " + inp.command))];
-  }
   if ((it.name === "Edit" || it.name === "MultiEdit") && (inp.old_string != null || inp.edits)) {
     const pre = h("pre", {});
     const edits = Array.isArray(inp.edits) ? inp.edits : [{ old_string: inp.old_string, new_string: inp.new_string }];
     for (const e of edits) diffLines(pre, e.old_string, e.new_string);
-    return [h("div", { class: "lbl" }, inp.file_path || ""), pre];
+    return [inp.file_path ? h("div", { class: "lbl" }, inp.file_path) : null, pre].filter(Boolean);
   }
   if (it.name === "edit_file" && Array.isArray(inp.edits)) {
     const pre = h("pre", {});
     for (const e of inp.edits) {
       if (!e || typeof e !== "object") continue;
-      if (e.startLine != null) pre.append(h("span", {}, "lines " + e.startLine + "–" + e.endLine + ":\n"));
+      if (e.startLine != null) pre.append(h("span", { class: "hunk" }, "Line " + e.startLine + (e.endLine != null && e.endLine !== e.startLine ? "–" + e.endLine : "") + "\n"));
       diffLines(pre, e.oldString ?? "", e.newString);
     }
-    return [h("div", { class: "lbl" }, inp.path || ""), pre];
+    return [inp.path ? h("div", { class: "lbl" }, inp.path) : null, pre].filter(Boolean);
   }
   if ((it.name === "Write" || it.name === "write_file") && inp.content != null) {
     return [h("div", { class: "lbl" }, inp.file_path || inp.path || ""), h("pre", {}, String(inp.content))];
   }
-  const keys = Object.keys(inp);
-  if (!keys.length) return [];
-  return [h("pre", {}, keys.map((k) => k + ": " + (typeof inp[k] === "string" ? inp[k] : JSON.stringify(inp[k])))
-    .join("\n"))];
+  if (it.name === "Bash" && inp.description) {
+    return [h("div", { class: "lbl" }, inp.description)];
+  }
+  if (it.name === "WebFetch") {
+    return [inp.url ? h("div", { class: "path" }, String(inp.url)) : null,
+      inp.prompt ? h("div", { class: "desc" }, String(inp.prompt)) : null].filter(Boolean);
+  }
+  return [];
+}
+
+/** Technical details tucked under a collapsed "Show details" section. @param {any} it @param {number} [durationMs] @param {any} [durEl] */
+function buildAdvSection(it, durationMs, durEl) {
+  const inp = it.input || {};
+  /** @type {any[]} */
+  const kids = [h("div", { class: "lbl" }, "Tool: " + String(it.name || ""))];
+  if (durEl) kids.push(durEl);
+  else if (typeof durationMs === "number") kids.push(h("div", { class: "lbl" }, "Duration: " + fmtDuration(durationMs)));
+  if (it.name === "Bash" && inp.command) {
+    kids.push(h("pre", {}, linkNodes("$ " + inp.command)));
+  } else if (Object.keys(inp).length) {
+    kids.push(h("pre", {}, JSON.stringify(inp, null, 2)));
+  }
+  return h("details", { class: "adv-section" }, h("summary", {}, "Show details"), ...kids);
 }
 
 // ---- the cards: Claude's questions, its plan, and the calls it asks to make
 const ASK_VERB = {
-  Bash: "run a command", Edit: "edit a file", MultiEdit: "edit a file", Write: "write a file",
-  NotebookEdit: "edit a notebook", WebFetch: "fetch a page", WebSearch: "search the web", Read: "read a file",
-  Glob: "list files", Grep: "search files",
-  write_file: "write a file", edit_file: "edit a file", delete_file: "delete a file", add_asset: "add an asset",
-  compile: "compile the paper", commit: "commit changes", push: "push to remote", discard: "discard changes",
-  revert: "revert a commit", reset_to_remote: "reset to remote", project_sync: "sync with remote",
-  add_citation: "add a citation", shelve: "shelve changes", unshelve: "unshelve changes",
-  set_rewrite_mode: "change rewrite mode", set_compile_defaults: "change compile defaults",
-  register_project: "register a project", unregister_project: "unregister a project",
+  Bash: "run a system command", Edit: "edit a file", MultiEdit: "edit a file", Write: "update a file",
+  NotebookEdit: "edit a notebook", WebFetch: "check a web page", WebSearch: "search the web", Read: "read a file",
+  Glob: "list files", Grep: "search your paper",
+  read_file: "read a file", search_files: "search your paper", list_files: "list files",
+  write_file: "update a file", edit_file: "edit a file", delete_file: "delete a file", add_asset: "add a figure or file",
+  compile: "update the PDF", commit: "save a version", push: "upload to Overleaf", discard: "discard uncommitted changes",
+  revert: "undo a version", reset_to_remote: "restore the Overleaf version", project_sync: "sync with Overleaf",
+  add_citation: "add a citation", shelve: "set changes aside", unshelve: "restore set-aside changes",
+  set_rewrite_mode: "change editing style", set_compile_defaults: "change PDF build settings",
+  register_project: "add a paper", unregister_project: "remove a paper",
 };
 
 /** @param {string} id @param {any} body @returns {Promise<void>} */
@@ -440,8 +558,10 @@ function askQuestions(a, more) {
   const nextArrow = h("button", { type: "button", class: "ghost ico", "aria-label": "Next question",
     title: "Next question", onclick: () => go(cur + 1) }, "›");
   const nav = h("span", { class: "qnav", hidden: !steps }, prev, count, nextArrow);
+  const isMac = typeof navigator !== "undefined" &&
+    /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || "");
   const main = h("button", { type: "button", class: "primary" }, h("span", { class: "lbl" }),
-    h("kbd", {}, "Ctrl", h("span", {}, "⏎")));
+    isMac ? h("kbd", {}, "⌘", h("span", {}, "⏎")) : h("kbd", {}, "Ctrl", h("span", {}, "⏎")));
   const skip = h("button", { type: "button", class: "skip", title: "Answer none of them: " + agentLabel(curAgent(chat.last)) + " goes on",
     onclick: () => sendAnswer(a.id, { decision: "deny" }) }, "Skip");
   const left = h("span", { class: "qleft" });
@@ -533,8 +653,8 @@ function askQuestions(a, more) {
   };
 }
 
-const PLAN_MODES = [["acceptEdits", "Approve, accept edits"], ["default", "Approve, ask before edits"],
-  ["auto", "Approve, auto mode"]];
+const PLAN_MODES = [["acceptEdits", "Approve & apply edits"], ["default", "Approve (ask before each edit)"],
+  ["auto", "Approve & continue automatically"]];
 /** @param {any} a @param {any} more */
 function planCard(a, more) {
   const body = h("div", { class: "m-text plan-md" });
@@ -561,15 +681,25 @@ function inputLooksClipped(v, depth = 0) {
 /** @param {any} a @param {any} more */
 function permCard(a, more) {
   const inp = a.input || {};
-  const verb = ASK_VERB[/** @type {keyof typeof ASK_VERB} */ (a.tool)] || "use " + a.tool;
-  const renderDetails = (/** @type {any} */ inputObj) =>
-    a.tool === "Bash" || a.tool === "Edit" || a.tool === "MultiEdit" || a.tool === "Write" ||
-    a.tool === "edit_file" || a.tool === "write_file"
-      ? toolInput({ name: a.tool, input: inputObj })
-      : a.tool === "WebFetch"
-        ? [h("div", { class: "path" }, String(inputObj.url || "")), inputObj.prompt ? h("div", { class: "desc" }, String(inputObj.prompt)) : null]
-        : toolInput({ name: a.tool, input: inputObj });
-  const detailsWrap = h("div", { class: "perm-details" }, ...renderDetails(inp).filter(Boolean));
+  const verb = Object.hasOwn(ASK_VERB, a.tool) ? ASK_VERB[/** @type {keyof typeof ASK_VERB} */ (a.tool)] : "make a change";
+  const always = a.always && a.always.length ? a.always.join(", ") : "";
+  const renderPrimary = (/** @type {any} */ inputObj) =>
+    toolPrimaryView({ name: a.tool, input: inputObj });
+  const renderAdv = (/** @type {any} */ inputObj) => {
+    /** @type {any[]} */
+    const kids = [h("div", { class: "lbl" }, h("span", { class: "tool" }, a.tool))];
+    if (a.blockedPath) kids.push(h("div", { class: "path" }, "Path: " + a.blockedPath));
+    if (always) kids.push(h("div", { class: "lbl" }, "Always allow rule: " + always));
+    if (a.tool === "Bash" && inputObj.command) {
+      kids.push(h("pre", {}, linkNodes("$ " + inputObj.command)));
+    } else if (Object.keys(inputObj || {}).length) {
+      kids.push(h("pre", {}, JSON.stringify(inputObj, null, 2)));
+    }
+    return kids;
+  };
+  const primaryWrap = h("div", { class: "perm-details" }, ...renderPrimary(inp));
+  const advBody = h("div", { class: "perm-adv-body" }, ...renderAdv(inp));
+  const adv = h("details", { class: "adv-section" }, h("summary", {}, "Show details"), advBody);
   const fullBtn = inputLooksClipped(inp) && a.id && chat.paper
     ? h("button", { type: "button", class: "ghost small", onclick: async () => {
         fullBtn.disabled = true;
@@ -578,14 +708,15 @@ function permCard(a, more) {
           const res = await api("GET", "/api/chat/ask-full?paper=" + encodeURIComponent(String(chat.paper)) +
             "&id=" + encodeURIComponent(String(a.id)));
           const fullInp = res && typeof res === "object" && "input" in res ? res.input : res;
-          detailsWrap.replaceChildren(...renderDetails(fullInp || {}).filter(Boolean));
+          primaryWrap.replaceChildren(...renderPrimary(fullInp || {}));
+          advBody.replaceChildren(...renderAdv(fullInp || {}));
           fullBtn.remove();
         } catch (e) {
           flash(/** @type {Error} */ (e).message, 6000);
           fullBtn.disabled = false;
-          fullBtn.textContent = "Show full input";
+          fullBtn.textContent = "Show full text";
         }
-      } }, "Show full input")
+      } }, "Show full text")
     : null;
   const text = h("textarea", { placeholder: "Tell " + agentLabel(curAgent(chat.last)) + " what to do instead (optional)", "aria-label": "What to do instead" });
   const deny = h("div", { hidden: true }, text);
@@ -594,20 +725,18 @@ function permCard(a, more) {
     e.preventDefault();
     sendAnswer(a.id, { decision: "deny", message: text.value.trim() || undefined });
   });
-  const always = a.always && a.always.length ? a.always.join(", ") : "";
-  return [h("div", { class: "ah" }, agentLabel(curAgent(chat.last)) + " wants to " + verb, h("span", { class: "tool" }, a.tool), more),
+  return [h("div", { class: "ah" }, agentLabel(curAgent(chat.last)) + " wants to " + verb, more),
     a.reason ? h("div", { class: "desc" }, a.reason) : null,
-    a.blockedPath ? h("div", { class: "path" }, "Outside the allowed folders: " + a.blockedPath) : null,
-    detailsWrap, fullBtn, deny,
+    a.blockedPath ? h("div", { class: "path" }, "Outside this paper's allowed folder") : null,
+    primaryWrap.childNodes.length ? primaryWrap : null, fullBtn, adv, deny,
     h("div", { class: "btns" },
       h("button", { type: "button", class: "primary", onclick: () => sendAnswer(a.id, { decision: "allow" }) }, "Allow"),
-      always ? h("button", { type: "button", title: "And allow from now on: " + always,
+      always ? h("button", { type: "button", title: "Approve and remember this choice",
         onclick: () => sendAnswer(a.id, { decision: "always" }) }, "Allow, and don't ask again") : null,
       h("button", { type: "button", class: "danger", onclick: (/** @type {any} */ e) => {
-        if (deny.hidden) { deny.hidden = false; text.focus(); e.target.textContent = "Deny"; return; }
+        if (deny.hidden) { deny.hidden = false; text.focus(); e.target.textContent = "Decline"; return; }
         sendAnswer(a.id, { decision: "deny", message: text.value.trim() || undefined });
-      } }, "Deny…"),
-      always ? h("span", { class: "small" }, "don't ask again: " + always) : null)];
+      } }, "Decline…"))];
 }
 
 /** The card is the conversation's last item. @param {any} r */
@@ -698,7 +827,7 @@ function renderLive() {
   } else {
     if (!thinkEl) {
       thinkEl = h("details", { class: "m-think live" },
-        h("summary", {}, "Thinking…"),
+        h("summary", {}, "Working notes…"),
         h("div", { class: "tbody" }, h("pre", {})));
       log.append(thinkEl);
     }
@@ -925,7 +1054,7 @@ export async function pollChat(first) {
   } catch (e) {
     if (gen === chat.gen && !chat.streamActive) {
       chat.pollBackoff = true;
-      $("#c-badge").className = "badge bad"; $("#c-badge").textContent = "unreachable";
+      $("#c-badge").className = "badge bad"; $("#c-badge").textContent = "Offline — reconnecting";
       chat.timer = setTimeout(() => pollChat(), 4000);
     }
     return;
@@ -960,7 +1089,7 @@ document.addEventListener("visibilitychange", () => {
 /** The agents /api/state offers: id → { ok, label, models, efforts?, error? }. */
 function agentsInfo() { return (S.state && S.state.agents) || {}; }
 /** The label of an agent id, as the page names it. @param {string | undefined} id */
-function agentLabel(id) { return (id && agentsInfo()[id] && agentsInfo()[id].label) || id || "Agent"; }
+function agentLabel(id) { return (id && agentsInfo()[id] && agentsInfo()[id].label) || id || "Assistant"; }
 /** The id of the agent this paper chats through now. @param {any} r */
 function curAgent(r) { return (r && r.agent) || "antigravity"; }
 
@@ -980,11 +1109,10 @@ function showIntro(r) {
     ? h("div", { class: "err", id: "c-sdk" }, h("span", {}, "The " + agentLabel(curAgent(r)) + " chat is off: " + a.error)) : null;
   const skillsEl = h("div", { class: "home-skills", hidden: true });
   $("#c-log").append(h("div", { class: "home" }, h("h2", {}, p.title || p.id),
-    h("p", {}, agentLabel(curAgent(r)) + " works on this paper with the web-latex-mcp tools; the PDF " +
-      "beside the chat reloads on each compile. Try:"),
-    h("ul", {}, h("li", {}, "“Compile and tell me what the warnings mean”"),
+    h("p", {}, "Ask " + agentLabel(curAgent(r)) + " to edit, check, or update your paper. The PDF updates beside the chat."),
+    h("ul", {}, h("li", {}, "“Update the PDF and tell me what the warnings mean”"),
       h("li", {}, "“Tighten the abstract to 150 words”"),
-      h("li", {}, "Pick a skill below, or type ", h("code", {}, "/"), " for all skills and commands")),
+      h("li", {}, "Pick a quick action below, or type ", h("code", {}, "/"), " for quick actions")),
     skillsEl,
     off));
   void loadCommands().then((all) => {
@@ -993,21 +1121,20 @@ function showIntro(r) {
     if (!skills.length) return;
     skillsEl.hidden = false;
     skillsEl.replaceChildren(
-      h("div", { class: "home-skills-lbl" }, "Skills"),
+      h("div", { class: "home-skills-lbl" }, "Quick actions"),
       h("div", { class: "home-skills-grid" }, ...skills.map((s) =>
         h("button", {
           type: "button",
           class: "skill-chip",
           title: "/" + s.name + (s.description ? " — " + s.description : ""),
           onclick: () => pickCommand(s),
-        }, h("span", { class: "skill-chip-name" }, skillLabel(s.name)),
-          h("span", { class: "skill-chip-cmd" }, "/" + s.name)))),
+        }, h("span", { class: "skill-chip-name" }, skillLabel(s.name))))),
     );
   });
 }
 
-const STATUS = { off: ["idle", "idle"], idle: ["ok", "idle"], starting: ["busy", "starting"],
-  working: ["busy", "working"], waiting: ["warn", "waiting for you"] };
+const STATUS = { off: ["idle", "Ready"], idle: ["ok", "Ready"], starting: ["busy", "Connecting…"],
+  working: ["busy", "Working…"], waiting: ["warn", "Waiting for your reply"] };
 /** @param {any} r */
 function updateHead(r) {
   const [cls, text] = STATUS[/** @type {keyof typeof STATUS} */ (r.status)] || STATUS.off;
@@ -1040,9 +1167,16 @@ function renderStatus(r) {
   if (!chat.spin || now - chat.spinAt > chat.spinFor) nextSpin(now);
   const parts = [];
   if (r.busySince) parts.push(fmtElapsed(now - r.busySince));
-  parts.push(r.status === "starting" ? "Starting " + agentLabel(curAgent(r))
-    : r.activeTool ? (r.live ? "Writing" : "Working") + " · " + r.activeTool + "…"
-      : r.live ? "Writing" : chat.liveThinking ? "Thinking…" : "Working");
+  const active = r.activeTool ? (() => {
+    let sum = "";
+    for (const t of chat.tools.values()) {
+      if (!t.done && t.it?.name === r.activeTool && t.it.name !== "Bash" && t.it.summary) sum = String(t.it.summary);
+    }
+    return activeToolPhrase(r.activeTool, sum);
+  })() : "";
+  parts.push(r.status === "starting" ? "Connecting to " + agentLabel(curAgent(r)) + "…"
+    : active ? (r.live ? "Writing · " + active : active)
+      : r.live ? "Writing…" : chat.liveThinking ? "Working through notes…" : "Working…");
   $("#c-status-txt").textContent = parts.join("  ·  ");
 }
 
@@ -1051,11 +1185,11 @@ function updateBox(r) {
   const asks = r.asks || [], busy = r.status === "working" || r.status === "starting";
   const who = agentLabel(curAgent(r));
   const box = $("#c-input");
-  box.placeholder = asks.length ? (asks[0].kind === "plan" ? "Approve " + who + "'s plan above, or keep planning"
-    : "Answer " + who + " above first")
-    : busy ? who + " is working  ·  Enter: it reads it at its next step"
-      : r.status === "off" && !chat.offset ? "Ask " + who + " about this paper  ·  / for the commands"
-        : "Reply to " + who + "  ·  Enter sends, Shift+Enter new line, / commands";
+  box.placeholder = asks.length ? (asks[0].kind === "plan" ? "Approve " + who + "'s plan above, or request changes"
+    : "Reply to " + who + " above first")
+    : busy ? who + " is working  ·  Enter queues a follow-up"
+      : r.status === "off" && !chat.offset ? "Ask " + who + " about this paper  ·  / for quick actions"
+        : "Reply to " + who + "  ·  Enter sends, Shift+Enter new line, / for quick actions";
   box.setAttribute("aria-label", "Message to " + who);
 }
 
@@ -1075,15 +1209,15 @@ function renderQueue(r) {
   ul.replaceChildren(...q.map((/** @type {any} */ item) => {
     const text = typeof item === "string" ? item : String(item.text || "");
     const uuid = typeof item === "object" && item && typeof item.uuid === "string" ? item.uuid : null;
-    const editBtn = h("button", { type: "button", title: "Edit queued message", "aria-label": "Edit queued message",
+    const editBtn = h("button", { type: "button", title: "Edit follow-up", "aria-label": "Edit follow-up",
       onclick: () => {
         loadIntoInput(text);
         if (uuid) void removeQueued(uuid);
       } });
     editBtn.innerHTML = ICONS.pen;  // constant SVG
-    const removeBtn = uuid ? h("button", { type: "button", title: "Remove from queue", "aria-label": "Remove from queue",
+    const removeBtn = uuid ? h("button", { type: "button", title: "Remove follow-up", "aria-label": "Remove follow-up",
       onclick: () => { void removeQueued(uuid); } }, "×") : null;
-    return h("li", {}, h("span", { class: "q" }, "next step"),
+    return h("li", {}, h("span", { class: "q" }, "Up next"),
       h("span", { class: "txt", title: text }, text), editBtn, removeBtn);
   }));
 }
@@ -1117,8 +1251,7 @@ export async function chatSay(text, opts) {
 async function postText(text, working, viaVoice = false) {
   const isCmd = /^\/[\w:-]+(\s|$)/.test(text.trim());
   if (!isCmd) {
-    const who = agentLabel(curAgent(chat.last));
-    const pending = userBubble(text, working ? who + " reads it at its next step" : "", true, viaVoice);
+    const pending = userBubble(text, working ? "Follow-up sent next" : "", true, viaVoice);
     pending.classList.add("arrive");
     pending._t0 = performance.now();
     pending.addEventListener("animationend", () => pending.classList.remove("arrive"), { once: true });
@@ -1177,9 +1310,9 @@ export function updateSendBtn() {
   $("#c-log").setAttribute("aria-busy", String(!!r && r.status === "working"));
   const queues = !!r && r.status === "working";
   const who = agentLabel(curAgent(r));
-  b.title = stop ? "Interrupt: stops what " + who + " is doing"
-    : queues ? "Send (Enter): " + who + " reads it at its next step" : "Send (Enter)";
-  b.setAttribute("aria-label", stop ? "Interrupt" : "Send");
+  b.title = stop ? "Stop " + who
+    : queues ? "Send (Enter): follow-up sent next" : "Send (Enter)";
+  b.setAttribute("aria-label", stop ? "Stop " + who : "Send");
   const icon = stop ? "stop" : "enter";
   if (b.dataset.icon !== icon) { b.dataset.icon = icon; b.innerHTML = ICONS[icon]; }
 }
@@ -1236,10 +1369,10 @@ function renderPicker() {
   ul.replaceChildren(...(rows.length ? rows.map((c, i) => h("li", { class: i === chat.picker.sel ? "sel" : "",
     onmousedown: (/** @type {Event} */ e) => { e.preventDefault(); pickCommand(c); } },
   h("span", { class: "cmd" }, "/" + c.name + (c.argumentHint ? " " + c.argumentHint : "")),
-  c.kind === "skill" ? h("span", { class: "kind" }, "skill") : null,
+  c.kind === "skill" ? h("span", { class: "kind" }, "action") : null,
   h("span", { class: "desc", title: c.description || "" }, c.description || "")))
-    : [h("li", { class: "none" }, chat.commands && chat.commands.length ? "no matching skill or command" :
-      "No skills or commands available")]));
+    : [h("li", { class: "none" }, chat.commands && chat.commands.length ? "No matching quick action" :
+      "No quick actions available")]));
 }
 /** @param {any} c */
 function pickCommand(c) {
@@ -1359,10 +1492,10 @@ function hasEffort(r) {
 }
 const EFFORT_LABEL = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra", max: "Max" };
 const MODE_ROWS = [
-  ["auto", "Auto", "The agent handles the permission decisions", "auto mode"],
+  ["auto", "Auto", "Works without asking for approval", "auto mode"],
   ["default", "Manual", "Always ask before making changes", "manual mode"],
-  ["acceptEdits", "Accept edits", "Accept file edits; still ask for commands", "accept edits"],
-  ["plan", "Plan", "Make a plan before making changes", "plan mode"],
+  ["acceptEdits", "Accept edits", "Apply text edits automatically; ask for other actions", "accept edits"],
+  ["plan", "Plan", "Share a plan before making changes", "plan mode"],
 ];
 
 /** @param {any} patch @param {string} label */
@@ -1396,7 +1529,7 @@ export function openModelPop() {
   const rows = agentModels(r).map(([id, label, desc]) => ({ label, desc,
     on: id ? (curAgent(r) === "claude" ? cur.toLowerCase().includes(id) : cur === id) : !cur,
     go: () => setSetting({ model: id }, "Model: " + label + (r.status === "working" ? " (after this turn)" : "")) }));
-  if (hasEffort(r)) rows.push({ label: "Effort",
+  if (hasEffort(r)) rows.push({ label: "Depth",
     val: EFFORT_LABEL[/** @type {keyof typeof EFFORT_LABEL} */ (r.effort)] || "Default", sep: true,
     num: "", side: true, go: openEffortPanel });
   showPop("model", null, rows);
@@ -1407,22 +1540,22 @@ export function openAgentPop() {
   if (toggledOff("agent")) return;
   const r = chat.last || {};
   const cur = curAgent(r);
-  showPop("agent", "Agent", Object.entries(agentsInfo()).map(([id, a]) => ({
-    label: a.label || id, desc: a.ok ? (id === cur ? "chatting now" : undefined) : a.error,
+  showPop("agent", "Assistant", Object.entries(agentsInfo()).map(([id, a]) => ({
+    label: a.label || id, desc: a.ok ? (id === cur ? "active" : undefined) : a.error,
     on: id === cur,
     go: a.ok
       ? () => setSetting({ agent: id }, agentLabel(id) + (r.status === "working" ? " (after this turn)" : ""))
-      : () => { closePop(); flash(a.error || "That agent cannot run.", 7000); },
+      : () => { closePop(); flash(a.error || "That assistant cannot run.", 7000); },
   })));
 }
 function openEffortPanel() {
   const r = chat.last || {}, el = $("#c-pop2");
   /** @type {any[]} */
-  const kids = [h("div", { class: "ph" }, "Higher effort means more thorough answers, but takes longer and " +
+  const kids = [h("div", { class: "ph" }, "Higher depth means more thorough answers, but takes longer and " +
     "uses your limits faster.")];
   ["", ...(agentsInfo()[curAgent(r)]?.efforts || [])].forEach((e, i) => {
     kids.push(h("button", { type: "button", class: "row", role: "menuitemradio",
-      "aria-checked": String(e === (r.effort || "")), onclick: () => setSetting({ effort: e }, "Effort: " + (EFFORT_LABEL[/** @type {keyof typeof EFFORT_LABEL} */ (e)] || "default")) },
+      "aria-checked": String(e === (r.effort || "")), onclick: () => setSetting({ effort: e }, "Depth: " + (EFFORT_LABEL[/** @type {keyof typeof EFFORT_LABEL} */ (e)] || "default")) },
     h("span", { class: "what" }, e ? EFFORT_LABEL[/** @type {keyof typeof EFFORT_LABEL} */ (e)] : "Default",
       e === "medium" ? h("span", { class: "badge2" }, "Recommended") : null,
       e === "max" ? h("span", { class: "badge2 warn" }, "⚠ Uses your limits much faster") : null),
@@ -1461,14 +1594,15 @@ async function compactNow() {
 /** @param {any} r */
 function contextDetails(r) {
   const c = r.context;
-  if (!c) return "Context · Usage appears after a reply";
-  const used = fmtTokens(c.tokens) + (c.window > 0 ? " of " + fmtTokens(c.window) : "") + " tokens used";
-  return "Context · " + used + (r.costUsd ? " · $" + r.costUsd.toFixed(2) + " this run" : "");
+  if (!c) return "Conversation length · Updates after a reply";
+  const pct = c.window > 0 ? Math.min(100, Math.round(100 * c.tokens / c.window)) : null;
+  const used = pct !== null ? pct + "% full" : fmtTokens(c.tokens) + " used";
+  return "Conversation length · " + used + (r.costUsd ? " · $" + r.costUsd.toFixed(2) + " this run" : "");
 }
 /** @param {any} r */
 function showContextPop(r) {
-  showPop("context", contextDetails(r), r.canCompact ? [{ label: "Compact now", num: "",
-    desc: "Summarize earlier messages to free up context", disabled: !compactReady(r), go: compactNow }] : []);
+  showPop("context", contextDetails(r), r.canCompact ? [{ label: "Summarize earlier messages", num: "",
+    desc: "Shorten older history to keep the conversation focused", disabled: !compactReady(r), go: compactNow }] : []);
 }
 function openContextPop() {
   if (!toggledOff("context") && chat.last) showContextPop(chat.last);
@@ -1485,7 +1619,7 @@ function updatePills(r) {
   btn.hidden = false;
   const pct = c?.window > 0 ? Math.min(100, Math.round(100 * c.tokens / c.window)) : null;
   $("#c-ctx-gauge").hidden = pct === null;
-  $("#c-ctx-pct").textContent = pct !== null ? pct + "%" : c ? fmtTokens(c.tokens) : "Context";
+  $("#c-ctx-pct").textContent = pct !== null ? pct + "%" : c ? fmtTokens(c.tokens) : "Length";
   btn.title = contextDetails(r);
   btn.setAttribute("aria-label", btn.title);
   if (pct !== null) {

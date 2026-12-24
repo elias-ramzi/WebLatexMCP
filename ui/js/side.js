@@ -91,15 +91,15 @@ function paperCard(p, /** @type {string} */ kind, /** @type {string[]} */ words)
   });
   meta.push(h("span", { class: "sep" }, "·"), h("code", {}, p.id));
   return [h("div", { class: "hc-t" }, paperTitle(p)), h("div", { class: "hc-m" }, meta),
-    p.codeDir ? h("div", { class: "hc-l" }, "Code repo") : null,
+    p.codeDir ? h("div", { class: "hc-l" }, "Code folder") : null,
     p.codeDir ? h("div", { class: "hc-p" }, p.codeDir) : null,
-    p.gitUrl ? h("div", { class: "hc-l" }, "Remote") : null,
+    p.gitUrl ? h("div", { class: "hc-l" }, "Online link") : null,
     p.gitUrl ? h("div", { class: "hc-p" }, p.gitUrl) : null].filter(Boolean);
 }
 
-/** What a paper is, besides its Claude's state: a folder of this machine, or not there yet. @param {any} p */
+/** What a paper is, besides its assistant's state: a folder on this computer, or not downloaded yet. @param {any} p */
 function paperPlace(p) {
-  return p.mode === "local" ? (p.cloned ? "local folder" : "folder missing") : p.cloned ? null : "not cloned yet";
+  return p.mode === "local" ? (p.cloned ? "on this computer" : "folder missing") : p.cloned ? null : "not downloaded yet";
 }
 
 /** @param {any} p */
@@ -180,8 +180,11 @@ export function renderSide() {
     lb.hidden = !legacy || dismissed;
     if (!lb.hidden) {
       lb.replaceChildren(
-        h("div", { class: "small" }, "Legacy workspace found: ", h("code", {}, legacy)),
-        h("div", { class: "small" }, "Run ", h("code", {}, "web-latex-mcp migrate-workspace " + JSON.stringify(legacy))),
+        h("div", { class: "small" }, "Older library folder found"),
+        h("details", { class: "adv-section" },
+          h("summary", {}, "How to move it"),
+          h("div", { class: "small" }, "Folder: ", h("code", {}, legacy)),
+          h("div", { class: "small" }, "Run ", h("code", {}, "web-latex-mcp migrate-workspace " + JSON.stringify(legacy)))),
         h("button", { type: "button", class: "ghost small", onclick: () => { sideStore("legacy-dismissed", legacy); lb.hidden = true; } }, "Dismiss"),
       );
     }
@@ -201,7 +204,7 @@ export function renderSide() {
     else out.push(h("ul", { class: "s-rows", "data-gid": NO_GROUP }, loose.map(sideRow)));
   }
   if (!st.papers.length) {
-    out.push(h("div", { class: "s-none" }, "No paper yet: + Add paper registers one."));
+    out.push(h("div", { class: "s-none" }, "No papers yet. Click + Add paper to get started."));
   } else if (!shown.length) out.push(h("div", { class: "s-none" }, "No paper matches."));
   const list = $("#s-list"), top = list.scrollTop;
   list.replaceChildren(...out);
@@ -311,21 +314,21 @@ export function paperMenu(p, anchor) {
       setTimeout(() => input.focus(), 0);
     }
     rows.push(
-      item(p.codeDir ? "Code repo…" : "Link code repo…", () => { closeMenu(); linkCodeRepo(p); }, "", "L"),
+      item(p.codeDir ? "Code folder…" : "Link code folder…", () => { closeMenu(); linkCodeRepo(p); }, "", "L"),
     );
     if (side.openProjectSettings) {
-      rows.push(item("Project settings…", () => { closeMenu(); side.openProjectSettings?.(p); }, "", "S"));
+      rows.push(item("Paper settings…", () => { closeMenu(); side.openProjectSettings?.(p); }, "", "S"));
     }
     rows.push(h("hr", {}));
     if (side.openArchives) {
-      rows.push(item("Previous conversations…", () => { closeMenu(); side.openArchives?.(p.id, paperTitle(p)); }, "", "H"));
+      rows.push(item("Past chats…", () => { closeMenu(); side.openArchives?.(p.id, paperTitle(p)); }, "", "H"));
     }
     if (side.resetPaper) {
       rows.push(item("Reset conversation…", () => { closeMenu(); side.resetPaper?.(p.id, paperTitle(p)); }, "", "N"));
     }
-    rows.push(item("Copy its name", () => {
+    rows.push(item("Copy folder ID", () => {
       closeMenu();
-      toClipboard(p.id).then(() => flash("Copied: " + p.id, 1500)).catch(() => uiShowCopy("The paper's name", p.id));
+      toClipboard(p.id).then(() => flash("Copied: " + p.id, 1500)).catch(() => uiShowCopy("The folder ID", p.id));
     }, "", "C"));
     rows.push(item("Details", () => { closeMenu(); paperDetails(p); }, "", "I"));
     rows.push(h("hr", {}), item("Remove paper…", () => { closeMenu(); removePaper(p); }, "danger", "D"));
@@ -343,18 +346,19 @@ function paperDetails(p) {
     h("button", { type: "button", class: "ghost small", onclick: (/** @type {any} */ e) =>
       copyWithTick(e.currentTarget, text, what) }, "copy"));
   const g = S.state.groups.find((/** @type {any} */ x) => x.id === p.group);
-  add("Name", copied(p.id, "The paper's name"));
-  add("Kind", p.mode === "local" ? "a folder of this machine" : "a git project");
-  if (p.codeDir) add("Code repo", copied(p.codeDir, "Its code repo"));
-  if (p.gitUrl) add("Remote", copied(p.gitUrl, "Its remote"));
+  add("Name", copied(p.id, "The folder ID"));
+  add("Kind", p.mode === "local" ? "a folder on this computer" : "Online project (Overleaf/GitHub)");
+  if (p.codeDir) add("Code folder", copied(p.codeDir, "Its code folder"));
+  if (p.gitUrl) add("Online link", copied(p.gitUrl, "Its online link"));
   if (!p.cloned) add("On disk", paperPlace(p));
   add("Group", g && g.name);
   add("Labels", p.labels.join(", "));
-  add("Agent", STATUS_TEXT[/** @type {keyof typeof STATUS_TEXT} */ (p.status)]);
+  add("Assistant", STATUS_TEXT[/** @type {keyof typeof STATUS_TEXT} */ (p.status)]);
   if (r) {
     add("Model", r.model);
-    if (r.context) add("Context", r.context.window > 0
-      ? Math.round(100 * r.context.tokens / r.context.window) + "% used" : r.context.tokens.toLocaleString() + " tokens used");
+    if (r.context) add("Memory", r.context.window > 0
+      ? "Memory used: " + Math.round(100 * r.context.tokens / r.context.window) + "%"
+      : "Memory used: " + r.context.tokens.toLocaleString());
     if (r.costUsd) add("Cost", "$" + r.costUsd.toFixed(2) + " this run");
   }
   $("#d-title").textContent = paperTitle(p);
@@ -403,14 +407,13 @@ function openFolderPicker(opts) {
   /** @type {string | null} */
   let parent = null;
   let home = "";
-  let isGit = false;
   /** @type {{ name: string, path: string, isGit: boolean }[]} */
   let dirs = [];
   let truncated = false;
   let reqGen = 0;
 
   const renderCur = () => {
-    curEl.textContent = current ? current + (isGit ? "  (git repo)" : "") : "";
+    curEl.textContent = current || "";
     upBtn.disabled = !parent;
     saveBtn.disabled = !current;
   };
@@ -427,7 +430,6 @@ function openFolderPicker(opts) {
       return h("button", { type: "button", role: "listitem", title: d.path, onclick: () => browse(d.path) },
         ic,
         h("span", { class: "rp-nm" }, d.name),
-        d.isGit ? h("span", { class: "rp-git" }, "git") : null,
         h("span", { class: "rp-go", "aria-hidden": "true" }, "›"));
     });
     if (truncated) rows.push(h("div", { class: "small" }, "Showing the first " + dirs.length + " folders."));
@@ -447,7 +449,6 @@ function openFolderPicker(opts) {
       current = r.path;
       parent = r.parent || null;
       home = r.home || home;
-      isGit = !!r.isGit;
       dirs = Array.isArray(r.dirs) ? r.dirs : [];
       truncated = !!r.truncated;
       pathIn.value = current;
@@ -493,17 +494,17 @@ function openFolderPicker(opts) {
   browse(current, true);
 }
 
-/** Open the in-app folder explorer to link (or unlink) a paper's code/experiments repo. @param {any} p */
+/** Open the in-app folder explorer to link (or unlink) a paper's code folder. @param {any} p */
 export function linkCodeRepo(p) {
   openFolderPicker({
-    title: "Link code repo for " + paperTitle(p),
+    title: "Link code folder for " + paperTitle(p),
     initial: p.codeDir || "",
     saveLabel: "Link this folder",
-    onUnlink: p.codeDir ? () => papersOp({ op: "set", paper: p.id, codeDir: null }, "Unlinked code repo") : undefined,
+    onUnlink: p.codeDir ? () => papersOp({ op: "set", paper: p.id, codeDir: null }, "Unlinked code folder") : undefined,
     onSave: async (chosen) => {
       if (chosen === (p.codeDir || null)) return;
       await api("POST", "/api/papers", { op: "set", paper: p.id, codeDir: chosen });
-      flash("Linked code repo (next turn starts in it)", 3500);
+      flash("Linked code folder (used on the next reply)", 3500);
       await side.refresh();
     },
   });

@@ -15,9 +15,27 @@ const THEMES = [["", "System", "#888", "#ccc", "#e07a55"], ["light", "Light", "#
     "#1f1f1f", "#d97757"], ["nord", "Nord", "#2e3440", "#3b4252", "#dba493"],
   ["solarized", "Solarized", "#fdf6e3", "#eee8d5", "#c24815"],
   ["midnight", "Midnight", "#000000", "#17171a", "#e07a55"]];
-const FONTS = [["", "Claude", "claude.ai/code's sans (Anthropic Sans, else the system's)"], ["system", "System", ""],
+const FONTS = [["", "Default", "Clean sans-serif font"], ["system", "System", ""],
   ["serif", "Serif", ""], ["mono", "Monospace", ""]];
 const SIZES = [13, 14, 15, 16, 17, 18];
+
+/** @type {Map<string, string>} */
+const DOCTOR_STATUS_LABELS = new Map([
+  ["ok", "Ready"],
+  ["ready", "Ready"],
+  ["warn", "Needs setup"],
+  ["warning", "Needs setup"],
+  ["optional", "Optional"],
+  ["missing", "Missing"],
+  ["error", "Needs setup"],
+  ["fail", "Needs setup"],
+  ["off", "Needs setup"],
+]);
+
+/** @param {string} status */
+function friendlyDoctorStatus(status) {
+  return DOCTOR_STATUS_LABELS.get(String(status || "").toLowerCase()) || String(status || "");
+}
 
 /** @param {string} t */
 function applyTheme(t) {
@@ -95,7 +113,7 @@ function setFont(f) {
 function setSize(z) {
   sideStore("size", z === 16 ? null : z); applySize(z);
   $("#set-size-cur").textContent = z + " px";
-  menuRows($("#set-size"), SIZES.map((v) => [v, v + " px", v === 16 ? "claude.ai's" : ""]), z, setSize, applySize,
+  menuRows($("#set-size"), SIZES.map((v) => [v, v + " px", v === 16 ? "Default" : ""]), z, setSize, applySize,
     () => applySize(sideStore("size") || 16));
 }
 
@@ -180,7 +198,15 @@ function renderApiKeys(data) {
   const list = $("#ak-list");
   const storage = $("#ak-storage");
   if (!list) return;
-  storage.textContent = data.storageDir ? "Vault path: " + data.storageDir : (data.storage || "");
+  if (data.storageDir) {
+    storage.replaceChildren(
+      h("details", { class: "adv-section" },
+        h("summary", {}, "Storage details"),
+        h("span", {}, "Stored securely on this computer at: " + data.storageDir)),
+    );
+  } else {
+    storage.textContent = data.storage || "";
+  }
   const keys = Array.isArray(data.keys) ? data.keys : [];
   list.replaceChildren(
     ...keys.map((/** @type {any} */ k) => {
@@ -188,7 +214,7 @@ function renderApiKeys(data) {
       const input = h("input", {
         type: "password",
         id: inputId,
-        placeholder: k.hasVaultKey ? "Paste a new key to replace the saved one" : "Paste " + k.envVar + " (never shown again)",
+        placeholder: k.hasVaultKey ? "Paste a new key to replace the saved one" : "Paste your " + k.label + " key (hidden once saved)",
         autocomplete: "off",
         spellcheck: "false",
         "aria-label": k.label,
@@ -207,7 +233,7 @@ function renderApiKeys(data) {
                 const r = await api("POST", "/api/keys", { op: "delete", id: k.id });
                 if (S.state && r.voice) S.state.voice = r.voice;
                 renderApiKeys(r.status);
-                $("#ak-ok").textContent = k.label + " removed from the vault.";
+                $("#ak-ok").textContent = k.label + " removed from secure storage on this computer.";
                 $("#ak-ok").hidden = false;
                 flash(k.label + " removed", 3000);
                 if (settingsHooks.onKeysChanged) void settingsHooks.onKeysChanged();
@@ -240,7 +266,7 @@ function renderApiKeys(data) {
             input.value = "";
             if (S.state && r.voice) S.state.voice = r.voice;
             renderApiKeys(r.status);
-            $("#ak-ok").textContent = k.label + " saved to encrypted vault (active immediately, no restart needed).";
+            $("#ak-ok").textContent = k.label + " saved to secure storage on this computer (active immediately, no restart needed).";
             $("#ak-ok").hidden = false;
             flash(k.label + " saved securely", 3500);
             if (settingsHooks.onKeysChanged) void settingsHooks.onKeysChanged();
@@ -257,7 +283,7 @@ function renderApiKeys(data) {
       const badgeText = k.source === "vault"
         ? "Saved · " + (k.maskedPreview || "••••")
         : k.source === "env"
-          ? "From env · " + (k.maskedPreview || "••••")
+          ? "Configured on this computer · " + (k.maskedPreview || "••••")
           : "Not set";
 
       return h("div", { class: "ak-card" },
@@ -276,7 +302,7 @@ function renderApiKeys(data) {
 async function loadApiKeys() {
   const list = $("#ak-list");
   $("#ak-err").textContent = "";
-  list.replaceChildren(h("p", { class: "small" }, "Loading vault status…"));
+  list.replaceChildren(h("p", { class: "small" }, "Checking saved keys…"));
   try {
     const data = await api("GET", "/api/keys");
     renderApiKeys(data);
@@ -330,15 +356,15 @@ function wireCredentials() {
     const host = $("#cr-host").value.trim(), token = $("#cr-token").value.trim(), username = $("#cr-user").value.trim();
     $("#cr-err").textContent = "";
     $("#cr-ok").hidden = true;
-    if (!host) { $("#cr-err").textContent = "Enter a host (for example git.overleaf.com)."; return; }
-    if (!token) { $("#cr-err").textContent = "Paste a token first."; return; }
+    if (!host) { $("#cr-err").textContent = "Choose Overleaf or GitHub (or enter a server address)."; return; }
+    if (!token) { $("#cr-err").textContent = "Paste your access token first."; return; }
     $("#cr-save").disabled = true;
     try {
       const r = await api("POST", "/api/credentials", { host, token, ...(username ? { username } : {}) });
       $("#cr-token").value = "";
-      $("#cr-ok").textContent = r.message || "Credential saved.";
+      $("#cr-ok").textContent = r.message || "Sign-in saved.";
       $("#cr-ok").hidden = false;
-      flash(r.persisted ? "Credential saved to keychain" : "Credential sent (check helper status)", 4000);
+      flash(r.persisted ? "Sign-in saved to your computer's keychain" : "Sign-in sent — your computer's keychain may need setup.", 4000);
     } catch (err) {
       $("#cr-err").textContent = /** @type {Error} */ (err).message;
     } finally {
@@ -350,19 +376,19 @@ function wireCredentials() {
 async function loadDoctor() {
   const body = $("#doc-body");
   $("#doc-err").textContent = "";
-  body.replaceChildren(h("p", { class: "small" }, "Checking toolchain and agents…"));
+  body.replaceChildren(h("p", { class: "small" }, "Checking LaTeX, syncing, and assistants…"));
   try {
     const r = await api("GET", "/api/doctor");
     const kids = [];
     const agents = Object.entries(r.agents || {});
     if (agents.length) {
-      kids.push(h("div", { class: "doc-sec" }, "Agents"));
+      kids.push(h("div", { class: "doc-sec" }, "Assistants"));
       kids.push(h("ul", { class: "doc-list" }, ...agents.map(([, info]) => {
         const a = /** @type {any} */ (info);
         return h("li", { class: "doc-row" },
-          h("span", { class: "doc-st " + (a.ok ? "ok" : "warn") }, a.ok ? "ok" : "off"),
+          h("span", { class: "doc-st " + (a.ok ? "ok" : "warn") }, a.ok ? "Ready" : "Needs setup"),
           h("span", { class: "doc-nm" }, a.label || ""),
-          h("span", { class: "doc-dt" }, a.ok ? "Ready" : a.error || "Unavailable"));
+          h("span", { class: "doc-dt" }, a.ok ? "Ready" : a.error || "Not available"));
       })));
     }
     const checks = Array.isArray(r.checks) ? r.checks : [];
@@ -370,17 +396,28 @@ async function loadDoctor() {
     const voiceRows = Object.values(voiceMap);
     if (voiceRows.length) {
       kids.push(h("div", { class: "doc-sec" }, "Voice mode"));
-      kids.push(h("ul", { class: "doc-list" }, ...voiceRows.map((/** @type {any} */ v) =>
-        h("li", { class: "doc-row" },
-          h("span", { class: "doc-st " + (v.ok ? "ok" : "warn") }, v.ok ? "ok" : "off"),
+      kids.push(h("ul", { class: "doc-list" }, ...voiceRows.map((/** @type {any} */ v) => {
+        const tech = [v.protocol, v.model].filter(Boolean).join(" · ");
+        return h("li", { class: "doc-row" },
+          h("span", { class: "doc-st " + (v.ok ? "ok" : "warn") }, v.ok ? "Ready" : "Optional"),
           h("span", { class: "doc-nm" }, v.label || v.id),
-          h("span", { class: "doc-dt" }, v.ok ? (v.protocol === "webrtc" ? "WebRTC · " : "STT/TTS · ") + v.model : (v.error || "Not configured"))))));
+          h("span", { class: "doc-dt" }, ...(v.ok
+            ? [
+                v.protocol === "webrtc" ? "Live conversation" : "Speak & listen",
+                tech
+                  ? h("details", { class: "adv-section" },
+                      h("summary", {}, "Technical details"),
+                      h("span", {}, tech))
+                  : null,
+              ]
+            : [v.error || "Optional — not configured"])));
+      })));
     }
     if (checks.length) {
-      kids.push(h("div", { class: "doc-sec" }, "LaTeX & Git toolchain"));
+      kids.push(h("div", { class: "doc-sec" }, "PDF & Overleaf tools"));
       kids.push(h("ul", { class: "doc-list" }, ...checks.map((/** @type {any} */ c) =>
         h("li", { class: "doc-row" },
-          h("span", { class: "doc-st " + c.status }, c.status),
+          h("span", { class: "doc-st " + c.status }, friendlyDoctorStatus(c.status)),
           h("span", { class: "doc-nm" }, c.name),
           h("span", { class: "doc-dt" }, c.detail)))));
     }

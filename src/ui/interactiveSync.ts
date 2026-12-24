@@ -41,8 +41,12 @@ export interface InteractiveSyncDeps {
   isLocalWorkRefusal: (text: string) => boolean;
   /** Called whenever a clean pull/clone/rebase updated the working tree. */
   onUpdated?: (paper: string, action: string, autoCompile: boolean) => void | Promise<void>;
-  /** Called when `conflictMode === 'ask'` encounters a new conflict (deduped per conflict). */
+  /** Called when `conflictMode === 'ask'` encounters a new conflict (deduped per mode+conflict). */
   onConflictAsk?: (paper: string, conflictText: string) => void | Promise<void>;
+  /** Called when `conflictMode === 'propose'` encounters a new conflict (deduped per mode+conflict). */
+  onConflictPropose?: (paper: string, conflictText: string) => void | Promise<void>;
+  /** Called when `conflictMode === 'auto'` encounters a new conflict (deduped per mode+conflict). */
+  onConflictAuto?: (paper: string, conflictText: string) => void | Promise<void>;
   /** Whether a paper is a git project eligible for remote sync. */
   isGitPaper: (paper: string) => Promise<boolean>;
   /** How often the background scheduler wakes up to check due papers. Defaults to 5 s. */
@@ -234,12 +238,16 @@ export class InteractiveSyncService {
       const action = typeof r.structured?.action === 'string' ? r.structured.action : null;
 
       if (r.isError && !this.deps.isLocalWorkRefusal(r.text)) {
-        const msg = r.text || 'project_sync failed.';
+        const msg = r.text || 'Could not sync with Overleaf right now. Please try again.';
         const rateLimited = /429|rate.?limit|too many requests/i.test(msg);
         entry.state.failures += 1;
         entry.state.status = rateLimited ? 'rate-limited' : 'error';
         entry.state.lastAction = 'error';
-        entry.state.error = msg.slice(0, MAX_CONFLICT_TEXT);
+        entry.state.error = (
+          rateLimited
+            ? 'Overleaf asked us to slow down temporarily. Auto-sync will retry shortly.'
+            : msg
+        ).slice(0, MAX_CONFLICT_TEXT);
         const baseBackoff = Math.min(
           MAX_BACKOFF_MS,
           settings.intervalSec * 1000 * 2 ** Math.min(entry.state.failures, 4),
@@ -249,8 +257,10 @@ export class InteractiveSyncService {
       }
 
       if (r.isError || action === 'conflict' || action === 'diverged') {
-        const detail = (r.text || 'Concurrent edit conflict detected.').slice(0, MAX_CONFLICT_TEXT);
-        const digest = conflictDigest(detail);
+        const detail = (
+          r.text || 'Someone else edited the same lines. Review the changes before continuing.'
+        ).slice(0, MAX_CONFLICT_TEXT);
+        const modeKey = `${settings.conflictMode}:${conflictDigest(detail)}`;
         entry.state.status = 'conflict';
         entry.state.lastAction = action ?? 'conflict';
         entry.state.conflictText = detail;
@@ -258,10 +268,18 @@ export class InteractiveSyncService {
         entry.state.pausedByConflict = true;
         entry.state.failures = 0;
         entry.nextDueAt = this.now() + settings.intervalSec * 1000;
-        if (settings.conflictMode === 'ask' && this.deps.onConflictAsk && entry.askedConflictKey !== digest) {
-          entry.askedConflictKey = digest;
+        const handler =
+          settings.conflictMode === 'ask'
+            ? this.deps.onConflictAsk
+            : settings.conflictMode === 'propose'
+              ? this.deps.onConflictPropose
+              : settings.conflictMode === 'auto'
+                ? this.deps.onConflictAuto
+                : undefined;
+        if (handler && entry.askedConflictKey !== modeKey) {
+          entry.askedConflictKey = modeKey;
           try {
-            await this.deps.onConflictAsk(paper, detail);
+            await handler(paper, detail);
           } catch {
             // Keep conflict state visible even if chat dispatch fails.
           }
@@ -292,12 +310,16 @@ export class InteractiveSyncService {
       }
       return { settings: { ...settings }, state: { ...entry.state } };
     } catch (err) {
-      const msg = (err as Error).message || 'project_sync failed.';
+      const msg = (err as Error).message || 'Could not sync with Overleaf right now. Please try again.';
       const rateLimited = /429|rate.?limit|too many requests/i.test(msg);
       entry.state.failures += 1;
       entry.state.status = rateLimited ? 'rate-limited' : 'error';
       entry.state.lastAction = 'error';
-      entry.state.error = msg.slice(0, MAX_CONFLICT_TEXT);
+      entry.state.error = (
+        rateLimited
+          ? 'Overleaf asked us to slow down temporarily. Auto-sync will retry shortly.'
+          : msg
+      ).slice(0, MAX_CONFLICT_TEXT);
       const baseBackoff = Math.min(
         MAX_BACKOFF_MS,
         settings.intervalSec * 1000 * 2 ** Math.min(entry.state.failures, 4),

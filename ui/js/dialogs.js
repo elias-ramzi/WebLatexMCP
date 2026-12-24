@@ -6,7 +6,8 @@ import { CHECK_SVG } from "./md.js";
 
 // A text's first paragraph is its heading, the rest under it. Each returns a promise: true/false for a
 // question, the text typed (null when cancelled) for a prompt
-const DLG_VERBS = ["Remove", "Delete", "Reset", "Ship", "Rename"];
+const DLG_VERBS = ["Remove", "Delete", "Disconnect", "Reset", "Ship", "Rename"];
+const isMac = /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent);
 /** @param {any} o @returns {Promise<any>} */
 export function uiDialog(o) {
   return new Promise((resolve) => {
@@ -59,7 +60,7 @@ export function uiConfirm(text, o) {
 export function uiPrompt(text, value, o) { return uiDialog(Object.assign({ text, input: value || "" }, o)); }
 /** The clipboard refused: the text, selected, to copy by hand. @param {string} what @param {string} text */
 export function uiShowCopy(what, text) {
-  return uiDialog({ text: what + "\n\nCopy it from here (Ctrl+C).", input: text, readonly: true, ok: "Close",
+  return uiDialog({ text: what + "\n\nCopy it from here (" + (isMac ? "⌘C" : "Ctrl+C") + ").", input: text, readonly: true, ok: "Close",
     cancel: null });
 }
 /** @param {string} text @returns {Promise<void>} */

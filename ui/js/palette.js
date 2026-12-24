@@ -31,7 +31,7 @@ function allCommands() {
         id: "paper:" + p.id,
         group: "Papers",
         label: title,
-        hint: p.id !== title ? p.id : p.mode === "local" ? "local folder" : "git",
+        hint: p.mode === "local" ? "on this computer" : "online",
         run: () => { location.hash = "#paper/" + encodeURIComponent(p.id); },
       });
     }
@@ -63,7 +63,7 @@ function renderList() {
     .map((x) => x.c);
   if (activeIdx >= filtered.length) activeIdx = Math.max(0, filtered.length - 1);
   if (!filtered.length) {
-    list.replaceChildren(h("div", { class: "pal-empty" }, "No matching commands or papers."));
+    list.replaceChildren(h("div", { class: "pal-empty" }, "No matching papers or actions."));
     return;
   }
   let lastGroup = "";

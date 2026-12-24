@@ -363,7 +363,7 @@ function renderTranscript() {
   if (!visible.length && voice.phase !== "error") {
     emptyEl.textContent =
       voice.phase === "connecting"
-        ? "Connecting live voice session…"
+        ? "Connecting microphone…"
         : voice.muted
           ? savedPushToTalk()
             ? "Push-to-talk — hold Space to speak, or type in the chat bar below."
@@ -466,8 +466,8 @@ function renderVoice() {
   panel.classList.toggle("collapsed", voice.collapsed);
   btn.setAttribute("aria-pressed", String(voice.active));
   btn.title = voice.active
-    ? "End voice mode"
-    : "Start voice mode (" + providerLabel(resolveVoiceProvider()) + ")";
+    ? "End voice chat"
+    : "Start voice chat";
 
   const stateEl = $("#v-state");
   const subEl = $("#v-sub");
@@ -519,7 +519,7 @@ function renderVoice() {
     voice.phase === "recording"
       ? "Send spoken message now"
       : voice.phase === "working"
-        ? "Interrupt " + agent
+        ? "Stop " + agent
         : "Stop speaking";
 
   renderTranscript();
@@ -631,7 +631,7 @@ function attachRemoteAnalyser(stream) {
 /** Acquire the browser microphone with echo cancellation, noise suppression, and AGC. */
 async function openMic() {
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    throw new Error("Microphone access requires a browser with WebRTC audio support (localhost or HTTPS).");
+    throw new Error("Voice needs microphone permission in a modern browser over a secure (HTTPS) connection.");
   }
   const stream = await navigator.mediaDevices.getUserMedia({
     audio: {
@@ -703,7 +703,7 @@ function attachDataChannel(dc) {
   };
   dc.onerror = () => {
     if (!voice.active || voice.dc !== dc) return;
-    setPhase("error", "Live voice channel error.");
+    setPhase("error", "Lost audio connection.");
   };
 }
 
@@ -743,7 +743,7 @@ async function connectGeminiWebrtc(sessionId) {
     if (!voice.active || voice.pc !== pc) return;
     if (pc.connectionState === "failed" || pc.connectionState === "disconnected") {
       if (!voice.reconnecting) {
-        setPhase("error", "Voice connection dropped. Click the voice button to reconnect.");
+        setPhase("error", "Lost audio connection. Click the voice button to reconnect.");
       }
     }
   };
@@ -893,7 +893,7 @@ function handleGeminiEvent(ev) {
   }
   if (type === "interaction.requires_reconnection" && voice.sessionId && !voice.reconnecting) {
     voice.reconnecting = true;
-    setPhase("connecting", "Reconnecting voice session…");
+    setPhase("connecting", "Reconnecting…");
     void connectGeminiWebrtc(voice.sessionId).catch((err) => {
       voice.reconnecting = false;
       setPhase("error", /** @type {Error} */ (err).message);
@@ -1042,7 +1042,7 @@ async function handleGeminiToolCall(ev) {
         reply({ error: "No task message was provided." }, true);
         return;
       }
-      addStatusTurn("Sent to " + currentAgentLabel() + ": " + message);
+      addStatusTurn("Sent to " + currentAgentLabel());
       setPhase("working");
       await chatSay(message, { viaVoice: true });
       reply({
@@ -1054,7 +1054,7 @@ async function handleGeminiToolCall(ev) {
     }
     if (name === "interrupt_agent") {
       await interrupt();
-      addStatusTurn("Interrupted " + currentAgentLabel());
+      addStatusTurn("Stopped " + currentAgentLabel());
       setPhase("listening");
       reply({ status: "interrupted" });
       return;
@@ -1090,13 +1090,7 @@ async function handleGeminiToolCall(ev) {
         ...(answers ? { answers } : {}),
         ...(mode ? { mode } : {}),
       });
-      addStatusTurn(
-        answers
-          ? "Answered question"
-          : mode
-            ? "Plan: " + decision + " (" + mode + ")"
-            : "Permission: " + decision,
-      );
+      addStatusTurn(permissionStatusTurn(decision, mode, answers));
       reply({
         status: "answered",
         decision,
@@ -1170,7 +1164,7 @@ function stopInterimPreview() {
 async function startMistral() {
   setPhase("connecting", "");
   if (typeof MediaRecorder === "undefined") {
-    throw new Error("Mistral voice mode requires MediaRecorder support in this browser.");
+    throw new Error("Voice recording isn't supported in this browser. Try Chrome, Edge, or Safari.");
   }
   await openMic();
   if (!voice.active) return;
@@ -1210,7 +1204,6 @@ function beginMistralRecording() {
     voice.recStartedAt = Date.now();
     voice.lastSpeechAt = Date.now();
     voice.speechDetected = true;
-    upsertTurn(turnId, "user", "…", { mode: "replace", live: true });
     startInterimPreview(turnId);
     rec.ondataavailable = (ev) => {
       if (ev.data && ev.data.size > 0) voice.recChunks.push(ev.data);
@@ -1283,13 +1276,13 @@ function handleMistralVad(rms) {
 export function parseSpokenPermission(spoken) {
   const norm = spoken.trim().toLowerCase().replace(/[.!?,]+$/g, "").trim();
   if (!norm) return null;
-  if (/^(always allow|allow always|yes always|approve always|don't ask again|do not ask again)$/.test(norm)) {
+  if (/^(always allow|allow always|always approve|approve always|yes always|don't ask again|do not ask again)$/.test(norm)) {
     return { decision: "always" };
   }
   if (/^(allow|allow it|allow once|yes|yeah|yep|approve|approved|go ahead|ok|okay|sure)$/.test(norm)) {
     return { decision: "allow" };
   }
-  const denyMatch = norm.match(/^(?:deny|no|nope|reject|don't|do not)(?:\s+(.*))?$/);
+  const denyMatch = norm.match(/^(?:deny|decline|no|nope|reject|don't|do not)(?:\s+(.*))?$/);
   if (denyMatch) {
     const rest = (denyMatch[1] || "").trim();
     return { decision: "deny", ...(rest && rest !== "it" ? { message: rest } : {}) };
@@ -1323,14 +1316,14 @@ async function finishMistralUtterance(turnId, blob, mimeType) {
       const parsed = parseSpokenPermission(text);
       if (parsed) {
         await answerAsk(asks[0].id, parsed);
-        addStatusTurn("Permission: " + parsed.decision);
+        addStatusTurn(permissionStatusTurn(parsed.decision, asks[0].kind === "plan" ? "plan" : undefined));
         setPhase("working");
         return;
       }
     }
     if (isAgentBusy() && /^(stop|cancel|abort|never\s*mind)[.!?]*$/i.test(text)) {
       await interrupt();
-      addStatusTurn("Interrupted " + currentAgentLabel());
+      addStatusTurn("Stopped " + currentAgentLabel());
       setPhase("listening");
       return;
     }
@@ -1416,6 +1409,66 @@ function hasPendingAsk() {
   return Boolean(chat.last && chat.last.asks && chat.last.asks.length);
 }
 
+/** @type {Record<string, string>} */
+const VOICE_ASK_VERB = {
+  Bash: "run a check",
+  Edit: "edit",
+  MultiEdit: "edit",
+  edit_file: "edit",
+  Write: "update",
+  write_file: "update",
+  NotebookEdit: "edit",
+  Read: "read",
+  read_file: "read",
+  delete_file: "delete",
+  Glob: "list files",
+  list_files: "list files",
+  Grep: "search your paper",
+  search_files: "search your paper",
+  WebFetch: "check a web page",
+  WebSearch: "search the web",
+  add_asset: "add a figure or file",
+  compile: "update the PDF",
+  commit: "save a version",
+  push: "upload to Overleaf",
+  discard: "discard uncommitted changes",
+  revert: "undo a version",
+  reset_to_remote: "restore the Overleaf version",
+  project_sync: "sync with Overleaf",
+  add_citation: "add a citation",
+  shelve: "set changes aside",
+  unshelve: "restore set-aside changes",
+  set_rewrite_mode: "change editing style",
+  set_compile_defaults: "change PDF build settings",
+  register_project: "add a paper",
+  unregister_project: "remove a paper",
+};
+
+/** @param {any} ask */
+function spokenPermissionPhrase(ask) {
+  const tool = typeof ask.tool === "string" ? ask.tool : "";
+  const verb = tool && Object.hasOwn(VOICE_ASK_VERB, tool) ? VOICE_ASK_VERB[tool] : "make a change";
+  const inp = ask.input || {};
+  const target = inp.path || inp.file_path;
+  if (verb === "edit" || verb === "update" || verb === "read" || verb === "delete") {
+    if (typeof target === "string" && target.trim()) {
+      const base = target.trim().split(/[\\/]/).pop() || target.trim();
+      return verb + " " + base;
+    }
+    return verb + " a file";
+  }
+  return verb;
+}
+
+/** @param {string} decision @param {string} [mode] @param {Record<string, string>} [answers] */
+function permissionStatusTurn(decision, mode, answers) {
+  if (answers) return "Answered question";
+  if (mode) return decision === "allow" ? "Plan approved — applying edits" : "Requested plan changes";
+  if (decision === "always") return "Approved (won't ask again)";
+  if (decision === "allow") return "Approved";
+  return "Declined";
+}
+
 /** Describe a pending permission/question card concisely for voice output. @param {any} ask */
 function describeAskForVoice(ask) {
   const who = currentAgentLabel();
@@ -1424,9 +1477,9 @@ function describeAskForVoice(ask) {
     return who + " has a question: " + (q && q.question ? q.question : "needs your input.");
   }
   if (ask.kind === "plan") {
-    return who + " has proposed a plan. Say allow to approve it, or deny with feedback.";
+    return who + " has shared a plan. Say approve, or tell me what to change.";
   }
-  return who + " wants to use " + ask.tool + ". Say allow, always allow, or deny.";
+  return who + " wants to " + spokenPermissionPhrase(ask) + ". Say approve, always approve, or decline.";
 }
 
 /** Forward a completed working-agent reply to the active voice provider. @param {string} text */
@@ -1480,9 +1533,10 @@ export function onChatPoll(paper, snapshot, newItems, isFirst) {
     } else {
       void speakWithMistral(summary);
     }
-    setPhase("waiting");
+    setPhase("waiting", "Say approve, or tell me what to change.");
   } else if (!asks.length) {
     voice.announcedAskId = "";
+    if (voice.hint === "Say approve, or tell me what to change.") voice.hint = "";
   }
 
   const busy = snapshot.status === "working" || snapshot.status === "starting";
@@ -1513,7 +1567,7 @@ export function onPaperChange(paper) {
 export async function startVoice(requested) {
   if (voice.starting) return;
   if (!chat.paper) {
-    flash("Open a paper before starting voice mode.", 4000);
+    flash("Open a paper before starting voice chat.", 4000);
     return;
   }
   if (voice.active) await stopVoice();
@@ -1706,14 +1760,14 @@ function openVoicePop() {
   }
   const providers = voiceProviders();
   /** @type {any[]} */
-  const kids = [h("div", { class: "ph" }, "Voice provider")];
+  const kids = [h("div", { class: "ph" }, "Voice service")];
   for (const id of /** @type {VoiceProvider[]} */ (["gemini", "mistral"])) {
     const info = providers[id];
     const ok = info ? info.ok : false;
     const desc = ok
       ? id === "gemini"
-        ? "Antigravity-style real-time WebRTC (" + (info.model || "gemini-live-1") + ")"
-        : "Voxtral speech-to-text & TTS"
+        ? "Real-time conversation"
+        : "Reads replies aloud"
       : (info && info.error) || "Not configured";
     kids.push(
       h(
@@ -1808,12 +1862,7 @@ function openVoicePop() {
             sideStore("voice-rate", String(rate));
             const audioEl = /** @type {HTMLAudioElement | null} */ ($("#v-audio"));
             if (audioEl && voice.provider === "mistral") audioEl.playbackRate = rate;
-            flash(
-              voice.provider === "gemini"
-                ? "Speed " + rate + "× saved (applies to Mistral playback; Gemini Live streams live)"
-                : "Playback speed: " + rate + "×",
-              3000,
-            );
+            flash("Playback speed: " + rate + "×", 2500);
           },
         },
         h("span", { class: "what" }, label),
@@ -1894,12 +1943,7 @@ function openVoicePop() {
               e.stopPropagation();
               sideStore("voice-vad-sens", s.id);
               closeVoicePop();
-              flash(
-                voice.provider === "gemini"
-                  ? "Mic sensitivity: " + s.label + " (applies to Mistral voice detection)"
-                  : "Mic sensitivity: " + s.label,
-                2500,
-              );
+              flash("Mic sensitivity: " + s.label, 2500);
             },
           },
           s.label,

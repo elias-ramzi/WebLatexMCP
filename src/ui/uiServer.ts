@@ -212,16 +212,18 @@ export class UiServer {
         if (autoCompile) await this.compileAfterUpdate(paper);
       },
       onConflictAsk: async (paper, conflictText) => {
+        await this.askAgent(paper, 'pull', conflictText, syncConflictPrompt('ask', conflictText));
+      },
+      onConflictPropose: async (paper, conflictText) => {
         await this.askAgent(
           paper,
           'pull',
           conflictText,
-          'Interactive sync paused because remote changes on Overleaf conflict with local edits ' +
-            'on the same lines:\n\n' +
-            conflictText +
-            '\n\nPlease show the conflicting hunks clearly and ask me which version to keep or ' +
-            'how to merge them before modifying any files.',
+          syncConflictPrompt('propose', conflictText),
         );
+      },
+      onConflictAuto: async (paper, conflictText) => {
+        await this.askAgent(paper, 'pull', conflictText, syncConflictPrompt('auto', conflictText));
       },
     });
   }
@@ -277,7 +279,7 @@ export class UiServer {
       if (!tokenMatches(url.searchParams.get('token'), this.opts.token)) {
         throw new HttpError(
           401,
-          'Open the address `web-latex-mcp ui` printed: it carries the page\'s token.',
+          'Open the full link printed when you started the app so it can verify your session.',
         );
       }
       await this.page(res);
@@ -294,7 +296,7 @@ export class UiServer {
     if (url.pathname.startsWith('/api/')) {
       const given = req.headers['x-wlm-token'];
       if (!tokenMatches(Array.isArray(given) ? given[0] : given, this.opts.token)) {
-        throw new HttpError(401, 'Missing or wrong token: reload the page from its address.');
+        throw new HttpError(401, 'Your session link expired or is missing. Please reopen the app link.');
       }
       if (req.method === 'GET' && url.pathname === '/api/chat/stream') {
         await this.streamChat(req, res, url);
@@ -393,7 +395,7 @@ export class UiServer {
     if (!fresh && this.projectsInflight) return this.projectsInflight;
     const run = (async () => {
       const r = await this.opts.backend.call('list_projects');
-      if (r.isError) throw new HttpError(502, r.text || 'list_projects failed.');
+      if (r.isError) throw new HttpError(502, r.text || 'Could not load your papers.');
       const rows = Array.isArray(r.structured?.projects)
         ? (r.structured.projects as Array<Record<string, unknown>>)
         : [];
@@ -814,20 +816,16 @@ export class UiServer {
           if (body.op === 'dismiss') {
             return this.interactiveSync.dismiss(paper) ?? (await this.interactiveSync.get(paper));
           }
-          if (body.op === 'ask') {
+          if (body.op === 'ask' || body.op === 'propose' || body.op === 'auto') {
             const snap = await this.interactiveSync.get(paper);
             if (!snap.state.conflictText) {
-              throw new HttpError(400, 'There is no active sync conflict for this paper.');
+              throw new HttpError(400, 'There are no overlapping edits to review right now.');
             }
             return await this.askAgent(
               paper,
               'pull',
               snap.state.conflictText,
-              'Interactive sync paused because remote changes on Overleaf conflict with local edits ' +
-                'on the same lines:\n\n' +
-                snap.state.conflictText +
-                '\n\nPlease show the conflicting hunks clearly and ask me which version to keep or ' +
-                'how to merge them before modifying any files.',
+              syncConflictPrompt(body.op, snap.state.conflictText),
             );
           }
           if (body.op === 'set') {
@@ -836,7 +834,7 @@ export class UiServer {
             if (body.intervalSec !== undefined) patch.intervalSec = Number(body.intervalSec);
             if (body.conflictMode !== undefined) {
               if (!isSyncConflictMode(body.conflictMode)) {
-                throw new HttpError(400, 'Invalid conflict mode.');
+                throw new HttpError(400, 'Choose a valid option for overlapping edits.');
               }
               patch.conflictMode = body.conflictMode;
             }
@@ -860,7 +858,12 @@ export class UiServer {
           return this.opts.remote ? { on: true, ...this.opts.remote.status() } : { on: false };
         case 'POST /api/remote': {
           const remote = this.opts.remote;
-          if (!remote) throw new HttpError(400, 'Start the UI with --remote to pair a phone.');
+          if (!remote) {
+            throw new HttpError(
+              400,
+              'Phone pairing is turned off. Restart with phone access enabled (--remote) to pair a device.',
+            );
+          }
           if (body.op === 'pair') return remote.pairing();
           if (body.op === 'revoke-all') return { ok: true, removed: await remote.devices.revokeAll() };
           if (body.op !== 'remove') throw new HttpError(400, 'op must be pair, remove or revoke-all.');
@@ -1041,7 +1044,7 @@ export class UiServer {
       this.opts.backend.call('doctor', {}),
       this.opts.chats.agentsState(true),
     ]);
-    if (r.isError) throw new HttpError(502, r.text || 'Could not run toolchain check.');
+    if (r.isError) throw new HttpError(502, r.text || 'Could not check your setup.');
     return { ...(r.structured ?? {}), text: r.text, agents, voice: this.voice.state() };
   }
 
@@ -1049,15 +1052,15 @@ export class UiServer {
     const host = typeof body.host === 'string' ? body.host.trim() : '';
     const token = typeof body.token === 'string' ? body.token.trim() : '';
     const username = typeof body.username === 'string' ? body.username.trim() : '';
-    if (!host) throw new HttpError(400, 'Enter a host (for example git.overleaf.com or github.com).');
-    if (!token) throw new HttpError(400, 'Paste a token to store in your OS keychain.');
+    if (!host) throw new HttpError(400, 'Choose Overleaf or GitHub (or enter a server address).');
+    if (!token) throw new HttpError(400, "Paste your access token to save it in your computer's keychain.");
     const r = await this.opts.backend.call('set_credential', {
       host,
       token,
       ...(username ? { username } : {}),
       confirm: true,
     });
-    if (r.isError) throw new HttpError(400, r.text || 'Could not store the credential.');
+    if (r.isError) throw new HttpError(400, r.text || 'Could not save your sign-in details.');
     const s = r.structured ?? {};
     return {
       ok: true,
@@ -1203,7 +1206,7 @@ export class UiServer {
     this.projectsCache = undefined;
     const action = typeof r.structured?.action === 'string' ? r.structured.action : null;
     if (r.isError && !this.localWorkRefusal(r.text)) {
-      throw new HttpError(400, r.text || 'project_sync failed.');
+      throw new HttpError(400, r.text || 'Could not sync with Overleaf.');
     }
     if (r.isError || action === 'conflict' || action === 'diverged') {
       return this.askAgent(
@@ -1237,7 +1240,7 @@ export class UiServer {
     this.projectsCache = undefined;
     const action = r.structured?.status;
     if (r.isError && !this.localWorkRefusal(r.text)) {
-      throw new HttpError(400, r.text || 'push failed.');
+      throw new HttpError(400, r.text || 'Could not upload changes.');
     }
     if (r.isError || action === 'conflict' || action === 'remote-moved') {
       return this.askAgent(
@@ -1326,10 +1329,12 @@ export class UiServer {
       args.gitUrl = cmd.url;
       if (cmd.branch && !args.branch) args.branch = cmd.branch;
       if (/\s/.test(cmd.url)) {
-        throw new HttpError(400, 'A git URL has no spaces: paste the URL alone.');
+        throw new HttpError(400, "That Overleaf or GitHub link shouldn't contain spaces.");
       }
     }
-    if (!args.gitUrl && !args.path) throw new HttpError(400, 'Give a git URL or a local folder.');
+    if (!args.gitUrl && !args.path) {
+      throw new HttpError(400, 'Paste an Overleaf/GitHub link or choose a folder on your computer.');
+    }
     if (!args.project) {
       const name = defaultPaperName(
         args.gitUrl as string | undefined,
@@ -1340,7 +1345,7 @@ export class UiServer {
     }
     const r = await this.opts.backend.call('register_project', args);
     this.projectsCache = undefined;
-    if (r.isError) throw new HttpError(400, r.text || 'register_project failed.');
+    if (r.isError) throw new HttpError(400, r.text || 'Could not add this paper.');
     return { ok: true, text: r.text, project: r.structured?.project ?? args.project ?? null };
   }
 
@@ -1348,7 +1353,7 @@ export class UiServer {
   private async unregister(paper: string): Promise<unknown> {
     const r = await this.opts.backend.call('unregister_project', { project: paper });
     this.projectsCache = undefined;
-    if (r.isError) throw new HttpError(400, r.text || 'unregister_project failed.');
+    if (r.isError) throw new HttpError(400, r.text || 'Could not remove this paper.');
     return { ok: true, text: r.text };
   }
 
@@ -1357,7 +1362,7 @@ export class UiServer {
       const args: Record<string, unknown> = { project: paper };
       if (filePath) args.paths = [filePath];
       const d = await this.opts.backend.call('diff', args);
-      if (d.isError) throw new HttpError(400, d.text || 'diff failed.');
+      if (d.isError) throw new HttpError(400, d.text || 'Could not show changes.');
       return { diff: d.text || '' };
     }
     const [st, sh] = await Promise.all([
@@ -1368,7 +1373,7 @@ export class UiServer {
         structured: undefined,
       })),
     ]);
-    if (st.isError) throw new HttpError(400, st.text || 'status failed.');
+    if (st.isError) throw new HttpError(400, st.text || 'Could not check your changes.');
     const s = (st.structured ?? {}) as Record<string, unknown>;
     const files: Array<{ path: string; scope: string; conflict: boolean; stat?: string }> = [];
     const seen = new Set<string>();
@@ -1424,7 +1429,7 @@ export class UiServer {
     let r: ToolAnswer;
     if (op === 'commit') {
       const msg = typeof body.message === 'string' ? body.message.trim() : '';
-      if (!msg) throw new HttpError(400, 'Enter a commit message.');
+      if (!msg) throw new HttpError(400, 'Add a short note describing your changes.');
       r = await this.opts.backend.call('commit', { project: paper, message: msg });
     } else if (op === 'shelve') {
       const args: Record<string, unknown> = { project: paper };
@@ -1432,18 +1437,30 @@ export class UiServer {
       r = await this.opts.backend.call('shelve', args);
     } else if (op === 'unshelve') {
       const shelf = typeof body.shelf === 'string' ? body.shelf : '';
-      if (!shelf) throw new HttpError(400, 'Choose a shelf to restore.');
+      if (!shelf) throw new HttpError(400, 'Choose a saved draft to restore.');
       r = await this.opts.backend.call('unshelve', { project: paper, shelf });
     } else if (op === 'discard') {
       const args: Record<string, unknown> = { project: paper, confirm: true };
       if (Array.isArray(body.paths)) args.paths = body.paths.filter((x) => typeof x === 'string');
       r = await this.opts.backend.call('discard', args);
     } else {
-      throw new HttpError(400, `Unsupported git operation: ${op}`);
+      throw new HttpError(400, `Unsupported history action: ${op}`);
     }
     this.projectsCache = undefined;
-    if (r.isError) throw new HttpError(400, r.text || `git ${op} failed.`);
-    return { ok: true, text: r.text || `git ${op} completed.` };
+    const opFail = new Map<string, string>([
+      ['commit', 'Could not save this version.'],
+      ['shelve', 'Could not save this draft aside.'],
+      ['unshelve', 'Could not restore this draft.'],
+      ['discard', 'Could not undo these changes.'],
+    ]);
+    const opDone = new Map<string, string>([
+      ['commit', 'Saved version.'],
+      ['shelve', 'Draft set aside.'],
+      ['unshelve', 'Draft restored.'],
+      ['discard', 'Changes undone.'],
+    ]);
+    if (r.isError) throw new HttpError(400, r.text || opFail.get(op) || 'Could not update paper history.');
+    return { ok: true, text: r.text || opDone.get(op) || 'Done.' };
   }
 
   private async searchSources(paper: string, body: Record<string, unknown>): Promise<unknown> {
@@ -1457,7 +1474,7 @@ export class UiServer {
       ...(body.excludeComments === true ? { excludeComments: true } : {}),
       maxResults: 100,
     });
-    if (r.isError) throw new HttpError(400, r.text || 'search_files failed.');
+    if (r.isError) throw new HttpError(400, r.text || 'Could not search files.');
     const s = (r.structured ?? {}) as Record<string, unknown>;
     return {
       matches: Array.isArray(s.matches) ? s.matches : [],
@@ -1500,7 +1517,7 @@ export class UiServer {
     const source = body.source === 'arxiv' ? 'arxiv' : 'papers';
     const tool = source === 'arxiv' ? 'search_arxiv' : 'search_references';
     const r = await this.opts.backend.call(tool, { project: paper, query, limit: 10 });
-    if (r.isError) throw new HttpError(400, r.text || `${tool} failed.`);
+    if (r.isError) throw new HttpError(400, r.text || 'Could not search references.');
     const s = (r.structured ?? {}) as Record<string, unknown>;
     const results = Array.isArray(s.results)
       ? s.results
@@ -1518,7 +1535,7 @@ export class UiServer {
     if (typeof body.arxivId === 'string' && body.arxivId.trim()) args.arxivId = body.arxivId.trim();
     if (!args.doi && !args.arxivId) throw new HttpError(400, 'Provide a DOI or arXiv ID.');
     const r = await this.opts.backend.call('add_citation', args);
-    if (r.isError) throw new HttpError(400, r.text || 'add_citation failed.');
+    if (r.isError) throw new HttpError(400, r.text || 'Could not add citation.');
     return { ok: true, text: r.text || 'Citation added.' };
   }
 
@@ -1585,6 +1602,42 @@ export class UiServer {
  * gets pasted. Take the URL out of a `git clone [options] <url> [<dir>]` line (and its `-b`/`--branch`);
  * leave anything else as it was: register_project judges the URL itself.
  */
+export function syncConflictPrompt(
+  mode: 'ask' | 'propose' | 'auto',
+  conflictText: string,
+): string {
+  const header =
+    'Auto-sync paused because your edits and changes on Overleaf touched the same lines:\n\n' +
+    conflictText +
+    '\n\n';
+  if (mode === 'propose') {
+    return (
+      header +
+      'Please check the paper status and review the conflicting sections (original / your version / ' +
+      "Overleaf's version), draft a combined version with a short explanation for each section, " +
+      'and wait for my approval before changing any files or uploading. Offer me three options: ' +
+      'Accept combined version, Keep mine, or Use Overleaf.'
+    );
+  }
+  if (mode === 'auto') {
+    return (
+      header +
+      'Automatic combining is turned on for this paper. Please check the paper status and review ' +
+      "the conflicting sections (original / your version / Overleaf's version). Only combine " +
+      'sections where both edits clearly belong together by safely combining changes (never ' +
+      'overwriting Overleaf history or dropping local work). Do NOT automatically combine ' +
+      'non-text/binary files or cases where one side deleted text the other edited — if any ' +
+      'section is ambiguous, stop and ask me before changing it. Recompile the PDF once the ' +
+      'changes are combined.'
+    );
+  }
+  return (
+    header +
+    "Please show the conflicting sections (original / your version / Overleaf's version) " +
+    'clearly and ask me which version to keep or how to combine them before changing any files.'
+  );
+}
+
 export function parseCloneCommand(text: string): { url: string; branch?: string } {
   const words = text.trim().split(/\s+/);
   if (words.length < 3 || words[0] !== 'git' || words[1] !== 'clone') return { url: text.trim() };

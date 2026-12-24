@@ -300,7 +300,7 @@ function renderMenu() {
     preview.style.gridTemplateColumns = "repeat(" + cells[0].length + ", 1fr)";
     preview.style.gridTemplateRows = "repeat(" + cells.length + ", 1fr)";
     for (const pane of layout.order) {
-      const tile = h("span", { class: "layout-tile " + pane }, pane === "latex" ? "TeX" : PANES[pane][0]);
+      const tile = h("span", { class: "layout-tile " + pane }, pane === "latex" ? "LaTeX" : PANES[pane][0]);
       place(tile, cells, pane, false);
       preview.append(tile);
     }
@@ -317,17 +317,19 @@ function renderMenu() {
       } }, layout.order.map((p) => h("option", { value: p, selected: p === pane }, PANES[p][0])));
     return h("label", {}, h("span", {}, String(index + 1)), select);
   }));
-  pop.replaceChildren(h("h2", {}, "Visible panels"), panels, h("h2", {}, "Arrangement"), presets,
+  pop.replaceChildren(
+    h("h2", { class: "layout-quick-head" }, "Quick layouts"),
+    h("div", { class: "layout-quick" },
+      h("button", { type: "button", "data-layout-control": "default", title: "Chat on the left, PDF on the right",
+        onclick: () => choose(["chat", "pdf"], "columns", true) }, "Chat + PDF"),
+      h("button", { type: "button", "data-layout-control": "overleaf", title: "LaTeX source on the left, PDF on the right",
+        onclick: () => choose(["latex", "pdf"], "columns", true) }, "Overleaf (Source + PDF)")),
+    h("h2", {}, "Visible panels"), panels, h("h2", {}, "Arrangement"), presets,
     ...(layout.order.length > 1 ? [h("h2", {}, "Panel order"), order] : []),
     h("button", { type: "button", class: "ghost layout-reset", onclick: () => {
       layout.widths = sizes(null, layout.widths.length); layout.heights = sizes(null, layout.heights.length);
       applySizes(); save();
-    } }, "Reset panel sizes"),
-    h("div", { class: "layout-quick" },
-      h("button", { type: "button", "data-layout-control": "default", title: "Chat on the left, PDF on the right",
-        onclick: () => choose(["chat", "pdf"], "columns", true) }, "Default"),
-      h("button", { type: "button", "data-layout-control": "overleaf", title: "LaTeX on the left, PDF on the right",
-        onclick: () => choose(["latex", "pdf"], "columns", true) }, "Overleaf")));
+    } }, "Reset panel sizes"));
   if (focused) pop.querySelector('[data-layout-control="' + focused + '"]')?.focus();
 }
 
