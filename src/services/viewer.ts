@@ -251,6 +251,74 @@ const EMBED_CSS = `  :root[data-embed] html, :root[data-embed] body { background
   :root[data-embed] #msg, :root[data-embed] #zlvl, :root[data-embed] #pagetotal, :root[data-embed] #empty { color: var(--wlm-muted); }
   :root[data-embed] #bar button, :root[data-embed] #download-pdf, :root[data-embed] #pageinput {
     background: var(--wlm-bg); color: var(--wlm-text); border-color: var(--wlm-line); }
+  :root[data-embed] #bar.pdf-bar { gap: 8px; padding: 6px 10px; }
+  :root[data-embed] #bar.pdf-bar b, :root[data-embed] #bar.pdf-bar #download-pdf { display: none; }
+  :root[data-embed] #bar.pdf-bar #msg { display: none; font-size: 12px; }
+  :root[data-embed] #bar.pdf-bar #msg.show { display: inline; }
+  :root[data-embed] #bar.pdf-bar #dot { flex: none; width: 7px; height: 7px; }
+  :root[data-embed] #bar.pdf-bar #tools { margin-left: auto; gap: 4px; }
+  :root[data-embed] #bar.pdf-bar button { height: 22px; line-height: 20px; font-size: 12px;
+    transition: background .15s ease, color .15s ease, border-color .15s ease, filter .15s ease; }
+  :root[data-embed] #bar.pdf-bar #outlinetoggle,
+  :root[data-embed] #bar.pdf-bar #findtoggle,
+  :root[data-embed] #bar.pdf-bar #zout,
+  :root[data-embed] #bar.pdf-bar #zin,
+  :root[data-embed] #bar.pdf-bar #fit {
+    display: inline-flex; align-items: center; justify-content: center;
+    background: transparent; border: 1px solid transparent; border-radius: 7px;
+    color: var(--wlm-muted); padding: 0 6px; min-width: 22px; }
+  :root[data-embed] #bar.pdf-bar #outlinetoggle:hover,
+  :root[data-embed] #bar.pdf-bar #findtoggle:hover,
+  :root[data-embed] #bar.pdf-bar #zout:hover,
+  :root[data-embed] #bar.pdf-bar #zin:hover,
+  :root[data-embed] #bar.pdf-bar #fit:hover {
+    background: color-mix(in srgb, var(--wlm-text) 10%, transparent); color: var(--wlm-text); }
+  :root[data-embed] #bar.pdf-bar #outlinetoggle.on,
+  :root[data-embed] #bar.pdf-bar #findtoggle.on {
+    background: color-mix(in srgb, var(--wlm-accent, light-dark(#ba5737, #e07a55)) 16%, transparent);
+    border-color: color-mix(in srgb, var(--wlm-accent, light-dark(#ba5737, #e07a55)) 32%, transparent);
+    color: var(--wlm-accent, light-dark(#ba5737, #e07a55)); }
+  :root[data-embed] #bar.pdf-bar #ctoggle {
+    display: inline-flex; align-items: center; gap: 4px; margin-left: 8px;
+    background: color-mix(in srgb, var(--wlm-text) 6%, transparent);
+    border: 1px solid transparent; border-radius: 99px; color: var(--wlm-text); padding: 0 9px; }
+  :root[data-embed] #bar.pdf-bar #ctoggle:hover {
+    background: color-mix(in srgb, var(--wlm-text) 12%, transparent); }
+  :root[data-embed] #bar.pdf-bar #ctoggle.has-comments {
+    background: color-mix(in srgb, light-dark(#d97706, #f59e0b) 16%, transparent);
+    border-color: color-mix(in srgb, light-dark(#d97706, #f59e0b) 35%, transparent);
+    color: light-dark(#92400e, #fcd34d); }
+  :root[data-embed] #bar.pdf-bar #ctoggle.has-comments:hover {
+    background: color-mix(in srgb, light-dark(#d97706, #f59e0b) 24%, transparent); }
+  :root[data-embed] #bar.pdf-bar #ctoggle.on {
+    background: color-mix(in srgb, light-dark(#d97706, #f59e0b) 26%, transparent);
+    border-color: color-mix(in srgb, light-dark(#d97706, #f59e0b) 55%, transparent);
+    color: light-dark(#78350f, #fef3c7); }
+  :root[data-embed] #bar.pdf-bar #ccount { font-variant-numeric: tabular-nums; font-weight: 600; }
+  :root[data-embed][data-agent] #bar.pdf-bar #send-comments {
+    background: var(--wlm-accent, light-dark(#ba5737, #e07a55)); color: #fff;
+    border: 1px solid transparent; border-radius: 99px; min-width: 28px; padding: 0 9px; }
+  :root[data-embed][data-agent] #bar.pdf-bar #send-comments:hover:not(:disabled) {
+    background: var(--wlm-accent, light-dark(#ba5737, #e07a55)); filter: brightness(1.08); }
+  :root[data-embed][data-agent] #bar.pdf-bar #send-comments:disabled {
+    background: color-mix(in srgb, var(--wlm-text) 7%, transparent);
+    color: var(--wlm-muted); border-color: transparent; opacity: .55; }
+  :root[data-embed] #bar.pdf-bar #pagewrap {
+    margin-left: 8px; height: 22px; box-sizing: border-box; gap: 2px; padding: 0 7px 0 4px;
+    background: var(--wlm-bg); border: 1px solid color-mix(in srgb, var(--wlm-line) 75%, transparent);
+    border-radius: 99px; font-size: 12px; }
+  :root[data-embed] #bar.pdf-bar #pagewrap:focus-within {
+    border-color: var(--wlm-accent, light-dark(#ba5737, #e07a55)); }
+  :root[data-embed] #bar.pdf-bar #pageinput {
+    width: 28px; height: 18px; padding: 0; border: none; background: transparent;
+    color: var(--wlm-text); font-weight: 500; outline: none; }
+  :root[data-embed] #bar.pdf-bar #pagetotal { font-size: 11.5px; }
+  :root[data-embed] #bar.pdf-bar #zout { margin-left: 8px; padding: 0 5px; }
+  :root[data-embed] #bar.pdf-bar #zlvl { margin: 0 -2px; min-width: 36px; font-size: 12px; }
+  :root[data-embed] #bar.pdf-bar #zin { padding: 0 5px; }
+  :root[data-embed] #bar.pdf-bar #fit { margin-left: 2px; }
+  :root[data-embed] #bar.pdf-bar button:focus-visible {
+    outline: 2px solid var(--wlm-accent, light-dark(#ba5737, #e07a55)); outline-offset: 1px; }
   :root[data-embed] #findbar { background: var(--wlm-panel); color: var(--wlm-text); border-color: var(--wlm-line); }
   :root[data-embed] #findinput { background: var(--wlm-bg); color: var(--wlm-text); border-color: var(--wlm-line); }
   :root[data-embed] #findcount { color: var(--wlm-muted); }
@@ -564,7 +632,7 @@ ${COMMENT_CSS}
     box-shadow: 0 4px 16px #0004; }
 </style></head>
 <body>
-<div id="bar" class="pdf-bar"><span id="dot"></span><b>${safe}</b><span id="msg">live — reloads on compile</span>
+<div id="bar" class="pdf-bar"><span id="dot" title="Live preview — reloads automatically when compiled"></span><b>${safe}</b><span id="msg">live — reloads on compile</span>
   <span id="tools">
     <button type="button" id="outlinetoggle" title="Table of contents" aria-label="Table of contents" aria-expanded="false">☰</button>
     <button type="button" id="findtoggle" title="Find in PDF (Ctrl/⌘+F)" aria-label="Find in PDF" aria-expanded="false"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></button>
@@ -831,7 +899,13 @@ function showEmpty(info) {
   }
   empty.setAttribute('data-show', '');
 }
-function flash(t) { msg.textContent = t; setTimeout(() => { msg.textContent = 'live — reloads on compile'; }, 1500); }
+let flashTimer;
+function flash(t) {
+  msg.textContent = t;
+  msg.classList.add('show');
+  clearTimeout(flashTimer);
+  flashTimer = setTimeout(() => { msg.textContent = 'live — reloads on compile'; msg.classList.remove('show'); }, 1500);
+}
 
 // Zoom controls (the PDFViewer component has no toolbar of its own). Manual currentScale
 // arithmetic so it works regardless of pdf.js version; clamps well below the default so you can
@@ -1452,6 +1526,7 @@ async function refreshComments() {
     list = await (await fetch(cbase(), { cache: 'no-store' })).json();
   } catch { return; }
   ccount.textContent = String(list.length);
+  ctoggle.classList.toggle('has-comments', list.length > 0);
   lastComments = list;
   updateToolbarSend();
   // Build the panel first so nothing (e.g. a highlight error) can keep the list from rendering.

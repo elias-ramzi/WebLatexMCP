@@ -113,12 +113,27 @@ function waitReady() {
   }, 10000);
 }
 
+function updateDownloadLink(paper) {
+  const dl = $("#tx-download");
+  if (!dl) return;
+  if (!paper) {
+    dl.hidden = true;
+    dl.removeAttribute("href");
+    return;
+  }
+  const base = (view.rootFile ? view.rootFile.replace(/\.tex$/i, "") : paper).split("/").pop() || paper;
+  dl.href = "/p/" + encodeURIComponent(paper) + "/pdf";
+  dl.download = base.toLowerCase().endsWith(".pdf") ? base : base + ".pdf";
+  dl.hidden = false;
+}
+
 /** @param {string | null} paper */
 export async function showViewer(paper) {
   const gen = ++view.gen;
   view.paper = paper;
   view.texFiles = [];
   menuClose($("#tx-root-menu"));
+  menuClose($("#tx-more-menu"));
   const frame = $("#tx-frame"), none = $("#tx-none");
   clearTimeout(view.slow);
   if (!paper) {
@@ -129,15 +144,18 @@ export async function showViewer(paper) {
     view.rootSource = null;
     view.what = "";
     setWhat("", "", false);
+    updateDownloadLink(null);
     if (viewerHooks.rootChanged) viewerHooks.rootChanged(null, null);
     return;
   }
   setWhat("Loading PDF…", "", false);
+  updateDownloadLink(null);
   try {
     const r = await api("GET", "/api/viewer?paper=" + encodeURIComponent(paper));
     if (gen !== view.gen) return;
     const open = viewerOrigin() + r.path, url = embedUrl(open);
     applyRoot(r, paper);
+    updateDownloadLink(paper);
     $("#tx-open").href = open;
     none.hidden = true;
     frame.hidden = false;
@@ -150,6 +168,7 @@ export async function showViewer(paper) {
     view.rootSource = null;
     view.what = "";
     setWhat("", "", false);
+    updateDownloadLink(null);
     if (viewerHooks.rootChanged) viewerHooks.rootChanged(null, null);
     none.hidden = false;
     none.replaceChildren(h("b", {}, "PDF preview unavailable. "), /** @type {Error} */ (e).message);
@@ -170,6 +189,7 @@ async function pickRoot(nextRoot) {
     if (gen !== view.gen || paper !== view.paper) return;
     const open = viewerOrigin() + r.path, url = embedUrl(open);
     applyRoot(r, paper);
+    updateDownloadLink(paper);
     $("#tx-open").href = open;
     $("#tx-none").hidden = true;
     $("#tx-frame").hidden = false;
@@ -379,5 +399,23 @@ export function wireViewer() {
   btn.addEventListener("keydown", (/** @type {KeyboardEvent} */ e) => {
     if (e.key === "ArrowDown" && !menu.matches(":popover-open")) { e.preventDefault(); rootMenu(); }
   });
-  $("#tx-reload").onclick = reloadFrame;
+  const moreBtn = $("#tx-more"), moreMenu = $("#tx-more-menu");
+  const placeMoreMenu = () => {
+    if (ANCHORED) return;
+    const r = moreBtn.getBoundingClientRect(), w = moreMenu.offsetWidth || 180, hgt = moreMenu.offsetHeight || 88;
+    moreMenu.style.left = Math.max(8, Math.min(r.right - w, innerWidth - w - 8)) + "px";
+    const below = r.bottom + 4;
+    moreMenu.style.top = (below + hgt > innerHeight - 8 ? Math.max(8, r.top - hgt - 4) : below) + "px";
+  };
+  menuInit(moreMenu, () => { moreBtn.setAttribute("aria-expanded", "false"); });
+  moreMenu.addEventListener("toggle", (/** @type {any} */ e) => {
+    moreBtn.setAttribute("aria-expanded", e.newState === "open" ? "true" : "false");
+  });
+  moreBtn.onclick = () => {
+    if (moreMenu.matches(":popover-open")) { menuClose(moreMenu); return; }
+    menuOpen(moreMenu, "--tx-more", moreBtn);
+    placeMoreMenu();
+  };
+  $("#tx-reload").onclick = () => { menuClose(moreMenu); reloadFrame(); };
+  $("#tx-open").addEventListener("click", () => { menuClose(moreMenu); });
 }
