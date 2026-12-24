@@ -38,6 +38,7 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
 
 ### Fixed
 
+- **Removed duplicate `Auto-sync` label inside the `Sync ▾` dropdown:** kept `#c-sync-pill` labeled `Sync details…` when idle/off instead of repeating `Auto-sync` under the inline toggle.
 - **Fixed `Sync ▾` and PDF `⋯` dropdown menus not opening & modernized all popover menus:** corrected swapped `source`/`anchor` arguments passed to `menuOpen(el, source, anchor)` in `ui/js/app.js` and `ui/js/viewer.js`, and refreshed `#tx-root-menu`, `#src-menu`, `#tx-more-menu`, `#c-sync-menu`, `#row-menu`, `#set-pop`, `#c-pop`/`#c-pop2`, and `#layout-pop` with frosted card surfaces, layered shadows, clean UI-font rows, accent active states, sleek search inputs, and subtle open/close transitions.
 - **Compact Overleaf-style compile warnings pill:** warnings-only compiles no longer auto-open the full-width `#cx-out` banner. A compact `#cx-warn-btn` pill (`⚠ N`, or `✕ E · ⚠ N` with errors) next to `Compile` toggles the log/warnings drawer on demand (expanding warnings automatically on click). `#cx-out` still auto-opens on compile errors or missing packages.
 - **Web UI failing to load papers after `51152a0`:** `ui/js/app.js` imported `say` instead of `chatSay` from `./chat.js`, throwing a module `SyntaxError` before bootstrapping the sidebar. Fixed the import and added a regression test in `test/unit/ui.test.ts` verifying every static ES module named import in `ui/js/*.js` resolves to an exported symbol.

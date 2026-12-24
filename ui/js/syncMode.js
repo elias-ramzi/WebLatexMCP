@@ -95,14 +95,14 @@ function updateSyncBadge(settings, state) {
     btn.title = "Checking Overleaf for updates…";
   } else if (enabled) {
     btn.classList.add("live");
-    btn.textContent = "⟳ Auto-sync";
+    btn.textContent = "Sync details…";
     const last = state?.lastSyncedAt ? " · Last updated " + when(state.lastSyncedAt) : "";
     const modeLabel = CONFLICT_MODE_LABELS.get(settings.conflictMode || "pause") || "Pauses on overlapping edits";
     btn.title = "Auto-sync is on · Checks every " + friendlyInterval(settings.intervalSec || 30) +
       " · " + modeLabel + last;
   } else {
-    btn.textContent = "Auto-sync";
-    btn.title = "Auto-sync with Overleaf is off.";
+    btn.textContent = "Sync details…";
+    btn.title = "View sync status and options.";
   }
   renderSyncMenu();
 }
