@@ -86,6 +86,15 @@ final class PairingLinkTests: XCTestCase {
         XCTAssertThrowsError(try PairingLink("weblatex://pair?v=2&name=Mac&code=c0de"))
     }
 
+    func testLaunchBootstrapOnlyOffersANonEmptyPairingLink() {
+        let url = "weblatex://pair?v=2&name=Mac&url=http%3A%2F%2F100.64.0.1%3A7798%2Fmcp&code=c0de"
+        XCTAssertEqual(
+            LaunchBootstrap.pairingURL(from: [LaunchBootstrap.pairingURLKey: "  \(url)\n"]),
+            url)
+        XCTAssertNil(LaunchBootstrap.pairingURL(from: [LaunchBootstrap.pairingURLKey: " \n"]))
+        XCTAssertNil(LaunchBootstrap.pairingURL(from: ["SOME_OTHER_SETTING": url]))
+    }
+
     func testComputerCodingKeepsDirectAndLegacyPairings() throws {
         let direct = Computer(
             name: "Mac", hosts: ["100.64.0.1"], port: 7798, fingerprint: "",

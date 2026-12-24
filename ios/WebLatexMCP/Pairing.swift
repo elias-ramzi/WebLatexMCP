@@ -1,6 +1,19 @@
 import Foundation
 import Security
 
+/// Configuration supplied through devicectl's `DEVICECTL_CHILD_` launch-environment channel.
+/// A pairing link is only an offer: PairingLink validates it and ConfirmPairing still asks the
+/// person before any request is sent; no secret-bearing `-e` argument is used.
+enum LaunchBootstrap {
+    static let pairingURLKey = "WEB_LATEX_MCP_PAIRING_URL"
+
+    static func pairingURL(from environment: [String: String]) -> String? {
+        guard let raw = environment[pairingURLKey] else { return nil }
+        let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return value.isEmpty ? nil : value
+    }
+}
+
 /// A computer this phone is paired with. Version 1 stores the HTTPS certificate and addresses;
 /// version 2 stores a direct-MCP endpoint instead. The token is always for one specific service:
 /// a UI pairing never becomes a daemon pairing.

@@ -22,7 +22,14 @@ tmp/
 
 # Xcode: one person's window layout and breakpoints, and local builds of the iPhone app
 xcuserdata/
+*.xcuserstate
 /ios/build/
+/ios/DerivedData/
+/ios/Config/Local.xcconfig
+
+# Local Python helper caches
+__pycache__/
+*.pyc
 
 # Packed Desktop Extension bundle (built on demand / in CI, attached to releases)
 *.mcpb

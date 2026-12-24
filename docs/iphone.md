@@ -2,9 +2,9 @@
 
 A remote control for the [web UI](ui.md): your papers, the Claude of each one, and its PDF, from your
 phone. Claude, git, LaTeX and the files stay on your computer. The app is in [`ios/`](../ios) and you
-install it yourself with Xcode: it is not on the App Store. The original version-1 pairing below
-provides those screens; a separate version-2 pairing opens the smaller direct-MCP preview described
-under [Direct-MCP preview](#direct-mcp-preview).
+install it yourself with Xcode or the included terminal helper: it is not on the App Store. The
+original version-1 pairing below provides those screens; a separate version-2 pairing opens the
+smaller direct-MCP preview described under [Direct-MCP preview](#direct-mcp-preview).
 
 With it you can:
 
@@ -27,18 +27,59 @@ that Claude waits for you only while it is open.
 
 ## Install it
 
-1. Open `ios/WebLatexMCP.xcodeproj` in Xcode.
-2. In **Xcode → Settings → Accounts**, add your Apple ID. A free one is enough.
-3. Select the **WebLatexMCP** target, then **Signing & Capabilities**, and choose your team. If Xcode
-   says the bundle identifier is not available, put one of your own (`com.example.weblatexmcp`).
-4. Plug the iPhone in, unlock it and trust the Mac. Turn on **Settings → Privacy & Security →
-   Developer Mode** on the phone, which restarts it.
-5. Choose the iPhone at the top of Xcode's window and press **Run** (⌘R).
-6. The first time, the phone refuses to open the app. Allow it in **Settings → General → VPN & Device
-   Management**, under your Apple ID.
+One-time setup is still needed: sign into your Apple account in **Xcode → Settings → Accounts**,
+connect and unlock the iPhone, trust the Mac, and enable **Settings → Privacy & Security → Developer
+Mode**. After the first install, trust the developer under **Settings → General → VPN & Device
+Management** if iOS asks. A free Apple ID expires after 7 days; a paid developer account lasts a year.
 
-**With a free Apple ID the app stops opening after 7 days.** Press Run again to renew it: the phone
-stays paired. A paid developer account makes that a year.
+### Automated build and install
+
+The included helper needs **Python 3.10+**, `make`, Xcode, and `xcrun devicectl`. It detects the
+signing team and the sole paired physical iPhone, writes machine-specific settings to the gitignored
+`ios/Config/Local.xcconfig`, and uses a git-derived build number. It does not put team IDs, device IDs,
+or pairing links in git.
+
+```bash
+make -C ios doctor
+make -C ios update
+```
+
+`update` builds, installs, and launches the app. `make -C ios init` only generates the local signing
+config; an existing file is preserved unless you run `make -C ios init FORCE=1`. If automatic
+detection is ambiguous, pass `TEAM=…`, `DEVICE=…`, or `BUNDLE_ID=…` to the same command. Use
+`make -C ios sim` for an unsigned simulator build.
+
+For a direct-MCP pairing handoff, first start the daemon as described below, then run this from the
+**source checkout** with an explicitly selected workspace:
+
+```bash
+make -C ios update PAIR=1 WORKSPACE=/absolute/workspace
+# Or relaunch without rebuilding:
+make -C ios configure PAIR=1 WORKSPACE=/absolute/workspace
+```
+
+`PAIR=1` runs `npm run dev -- daemon pair` after the build/install, captures the short-lived link
+without printing it, and passes it through devicectl's `DEVICECTL_CHILD_` environment channel, not
+through command-line arguments. Other child processes do not inherit pairing variables. The app still
+shows **Confirm Pairing**: check the computer name and tap **Pair**. The script never approves pairing
+itself, starts no daemon, and refuses to guess the default workspace. `WEB_LATEX_MCP_WORKSPACE` can
+replace `WORKSPACE=…`; an existing link can instead be supplied through `WEB_LATEX_MCP_PAIRING_URL`.
+Keep those values out of shared logs and git. The helper refuses `XCODE_XCCONFIG_FILE` for `xcodebuild`
+so an ambient file cannot silently change the signing team, bundle ID, or build number.
+
+### Manual Xcode alternative
+
+1. Create the gitignored `ios/Config/Local.xcconfig` from `Local.xcconfig.example` and set
+   `DEVELOPMENT_TEAM` there, or run `make -C ios init TEAM=…`. **Do not choose a team in Xcode's
+   Signing & Capabilities editor for this project**: it can write `DEVELOPMENT_TEAM` into the tracked
+   `project.pbxproj`, outranking the local config. If Xcode already added that setting (or app-target
+   bundle/version settings), remove them before committing.
+2. Open `ios/WebLatexMCP.xcodeproj` in Xcode. The default bundle ID is in
+   `ios/Config/Base.xcconfig`; put a personal override only in `Local.xcconfig`.
+3. Choose the iPhone at the top of Xcode's window and press **Run** (⌘R).
+
+With a free Apple ID, rerun `make -C ios update` or press **Run** again before the 7-day expiry; the
+phone stays paired.
 
 ## Pair it
 
@@ -153,11 +194,16 @@ discovery obeys the same tool and quota boundary, but hold/reconnect liveness re
 It is SwiftUI. The version-1 REST path is dependency-free and speaks to `UiServer.handleRemote`
 (`src/ui/uiServer.ts`); the version-2 preview uses the Swift MCP SDK pinned to 0.12.1 (iOS 17 and
 MCP 2025-11-25 support). CI does not build it, so run its tests after a change to it, or to what a
-phone may call. Any simulator you have does; `xcrun simctl list devices available` names them:
+phone may call.
 
 ```bash
-xcodebuild test -project ios/WebLatexMCP.xcodeproj -scheme WebLatexMCP -destination 'platform=iOS Simulator,name=iPhone 17'
+make -C ios test       # Python helper tests + Xcode/plist lint
+make -C ios test-sim   # Swift tests; override SIMULATOR='iPhone 17' if needed
 ```
+
+`xcrun simctl list devices available` names the available simulators. The build helper and its tests
+are in `ios/scripts/`; its machine-specific config and products stay under gitignored `ios/Config/`
+and `ios/DerivedData/`.
 
 A simulator has no camera: press **Copy the link instead** under the QR code, then **Paste the
 link** in the app. For version 1, `--remote 127.0.0.1` is enough and opens nothing to the network.

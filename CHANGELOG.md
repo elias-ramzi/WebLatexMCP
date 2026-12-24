@@ -21,6 +21,12 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
   provider provisioning, streaming transcripts, protocol-2026 hold/reconnect liveness, physical-device
   Tailscale validation, and the full assistant migration remain future work.
 
+- **Less-manual iOS build and pairing handoff.** `make -C ios update` auto-detects the signing team
+  and paired iPhone, builds/installs/launches with `devicectl`, and keeps local signing config and
+  products gitignored. `PAIR=1 WORKSPACE=…` requests a fresh link from an explicitly selected daemon
+  and offers it through devicectl's child-environment channel to the existing confirmation screen;
+  it never puts the link in argv, silently pairs, or starts a daemon.
+
 ## [1.0.0] - 2026-12-24
 
 ### Added

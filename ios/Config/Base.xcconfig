@@ -1,0 +1,10 @@
+// Shared build settings for WebLatexMCP.
+// Machine-specific signing overrides belong in the gitignored Local.xcconfig.
+// Do not move signing/team settings into target buildSettings in project.pbxproj.
+
+DEVELOPMENT_TEAM =
+PRODUCT_BUNDLE_IDENTIFIER = io.github.elias-ramzi.weblatexmcp
+MARKETING_VERSION = 1.0
+CURRENT_PROJECT_VERSION = 1
+
+#include? "Local.xcconfig"

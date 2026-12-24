@@ -1,3 +1,4 @@
+import Foundation
 import Observation
 import SwiftUI
 
@@ -22,7 +23,14 @@ final class AppModel {
 
     struct Notice: Equatable { var text: String; var ok: Bool; var id = UUID() }
 
-    init() { use(ComputerStore.load()) }
+    init() {
+        use(ComputerStore.load())
+        // A build script can hand off a fresh link without copy/paste. This never calls `pair`:
+        // the same confirmation sheet used for QR codes and deep links still requires approval.
+        if let text = LaunchBootstrap.pairingURL(from: ProcessInfo.processInfo.environment) {
+            open(text)
+        }
+    }
 
     private func use(_ c: Computer?) {
         let previous = direct
