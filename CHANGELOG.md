@@ -38,6 +38,7 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
 
 ### Fixed
 
+- **Moved `dev` / `Ready` badges to sidebar footer & removed duplicate `Link code folder` from `Sync ▾`:** placed `#dev`, `#c-badge`, and `#s-version` in a compact bottom-left status strip above `Feedback` and `Settings`, keeping `Sync ▾` strictly for Overleaf sync and history (`Link code folder…` remains in the paper menu `▾` next to the title).
 - **Removed duplicate `Auto-sync` label inside the `Sync ▾` dropdown:** kept `#c-sync-pill` labeled `Sync details…` when idle/off instead of repeating `Auto-sync` under the inline toggle.
 - **Fixed `Sync ▾` and PDF `⋯` dropdown menus not opening & modernized all popover menus:** corrected swapped `source`/`anchor` arguments passed to `menuOpen(el, source, anchor)` in `ui/js/app.js` and `ui/js/viewer.js`, and refreshed `#tx-root-menu`, `#src-menu`, `#tx-more-menu`, `#c-sync-menu`, `#row-menu`, `#set-pop`, `#c-pop`/`#c-pop2`, and `#layout-pop` with frosted card surfaces, layered shadows, clean UI-font rows, accent active states, sleek search inputs, and subtle open/close transitions.
 - **Compact Overleaf-style compile warnings pill:** warnings-only compiles no longer auto-open the full-width `#cx-out` banner. A compact `#cx-warn-btn` pill (`⚠ N`, or `✕ E · ⚠ N` with errors) next to `Compile` toggles the log/warnings drawer on demand (expanding warnings automatically on click). `#cx-out` still auto-opens on compile errors or missing packages.

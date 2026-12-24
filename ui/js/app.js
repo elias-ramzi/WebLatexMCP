@@ -3,7 +3,7 @@
 // Routes: #paper/<id> opens a paper; no hash, the last one opened.
 import { $, h, api, fillIcons, flash, sideStore, S, menuInit, menuOpen, menuClose, ANCHORED } from "./dom.js";
 import { copyWithTick } from "./dialogs.js";
-import { side, renderSide, toggleSide, openAdd, newGroup, paperMenu, papersOp, paperTitle, linkCodeRepo } from "./side.js";
+import { side, renderSide, toggleSide, openAdd, newGroup, paperMenu, papersOp, paperTitle } from "./side.js";
 import { chat, openChat, wireChat, resetChat, reopenChat, chatSay } from "./chat.js";
 import { wireVoice, onChatPoll, onPaperChange, voiceHooks } from "./voice.js";
 import { showViewer, wireViewer, showInPdf, getCurrentRoot } from "./viewer.js";
@@ -161,21 +161,11 @@ function updateHead() {
     $("#c-title").textContent = "Improve WebLatexMCP";
     $("#c-meta").textContent = (S.state && S.state.dev && S.state.dev.repo) || "";
     document.title = "Improve WebLatexMCP";
-    $("#c-repo").hidden = $("#c-git").hidden = $("#c-sync-pill").hidden = $("#c-peers").hidden = $("#c-pull").hidden = $("#c-push").hidden = true;
+    $("#c-git").hidden = $("#c-sync-pill").hidden = $("#c-peers").hidden = $("#c-pull").hidden = $("#c-push").hidden = true;
+    updateSyncMenuBtn();
     return;
   }
   const p = current();
-  const repoBtn = $("#c-repo"), repoLabel = $("#c-repo-label");
-  repoBtn.hidden = !p;
-  if (p) {
-    const dir = p.codeDir || "";
-    const base = dir ? dir.replace(/[/\\]+$/, "").split(/[/\\]/).pop() || dir : "";
-    repoBtn.classList.toggle("linked", !!dir);
-    repoLabel.textContent = dir ? base : "Link code folder";
-    repoBtn.title = dir
-      ? "Linked code folder\n" + dir + "\nClick to change or unlink."
-      : "Connect a folder of scripts or data for this paper";
-  }
   const isGit = !!p && p.mode !== "local" && !!p.cloned;
   $("#c-git").hidden = !p || !p.cloned;
   $("#c-sync-pill").hidden = !isGit;
@@ -354,11 +344,6 @@ $("#c-more").onclick = (/** @type {MouseEvent} */ e) => {
   const p = current();
   if (p) paperMenu(p, /** @type {Element} */ (e.currentTarget));
 };
-$("#c-repo").onclick = () => {
-  menuClose($("#c-sync-menu"));
-  const p = current();
-  if (p) linkCodeRepo(p);
-};
 $("#c-pull").onclick = () => { menuClose($("#c-sync-menu")); syncPaper("pull"); };
 $("#c-push").onclick = () => { menuClose($("#c-sync-menu")); syncPaper("push"); };
 $("#c-sync-pill").addEventListener("click", () => menuClose($("#c-sync-menu")));
@@ -367,10 +352,10 @@ $("#c-git").addEventListener("click", () => menuClose($("#c-sync-menu")));
 function updateSyncMenuBtn() {
   const btn = $("#c-sync-menu-btn"), lbl = $("#c-sync-menu-label");
   if (!btn || !lbl) return;
-  const hasAny = ["#c-pull", "#c-push", "#c-sync-pill", "#c-git", "#c-repo"].some((id) => !$(id).hidden);
+  const hasAny = ["#c-pull", "#c-push", "#c-sync-pill", "#c-git"].some((id) => !$(id).hidden);
   btn.hidden = !hasAny || S.paper === DEV;
-  const sep = $("#c-sync-menu-sep");
-  if (sep) sep.hidden = $("#c-repo").hidden || ["#c-pull", "#c-push", "#c-sync-pill", "#c-git"].every((id) => $(id).hidden);
+  const gitSep = $("#c-sync-menu-git-sep");
+  if (gitSep) gitSep.hidden = $("#c-git").hidden || ["#c-pull", "#c-push", "#c-sync-pill"].every((id) => $(id).hidden);
   const pill = $("#c-sync-pill"), git = $("#c-git");
   const states = ["conflict", "err", "syncing", "live"];
   for (const s of states) btn.classList.toggle(s, !pill.hidden && pill.classList.contains(s));
@@ -403,7 +388,7 @@ if (syncMenuBtn && syncMenu) {
     placeSyncMenu();
   };
   const mo = new MutationObserver(updateSyncMenuBtn);
-  for (const id of ["#c-sync-pill", "#c-git", "#c-pull", "#c-push", "#c-repo"]) {
+  for (const id of ["#c-sync-pill", "#c-git", "#c-pull", "#c-push"]) {
     mo.observe($(id), { attributes: true, attributeFilter: ["class", "hidden"] });
   }
 }

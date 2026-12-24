@@ -1906,6 +1906,15 @@ button.danger-fill:hover:not(:disabled) { filter: brightness(1.06); border-color
 #feedback-dlg .fb-link:hover { background: color-mix(in srgb, var(--accent) 12%, transparent); }
 #dev[role="button"] { cursor: pointer; }
 #dev[role="button"]:hover { background: var(--soft); color: var(--fg); }
+.s-status-row {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  padding: 6px 10px 2px; border-top: 1px solid var(--line);
+}
+.s-status-row:has(#dev[hidden]):has(#c-badge:empty):has(#s-version:empty) { display: none; }
+.s-status-row .badge { margin-left: 0; font-size: .6875rem; padding: 1px 7px; }
+.s-status-row #c-badge:empty { display: none; }
+.s-status-row #s-version { margin-left: auto; font-size: .6875rem; color: var(--muted); }
+.s-status-row + .s-foot { border-top: none; padding-top: 4px; }
 
 /* Modern frosted popover menus & file selectors */
 #tx-root-menu, #src-menu, #tx-more-menu, #c-sync-menu, #row-menu, #set-pop, #c-pop, #c-pop2, #layout-pop {

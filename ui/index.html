@@ -50,11 +50,15 @@ try {
     <div id="s-list"></div>
     <div class="rs" id="side-rs" role="separator" tabindex="0" aria-orientation="vertical"
       aria-label="Resize sidebar width" title="Drag or use arrow keys to resize (double-click: back to the default)"></div>
+    <div class="s-status-row">
+      <span id="dev" class="chip" hidden role="button" tabindex="0" title="Open dev chat">dev</span>
+      <span id="c-badge" class="badge idle"></span>
+      <span class="small" id="s-version"></span>
+    </div>
     <div class="s-foot">
       <button type="button" id="dev-btn"
         title="Review this session and draft a copyable GitHub issue"
         ><span data-icon="pen"></span><span>Feedback</span></button>
-      <span class="small" id="s-version" style="flex: 1"></span>
       <button type="button" id="set-btn" title="Settings" aria-label="Settings"
         aria-haspopup="dialog" aria-expanded="false"><span data-icon="gear"></span></button>
     </div>
@@ -72,11 +76,9 @@ try {
           aria-label="Paper menu"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"
           stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg></button></div>
         <div id="c-meta"></div></div>
-      <span id="dev" class="chip" hidden role="button" tabindex="0" title="Open dev chat">dev</span>
       <button type="button" id="c-peers" class="peer-pill" hidden title="Others editing or overlapping edits (click to review)"></button>
-      <span id="c-badge" class="badge idle"></span>
       <button type="button" id="c-sync-menu-btn" class="ghost sync-menu-btn" hidden
-        aria-haspopup="menu" aria-expanded="false" title="Sync, auto-sync, history, and linked folder">
+        aria-haspopup="menu" aria-expanded="false" title="Sync, auto-sync, and history">
         <span id="c-sync-menu-label">Sync</span><span class="sm-chev" aria-hidden="true">▾</span>
       </button>
       <div id="c-sync-menu" hidden role="menu" aria-label="Sync and project actions">
@@ -113,9 +115,6 @@ try {
         <hr id="c-sync-menu-git-sep">
         <button type="button" role="menuitem" id="c-git" class="ghost" hidden
           title="Review changes, saved versions, and drafts">History</button>
-        <hr id="c-sync-menu-sep">
-        <button type="button" role="menuitem" id="c-repo" class="ghost" hidden
-          title="Connect a folder of scripts or data for this paper"><span aria-hidden="true">⌘</span> <span id="c-repo-label">Link code folder</span></button>
       </div>
       <button type="button" id="cx-btn" title="Save &amp; update PDF" hidden>Recompile</button>
       <button type="button" id="cx-warn-btn" class="ghost cx-diag-pill" aria-expanded="false" aria-controls="cx-out" hidden></button>
