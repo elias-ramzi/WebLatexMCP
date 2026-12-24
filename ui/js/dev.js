@@ -215,7 +215,6 @@ async function send(/** @type {string} */ given = "") {
 export function updateDev(st) {
   const d = st && st.dev, b = (d && d.build) || {};
   document.body.classList.toggle("dev-on", !!d);
-  $("#dev-btn").hidden = !d;
   $("#dev").hidden = !d;
   if (!d) { $("#dev-chat").hidden = true; return; }
   const live = d.live, waiting = live ? live.ahead + live.changed : 0;
@@ -236,10 +235,6 @@ export function updateDev(st) {
     : waiting ? "Ship " + liveCount(live) + ": one pull request into dev, merged when its checks pass"
       : "Nothing to ship: the live worktree is at dev";
   $("#dev").classList.toggle("attn", !!d.error || !!d.pending || !!b.problem || !!b.errors);
-  $("#dev-btn").disabled = !d.chat;
-  $("#dev-btn").title = d.chat ? "Ask Claude to change WebLatexMCP: a PR into dev, merged when green; the page reloads"
-    : "The dev chat is off: " + (d.problem || "");
-  $("#dev-btn").classList.toggle("busy", busy);
 }
 
 /** "2 commits and 1 changed file". @param {{ ahead: number, changed: number }} l */
@@ -250,10 +245,14 @@ function liveCount(l) {
 }
 
 export function wireDev() {
-  $("#dev-btn").onclick = () => {
+  const toggleDevChat = () => {
     if (!$("#dev-chat").hidden && reduced()) reduce(false);
     else openDev($("#dev-chat").hidden);
   };
+  $("#dev").onclick = toggleDevChat;
+  $("#dev").addEventListener("keydown", (/** @type {KeyboardEvent} */ e) => {
+    if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggleDevChat(); }
+  });
   $("#dev-min").onclick = (/** @type {Event} */ e) => { e.stopPropagation(); reduce(!reduced()); };
   $(".mini .d-head").addEventListener("click", (/** @type {MouseEvent} */ e) => {
     if (reduced() && !(/** @type {Element} */ (e.target)).closest("button")) reduce(false);

@@ -1,7 +1,8 @@
 // @ts-check
 // The page: the papers at the left, the conversation in the middle, the live PDF at the right.
 // Routes: #paper/<id> opens a paper; no hash, the last one opened.
-import { $, h, api, fillIcons, flash, sideStore, S } from "./dom.js";
+import { $, h, api, fillIcons, flash, sideStore, S, menuInit, menuOpen, menuClose, ANCHORED } from "./dom.js";
+import { copyWithTick } from "./dialogs.js";
 import { side, renderSide, toggleSide, openAdd, newGroup, paperMenu, papersOp, paperTitle, linkCodeRepo } from "./side.js";
 import { chat, openChat, wireChat, resetChat, reopenChat, chatSay } from "./chat.js";
 import { wireVoice, onChatPoll, onPaperChange, voiceHooks } from "./voice.js";
@@ -13,7 +14,7 @@ import { wirePhone } from "./phone.js";
 import { DEV, openDev, restoreDev, updateDev, wireDev } from "./dev.js";
 import { registerPalette, wirePalette, openPalette, openShortcuts, modLabel } from "./palette.js";
 import { wireGit, refreshGitBadge, openGitDrawer } from "./git.js";
-import { wireSyncMode, refreshSyncBadge, openSyncDialog, syncModeHooks } from "./syncMode.js";
+import { wireSyncMode, refreshSyncBadge, openSyncDialog, renderSyncMenu, syncModeHooks } from "./syncMode.js";
 import { wireRefs, openRefs, refsHooks } from "./refs.js";
 import { wireProjectSearch, openProjectSearch, openOutline, searchHooks } from "./projectSearch.js";
 import { wireProjectSettings, openProjectSettings, openChatArchives } from "./projectSettings.js";
@@ -180,6 +181,7 @@ function updateHead() {
   $("#c-sync-pill").hidden = !isGit;
   $("#c-pull").hidden = !p || p.mode === "local";
   $("#c-push").hidden = !isGit;
+  updateSyncMenuBtn();
   if (!$("#c-title").isContentEditable) $("#c-title").textContent = p ? paperTitle(p) : "WebLatexMCP";
   $("#c-meta").textContent = "";
   document.title = p ? paperTitle(p) + " · WebLatexMCP" : "WebLatexMCP";
@@ -279,6 +281,7 @@ registerPalette([
   { id: "keys", group: "Settings", label: "Voice service keys…", run: openApiKeys },
   { id: "creds", group: "Settings", label: "Overleaf & GitHub accounts…", run: openCreds },
   { id: "doctor", group: "Settings", label: "Setup check…", run: openDoctor },
+  { id: "feedback", group: "Settings", label: "Send feedback…", run: openFeedback },
   { id: "shortcuts", group: "Settings", label: "Keyboard shortcuts", shortcut: "?", run: openShortcuts },
   ...getThemes().map((t) => ({ id: "theme:" + t.id, group: "Theme", label: "Theme: " + t.label, run: () => setTheme(t.id) })),
 ], [
@@ -352,11 +355,81 @@ $("#c-more").onclick = (/** @type {MouseEvent} */ e) => {
   if (p) paperMenu(p, /** @type {Element} */ (e.currentTarget));
 };
 $("#c-repo").onclick = () => {
+  menuClose($("#c-sync-menu"));
   const p = current();
   if (p) linkCodeRepo(p);
 };
-$("#c-pull").onclick = () => syncPaper("pull");
-$("#c-push").onclick = () => syncPaper("push");
+$("#c-pull").onclick = () => { menuClose($("#c-sync-menu")); syncPaper("pull"); };
+$("#c-push").onclick = () => { menuClose($("#c-sync-menu")); syncPaper("push"); };
+$("#c-sync-pill").addEventListener("click", () => menuClose($("#c-sync-menu")));
+$("#c-git").addEventListener("click", () => menuClose($("#c-sync-menu")));
+
+function updateSyncMenuBtn() {
+  const btn = $("#c-sync-menu-btn"), lbl = $("#c-sync-menu-label");
+  if (!btn || !lbl) return;
+  const hasAny = ["#c-pull", "#c-push", "#c-sync-pill", "#c-git", "#c-repo"].some((id) => !$(id).hidden);
+  btn.hidden = !hasAny || S.paper === DEV;
+  const sep = $("#c-sync-menu-sep");
+  if (sep) sep.hidden = $("#c-repo").hidden || ["#c-pull", "#c-push", "#c-sync-pill", "#c-git"].every((id) => $(id).hidden);
+  const pill = $("#c-sync-pill"), git = $("#c-git");
+  const states = ["conflict", "err", "syncing", "live"];
+  for (const s of states) btn.classList.toggle(s, !pill.hidden && pill.classList.contains(s));
+  const gitDirty = !git.hidden && (git.classList.contains("dirty") || git.classList.contains("ahead") || git.classList.contains("warn"));
+  btn.classList.toggle("dirty", gitDirty && !pill.classList.contains("conflict") && !pill.classList.contains("err"));
+  lbl.textContent = !pill.hidden && pill.classList.contains("conflict") ? "Needs review"
+    : !pill.hidden && pill.classList.contains("err") ? "Sync issue"
+      : !pill.hidden && pill.classList.contains("syncing") ? "Checking…"
+        : !pill.hidden && pill.classList.contains("live") ? "Synced"
+          : "Sync";
+}
+
+const syncMenuBtn = $("#c-sync-menu-btn"), syncMenu = $("#c-sync-menu");
+if (syncMenuBtn && syncMenu) {
+  const placeSyncMenu = () => {
+    if (ANCHORED) return;
+    const r = syncMenuBtn.getBoundingClientRect(), w = syncMenu.offsetWidth || 220, hgt = syncMenu.offsetHeight || 200;
+    syncMenu.style.left = Math.max(8, Math.min(r.right - w, innerWidth - w - 8)) + "px";
+    const below = r.bottom + 4;
+    syncMenu.style.top = (below + hgt > innerHeight - 8 ? Math.max(8, r.top - hgt - 4) : below) + "px";
+  };
+  menuInit(syncMenu, () => syncMenuBtn.setAttribute("aria-expanded", "false"));
+  syncMenu.addEventListener("toggle", (/** @type {any} */ e) => {
+    syncMenuBtn.setAttribute("aria-expanded", e.newState === "open" ? "true" : "false");
+  });
+  syncMenuBtn.onclick = () => {
+    if (syncMenu.matches(":popover-open")) { menuClose(syncMenu); return; }
+    renderSyncMenu();
+    menuOpen(syncMenu, "--c-sync-menu", syncMenuBtn);
+    placeSyncMenu();
+  };
+  const mo = new MutationObserver(updateSyncMenuBtn);
+  for (const id of ["#c-sync-pill", "#c-git", "#c-pull", "#c-push", "#c-repo"]) {
+    mo.observe($(id), { attributes: true, attributeFilter: ["class", "hidden"] });
+  }
+}
+
+function openFeedback() {
+  const dlg = $("#feedback-dlg"), runBtn = $("#fb-run"), note = $("#fb-note");
+  if (!dlg) return;
+  const canChat = !!chat.paper && chat.paper !== DEV;
+  runBtn.disabled = !canChat;
+  note.hidden = canChat;
+  if (!canChat) note.textContent = "Open a paper to run this in chat, or copy the command to paste into your assistant.";
+  dlg.showModal();
+}
+$("#dev-btn").onclick = openFeedback;
+$("#fb-close").onclick = () => $("#feedback-dlg").close();
+$("#fb-copy").onclick = (/** @type {MouseEvent} */ e) => copyWithTick(e.currentTarget, "/session-feedback", "Copy /session-feedback");
+$("#fb-run").onclick = async () => {
+  const dlg = $("#feedback-dlg");
+  dlg.close();
+  try {
+    await chatSay("/session-feedback");
+    flash("Asked your assistant to prepare a feedback report.");
+  } catch (e) {
+    flash("Could not run feedback: " + /** @type {Error} */ (e).message, 6000);
+  }
+};
 document.addEventListener("keydown", (e) => {
   const mod = e.metaKey || e.ctrlKey;
   if (e.altKey && (e.key === "s" || e.key === "S")) { e.preventDefault(); toggleSide(); }

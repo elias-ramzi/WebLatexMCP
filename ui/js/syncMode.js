@@ -104,6 +104,46 @@ function updateSyncBadge(settings, state) {
     btn.textContent = "Auto-sync";
     btn.title = "Auto-sync with Overleaf is off.";
   }
+  renderSyncMenu();
+}
+
+export function renderSyncMenu() {
+  const wrap = $("#sm-inline");
+  if (!wrap) return;
+  const p = S.state && S.state.papers.find((/** @type {any} */ x) => x.id === S.paper);
+  const isGit = !!p && p.mode !== "local" && !!p.cloned;
+  wrap.hidden = !isGit;
+  if (!isGit) return;
+  const st = sm.paper === S.paper && sm.settings ? sm.settings : { enabled: !!p.syncEnabled, intervalSec: 30, conflictMode: "pause" };
+  const toggle = $("#sm-inline-toggle"), stateLbl = $("#sm-inline-state"), opts = $("#sm-inline-opts");
+  if (toggle) toggle.setAttribute("aria-checked", String(!!st.enabled));
+  if (stateLbl) stateLbl.textContent = st.enabled ? "On" : "Off";
+  if (opts) opts.hidden = !st.enabled;
+  wrap.querySelectorAll("[data-sm-mode]").forEach((/** @type {Element} */ el) => {
+    const on = el.getAttribute("data-sm-mode") === (st.conflictMode || "pause");
+    el.setAttribute("aria-checked", String(on));
+    const ck = el.querySelector(".sm-ck");
+    if (ck) ck.textContent = on ? "✓" : "";
+  });
+  wrap.querySelectorAll("[data-sm-int]").forEach((/** @type {Element} */ el) => {
+    el.classList.toggle("on", Number(el.getAttribute("data-sm-int")) === Number(st.intervalSec || 30));
+  });
+}
+
+async function patchSyncSettings(/** @type {Record<string, any>} */ patch) {
+  if (!S.paper || S.paper === ".dev") return;
+  try {
+    const r = await api("POST", "/api/sync-mode", { paper: S.paper, op: "set", ...patch });
+    sm.paper = S.paper;
+    sm.settings = r.settings;
+    sm.state = r.state;
+    updateSyncBadge(r.settings, r.state);
+    if ($("#sync-dlg")?.open) renderSyncDialog(r.settings, r.state);
+    if (typeof patch.enabled === "boolean") flash(r.settings.enabled ? "Auto-sync turned on." : "Auto-sync turned off.", 2500);
+    if (typeof /** @type {any} */ (window).wlmRefresh === "function") /** @type {any} */ (window).wlmRefresh();
+  } catch (err) {
+    flash(/** @type {Error} */ (err).message, 5000);
+  }
 }
 
 /** @param {any} settings @param {any} state */
@@ -253,4 +293,21 @@ export function wireSyncMode() {
     $("#sync-dlg")?.close();
     if (syncModeHooks.openGit) syncModeHooks.openGit();
   };
+  const inToggle = $("#sm-inline-toggle");
+  if (inToggle) inToggle.onclick = () => {
+    const cur = sm.paper === S.paper && sm.settings ? !!sm.settings.enabled : false;
+    void patchSyncSettings({ enabled: !cur });
+  };
+  document.querySelectorAll("[data-sm-mode]").forEach((el) => {
+    /** @type {HTMLElement} */ (el).onclick = () => {
+      const mode = el.getAttribute("data-sm-mode");
+      if (mode) void patchSyncSettings({ conflictMode: mode });
+    };
+  });
+  document.querySelectorAll("[data-sm-int]").forEach((el) => {
+    /** @type {HTMLElement} */ (el).onclick = () => {
+      const n = Number(el.getAttribute("data-sm-int"));
+      if (Number.isFinite(n)) void patchSyncSettings({ intervalSec: n });
+    };
+  });
 }
