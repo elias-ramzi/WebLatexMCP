@@ -6,6 +6,7 @@ import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { createHash, randomBytes } from 'node:crypto';
 import type { Comment, NewComment } from './commentStore.js';
+import type { NewSharedComment, SharedCommentThread } from './sharedCommentStore.js';
 import type { ResolvedRoot } from '../lib/rootFile.js';
 import { renderMarkdown } from '../lib/markdownRender.js';
 import { isViewableDocument, normalizeDocPath, resolveDocLine } from '../lib/docComments.js';
@@ -97,6 +98,27 @@ export interface ViewerDeps {
   pageOf?(id: string, file: string, line: number): Promise<SyncTexView | null>;
   /** Store a fully-resolved document comment (its `line` computed by the viewer from the file). */
   addDocComment?(id: string, input: NewComment): Promise<Comment> | Comment;
+  /** Optional Git-backed shared comments adapter (`<projectDir>/.weblatexmcp/comments/`). */
+  sharedComments?: ViewerSharedComments;
+}
+
+/** Git-backed shared comment operations exposed by the viewer HTTP API. */
+export interface ViewerSharedComments {
+  list(id: string, surface?: string): Promise<SharedCommentThread[]>;
+  add(id: string, input: NewSharedComment): Promise<SharedCommentThread>;
+  reply(
+    id: string,
+    threadId: string,
+    input: { text: string; author?: string },
+  ): Promise<SharedCommentThread | null>;
+  setResolved(
+    id: string,
+    threadId: string,
+    resolved: boolean,
+    by?: string,
+  ): Promise<SharedCommentThread | null>;
+  remove(id: string, threadId: string): Promise<boolean>;
+  author(id: string): Promise<string>;
 }
 
 /** A markdown document of a project, read through the project sandbox for display. */
@@ -295,6 +317,23 @@ const EMBED_CSS = `  :root[data-embed] html, :root[data-embed] body { background
     border-color: color-mix(in srgb, light-dark(#d97706, #f59e0b) 55%, transparent);
     color: light-dark(#78350f, #fef3c7); }
   :root[data-embed] #bar.pdf-bar #ccount { font-variant-numeric: tabular-nums; font-weight: 600; }
+  :root[data-embed] #bar.pdf-bar #stoggle {
+    display: inline-flex; align-items: center; gap: 4px; margin-left: 4px;
+    background: color-mix(in srgb, var(--wlm-text) 6%, transparent);
+    border: 1px solid transparent; border-radius: 99px; color: var(--wlm-text); padding: 0 9px; }
+  :root[data-embed] #bar.pdf-bar #stoggle:hover {
+    background: color-mix(in srgb, var(--wlm-text) 12%, transparent); }
+  :root[data-embed] #bar.pdf-bar #stoggle.has-shared {
+    background: color-mix(in srgb, light-dark(#4f46e5, #6366f1) 16%, transparent);
+    border-color: color-mix(in srgb, light-dark(#4f46e5, #6366f1) 38%, transparent);
+    color: light-dark(#3730a3, #c7d2fe); }
+  :root[data-embed] #bar.pdf-bar #stoggle.has-shared:hover {
+    background: color-mix(in srgb, light-dark(#4f46e5, #6366f1) 24%, transparent); }
+  :root[data-embed] #bar.pdf-bar #stoggle.on {
+    background: color-mix(in srgb, light-dark(#4f46e5, #6366f1) 28%, transparent);
+    border-color: color-mix(in srgb, light-dark(#4f46e5, #6366f1) 58%, transparent);
+    color: light-dark(#312e81, #e0e7ff); }
+  :root[data-embed] #bar.pdf-bar #scount { font-variant-numeric: tabular-nums; font-weight: 600; }
   :root[data-embed][data-agent] #bar.pdf-bar #send-comments {
     background: var(--wlm-accent, light-dark(#ba5737, #e07a55)); color: #fff;
     border: 1px solid transparent; border-radius: 99px; min-width: 28px; padding: 0 9px; }
@@ -322,7 +361,7 @@ const EMBED_CSS = `  :root[data-embed] html, :root[data-embed] body { background
   :root[data-merged-bar] #bar.pdf-bar { display: none; }
   :root[data-merged-bar] #viewerContainer, :root[data-merged-bar] #empty { inset: 0; }
   :root[data-merged-bar] #findbar, :root[data-merged-bar] .wlm-outline,
-  :root[data-merged-bar] .wlm-panel { top: 0; }
+  :root[data-merged-bar] .wlm-panel, :root[data-merged-bar] #spanel { top: 0; }
   :root[data-embed] #findbar { background: var(--wlm-panel); color: var(--wlm-text); border-color: var(--wlm-line); }
   :root[data-embed] #findinput { background: var(--wlm-bg); color: var(--wlm-text); border-color: var(--wlm-line); }
   :root[data-embed] #findcount { color: var(--wlm-muted); }
@@ -399,10 +438,10 @@ const SEND_ARROW =
   '<path d="M12 19V5m-6 6 6-6 6 6"/></svg>';
 
 const POP_SEND =
-  '<button id="popsend" class="wlm-send" title="Save and send all open comments to the agent" ' +
-  `aria-label="Save and send all open comments to the agent">${SEND_ARROW}</button>`;
+  '<button id="popsend" class="wlm-send" title="Save and send all open annotations to the assistant" ' +
+  `aria-label="Save and send all open annotations to the assistant">${SEND_ARROW}</button>`;
 const TOOLBAR_SEND =
-  '<button type="button" id="send-comments" class="wlm-send" title="Send all open comments to the agent" ' +
+  '<button type="button" id="send-comments" class="wlm-send" title="Send all open annotations to the assistant" ' +
   `aria-label="Send all open comments to the agent" disabled>${SEND_ARROW}</button>`;
 
 /** The shared comment actions for the PDF and Markdown viewers. */
@@ -440,7 +479,7 @@ function pageSendShortcut(e, send) {
 }
 window.addEventListener('keydown', (e) => pageSendShortcut(e, () => {
   if (lastComments.length) sendAllComments();
-  else flash('No open comment to send');
+  else flash('No open annotations');
 }));
 function sendAllComments(saved) {
   if (!agentHost || sending || savingForSend) return;
@@ -453,7 +492,7 @@ function commentSendButton(c) {
   const b = document.createElement('button');
   b.type = 'button';
   b.className = 'wlm-send';
-  b.title = isSent(c) ? 'Comment sent. Send all open comments again' : 'Send all open comments to the agent';
+  b.title = isSent(c) ? 'Annotation sent… click to send again' : 'Send all open annotations to the assistant';
   b.setAttribute('aria-label', b.title);
   b.classList.toggle('sent', isSent(c));
   b.append(document.querySelector('#popsend svg').cloneNode(true));
@@ -478,15 +517,15 @@ onAgent = (answer) => {
   if (!answer) {
     const ask = document.getElementById('askclaude');
     ask.replaceChildren(document.querySelector('#popsend svg').cloneNode(true), ' Send all');
-    ask.title = 'Send all open comments to the agent (Ctrl/⌘+⏎)';
+    ask.title = 'Send all open annotations to the assistant (Ctrl/⌘+⏎)';
     document.getElementById('popnote').placeholder =
-      'Describe the change you want… (⇧⏎ to save, Ctrl/⌘+⏎ to send, Esc to cancel)';
+      'Private note for your assistant… (⇧⏎ to save, Ctrl/⌘+⏎ to send, Esc to cancel)';
   } else {
     if (answer.ok === true && sending && Array.isArray(answer.ids)) {
       for (const id of answer.ids) if (sending.has(id)) sentNotes.set(id, sending.get(id));
     }
     sending = null;
-    flash(answer.ok === true ? 'Sent comments to the agent' : 'Not sent: ' + String(answer.error || 'no answer'));
+    flash(answer.ok === true ? 'Sent annotations to the assistant' : 'Not sent: ' + String(answer.error || 'no answer'));
   }
   updateToolbarSend();
   refreshComments();
@@ -553,8 +592,80 @@ const COMMENT_CSS = `  button.wlm-send { display: none; }
   .wlm-outline-node.collapsed > .wlm-outline-list { display: none; }
   .wlm-outline-empty { padding: 12px; color: #777; font-size: 12px; }
   .wlm-fab { position: fixed; z-index: 20; display: none; font: 12px system-ui, sans-serif;
-    background: #2d4a7a; color: #fff; border: 1px solid #3a5f9a; border-radius: 6px;
-    padding: 4px 9px; cursor: pointer; box-shadow: 0 2px 8px rgba(0,0,0,.4); }
+    background: #b45309; color: #fff; border: 1px solid #d97706; border-radius: 6px;
+    padding: 4px 9px; cursor: pointer; box-shadow: 0 2px 8px rgba(0,0,0,.4); white-space: nowrap; }
+  .wlm-fab:hover { background: #92400e; }
+  .wlm-sfab { position: fixed; z-index: 20; display: none; font: 12px system-ui, sans-serif;
+    background: #4f46e5; color: #fff; border: 1px solid #6366f1; border-radius: 6px;
+    padding: 4px 9px; cursor: pointer; box-shadow: 0 2px 8px rgba(0,0,0,.4); white-space: nowrap; }
+  .wlm-sfab:hover { background: #4338ca; }
+  #stoggle.on { background: #3730a3; border-color: #6366f1; color: #fff; }
+  #stoggle.has-shared { border-color: #6366f1; }
+  .wlm-shl-layer { position: absolute; left: 0; top: 0; right: 0; bottom: 0; pointer-events: none; z-index: 2; }
+  .wlm-shl { position: absolute; background: rgba(79, 114, 229, 0.24); border-radius: 2px;
+    mix-blend-mode: multiply; transition: background .1s, opacity .1s; }
+  .wlm-shl.hot { background: rgba(79, 114, 229, 0.44); }
+  .wlm-shl.resolved { background: rgba(79, 114, 229, 0.11); opacity: 0.5; }
+  .wlm-spin { position: absolute; pointer-events: auto; z-index: 4;
+    min-width: 20px; height: 20px; padding: 0 5px; box-sizing: border-box;
+    border-radius: 99px; border: 1.5px solid #fff; background: #4f46e5; color: #fff;
+    font: 600 10px/17px system-ui, sans-serif; cursor: pointer;
+    box-shadow: 0 2px 6px rgba(30, 27, 75, 0.42);
+    display: inline-flex; align-items: center; justify-content: center;
+    transform: translate(-50%, -50%); transition: transform .12s, background .12s, opacity .12s; }
+  .wlm-spin:hover, .wlm-spin.hot { background: #4338ca; transform: translate(-50%, -50%) scale(1.12); z-index: 6; }
+  .wlm-spin.resolved { background: #64748b; opacity: 0.5; }
+  .wlm-spop { position: fixed; z-index: 22; display: none; width: 296px; max-width: calc(100vw - 16px);
+    max-height: min(460px, calc(100vh - 24px)); overflow: auto; box-sizing: border-box;
+    background: var(--wlm-panel, #1e1e1e); border: 1px solid color-mix(in srgb, #6366f1 55%, var(--wlm-line, #444));
+    border-radius: 10px; padding: 10px; box-shadow: 0 8px 24px rgba(0,0,0,.45);
+    font: 12.5px/1.4 system-ui, sans-serif; color: var(--wlm-text, #e5e7eb); }
+  .wlm-spop-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 6px; }
+  .wlm-spop-title { font-weight: 600; font-size: 12px; color: light-dark(#3730a3, #a5b4fc); display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .wlm-spop-close { border: none; background: transparent; color: var(--wlm-muted, #9aa); font-size: 16px;
+    line-height: 1; padding: 0 3px; cursor: pointer; border-radius: 4px; }
+  .wlm-spop-close:hover { color: var(--wlm-text, #fff); background: rgba(128,128,128,.2); }
+  .wlm-squote { color: var(--wlm-muted, #9aa); font-size: 11px; margin-bottom: 6px; max-height: 44px; overflow: auto;
+    border-left: 2px solid #6366f1; padding-left: 6px; }
+  .wlm-sauthor { width: 100%; box-sizing: border-box; margin-bottom: 6px;
+    background: var(--wlm-bg, #111); color: var(--wlm-text, #eee); border: 1px solid var(--wlm-line, #444);
+    border-radius: 5px; padding: 4px 7px; font: 12px system-ui, sans-serif; }
+  .wlm-spop textarea { width: 100%; box-sizing: border-box; height: 58px; resize: vertical;
+    background: var(--wlm-bg, #111); color: var(--wlm-text, #eee); border: 1px solid var(--wlm-line, #444);
+    border-radius: 5px; padding: 6px 7px; font: 12.5px system-ui, sans-serif; }
+  .wlm-spop-row { display: flex; justify-content: flex-end; align-items: center; gap: 6px; margin-top: 8px; }
+  .wlm-spop-row button { font: 11.5px system-ui, sans-serif; padding: 3px 9px; border-radius: 5px;
+    cursor: pointer; background: var(--wlm-bg, #2a2a2a); color: var(--wlm-text, #ddd); border: 1px solid var(--wlm-line, #444); }
+  .wlm-spop-row button:hover { background: color-mix(in srgb, var(--wlm-text, #fff) 10%, var(--wlm-bg, #2a2a2a)); }
+  .wlm-spop-row .wlm-sprimary { background: #4f46e5; border-color: #6366f1; color: #fff; font-weight: 500; }
+  .wlm-spop-row .wlm-sprimary:hover { background: #4338ca; }
+  .wlm-spop-row .wlm-sdel { margin-right: auto; }
+  .wlm-spop-row .wlm-sdel:hover { background: #5a2020; border-color: #7a3030; color: #fff; }
+  .wlm-smsgs { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; max-height: 190px; overflow: auto; }
+  .wlm-smsg { background: color-mix(in srgb, #6366f1 8%, var(--wlm-bg, #141418)); border-radius: 6px; padding: 6px 8px; }
+  .wlm-smsg-meta { display: flex; justify-content: space-between; gap: 6px; font-size: 10.5px; color: var(--wlm-muted, #9aa); margin-bottom: 2px; }
+  .wlm-smsg-meta b { color: var(--wlm-text, #e5e7eb); font-weight: 600; }
+  .wlm-smsg-text { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
+  .wlm-sbadge { font-size: 10px; font-weight: 600; padding: 1px 5px; border-radius: 99px;
+    background: color-mix(in srgb, #64748b 28%, transparent); color: var(--wlm-muted, #cbd5e1); }
+  .wlm-spanel { width: 300px; max-width: 90vw; }
+  .wlm-spanel .wlm-phead { color: light-dark(#3730a3, #a5b4fc); }
+  .wlm-sfilter { font: 11px system-ui, sans-serif; color: var(--wlm-muted, #9aa); display: inline-flex;
+    align-items: center; gap: 4px; text-transform: none; letter-spacing: 0; cursor: pointer; font-weight: 400; }
+  .wlm-sitem { padding: 9px 12px; border-top: 1px solid #262626; }
+  .wlm-sitem:hover { background: color-mix(in srgb, #6366f1 8%, transparent); }
+  .wlm-sitem.resolved { opacity: 0.62; }
+  .wlm-sitem-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 4px; }
+  .wlm-sitem-loc { font: 11px ui-monospace, SFMono-Regular, monospace; color: light-dark(#4338ca, #a5b4fc);
+    cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-flex; align-items: center; gap: 5px; }
+  .wlm-sdot { width: 7px; height: 7px; border-radius: 50%; background: #6366f1; flex: none; }
+  .wlm-sitem.resolved .wlm-sdot { background: #64748b; }
+  .wlm-sreply-inline { display: flex; gap: 4px; margin-top: 6px; }
+  .wlm-sreply-inline input { flex: 1; min-width: 0; background: #111; color: #eee; border: 1px solid #3a3a44;
+    border-radius: 4px; padding: 3px 6px; font: 11.5px system-ui, sans-serif; }
+  .wlm-sreply-inline button { background: #4f46e5; color: #fff; border: 1px solid #6366f1;
+    border-radius: 4px; padding: 2px 8px; font: 11px system-ui, sans-serif; cursor: pointer; }
+  .wlm-sreply-inline button:hover { background: #4338ca; }
   .wlm-pop { position: fixed; z-index: 21; display: none; width: 264px; background: #1e1e1e;
     border: 1px solid #444; border-radius: 8px; padding: 10px; box-shadow: 0 4px 16px rgba(0,0,0,.5);
     font: 13px system-ui, sans-serif; color: #ddd; }
@@ -647,8 +758,9 @@ ${COMMENT_CSS}
   <span id="tools">
     <button type="button" id="outlinetoggle" title="Table of contents" aria-label="Table of contents" aria-expanded="false">☰</button>
     <button type="button" id="findtoggle" title="Find in PDF (Ctrl/⌘+F)" aria-label="Find in PDF" aria-expanded="false"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></button>
-    <button id="ctoggle" title="Comments — select PDF text to add one">💬 <span id="ccount">0</span></button>
+    <button id="ctoggle" title="Annotations — private notes for your assistant">✦ <span id="ccount">0</span></button>
     ${TOOLBAR_SEND}
+    <button type="button" id="stoggle" title="Comments — shared co-author threads (Git-synced)">💬 <span id="scount">0</span></button>
     <span id="pagewrap" title="Jump to page">
       <input id="pageinput" type="number" min="1" value="" inputmode="numeric" aria-label="Current page" disabled>
       <span id="pagetotal">/ &mdash;</span>
@@ -676,15 +788,33 @@ ${COMMENT_CSS}
 <div id="viewerContainer"><div id="viewer" class="pdfViewer"></div></div>
 <div id="citation-preview" role="tooltip" hidden></div>
 <div id="empty">No compiled PDF yet. Run <code>compile</code> in your agent — this updates automatically.</div>
-<button class="wlm-fab" id="fab">💬 Comment</button>
+<button class="wlm-fab" id="fab">✦ Annotate</button>
+<button class="wlm-sfab" id="sfab">💬 Comment</button>
 <div class="wlm-pop" id="pop">
   <div class="q" id="popq"></div>
-  <textarea id="popnote" placeholder="Describe the change you want… (⇧⏎ to save, Esc to cancel)"></textarea>
-  <div class="row"><button id="popdel" class="wlm-del" title="Delete the comment (↶ Undo in the panel brings it back)">Delete</button><button id="popcancel">Cancel</button><button id="popsave">Save</button>${POP_SEND}</div>
+  <textarea id="popnote" placeholder="Private note for your assistant… (⇧⏎ to save, Esc to cancel)"></textarea>
+  <div class="row"><button id="popdel" class="wlm-del" title="Delete the annotation (↶ Undo in the panel brings it back)">Delete</button><button id="popcancel">Cancel</button><button id="popsave">Save</button>${POP_SEND}</div>
 </div>
 <div class="wlm-panel" id="panel">
-  <div class="wlm-phead"><span>Comments</span><span class="wlm-phbtns"><button id="undodel" title="Restore the last deleted comment">↶ Undo</button><button id="askclaude" title="Copy a prompt for your agent">📋 Copy prompt</button></span></div>
+  <div class="wlm-phead"><span>Annotations</span><span class="wlm-phbtns"><button id="undodel" title="Restore the last deleted annotation">↶ Undo</button><button id="askclaude" title="Copy a prompt for your assistant">📋 Copy prompt</button></span></div>
   <div id="panellist"></div>
+</div>
+<div class="wlm-spop" id="spop" role="dialog" aria-label="Shared comment">
+  <div class="wlm-spop-head"><span class="wlm-spop-title" id="spoptitle">New comment</span><button type="button" class="wlm-spop-close" id="spopclose" aria-label="Close">&times;</button></div>
+  <div class="wlm-squote" id="spopq"></div>
+  <div class="wlm-smsgs" id="spopmsgs"></div>
+  <input class="wlm-sauthor" id="spopauthor" type="text" maxlength="120" placeholder="Your name" aria-label="Author name">
+  <textarea id="spopnote" placeholder="Share a comment with co-authors… (Ctrl/⌘+⏎ to post, Esc to cancel)"></textarea>
+  <div class="wlm-spop-row" id="spopactions">
+    <button type="button" class="wlm-sdel" id="spopdel" title="Delete this shared comment thread">Delete</button>
+    <button type="button" id="spopresolve">Resolve</button>
+    <button type="button" id="spopcancel">Cancel</button>
+    <button type="button" class="wlm-sprimary" id="spopsubmit">Post comment</button>
+  </div>
+</div>
+<div class="wlm-panel wlm-spanel" id="spanel" aria-label="Shared comments">
+  <div class="wlm-phead"><span>Comments</span><span class="wlm-phbtns"><label class="wlm-sfilter"><input type="checkbox" id="sshowresolved"> Resolved</label><button type="button" id="sclose" title="Close comments" aria-label="Close comments">&times;</button></span></div>
+  <div id="spanellist"></div>
 </div>
 <script type="module">
 ${EMBED_JS}
@@ -891,10 +1021,12 @@ function postPdfState() {
     total,
     zoom: Number.isFinite(pdfViewer.currentScale) ? Math.round(pdfViewer.currentScale * 100) : 0,
     comments: Array.isArray(lastComments) ? lastComments.length : 0,
+    sharedComments: Array.isArray(lastShared) ? lastShared.filter((t) => !t.resolved).length : 0,
     canSend: !toolbarSend.disabled,
     outlineOpen: !outlineDrawer.hidden,
     findOpen: !findBar.hidden,
     commentsOpen: panel.classList.contains('open'),
+    sharedOpen: spanel.classList.contains('open'),
   }, sourceHost);
 }
 function setDot(c) { lastDot = c; dot.style.background = c; postPdfState(); }
@@ -904,6 +1036,7 @@ onHostCmd = (d) => {
   if (d.cmd === 'outline') setOutline(outlineDrawer.hidden);
   else if (d.cmd === 'find') { if (findBar.hidden) openFind(); else closeFind(); }
   else if (d.cmd === 'comments') ctoggle.click();
+  else if (d.cmd === 'sharedComments') stoggle.click();
   else if (d.cmd === 'send') { if (!toolbarSend.disabled) toolbarSend.click(); }
   else if (d.cmd === 'zoomIn') zoomBy(ZOOM_STEP);
   else if (d.cmd === 'zoomOut') zoomBy(1 / ZOOM_STEP);
@@ -1246,8 +1379,9 @@ async function tick() {
 }
 tick();
 
-// --- Comments: select PDF text -> attach a note -> POST it; SyncTeX maps it to source. ---
+// --- Annotations (private) & Comments (Git-backed shared co-author threads). ---
 const fab = document.getElementById('fab');
+const sfab = document.getElementById('sfab');
 const pop = document.getElementById('pop');
 const popq = document.getElementById('popq');
 const popnote = document.getElementById('popnote');
@@ -1255,7 +1389,27 @@ const ctoggle = document.getElementById('ctoggle');
 const ccount = document.getElementById('ccount');
 const panel = document.getElementById('panel');
 const panellist = document.getElementById('panellist');
+const stoggle = document.getElementById('stoggle');
+const scount = document.getElementById('scount');
+const spanel = document.getElementById('spanel');
+const spanellist = document.getElementById('spanellist');
+const sshowResolved = document.getElementById('sshowresolved');
+const spop = document.getElementById('spop');
+const spopTitle = document.getElementById('spoptitle');
+const spopQ = document.getElementById('spopq');
+const spopMsgs = document.getElementById('spopmsgs');
+const spopAuthor = document.getElementById('spopauthor');
+const spopNote = document.getElementById('spopnote');
+const spopDel = document.getElementById('spopdel');
+const spopResolve = document.getElementById('spopresolve');
+const spopSubmit = document.getElementById('spopsubmit');
+const SHARED_KEEP = '#bar, #spanel, #sfab, #spop, .wlm-spin';
 let pending = null;
+let sharedPending = null;
+let sharedPopThread = null;
+let lastShared = [];
+let sharedAuthor = 'Researcher';
+let sharedReplyEditing = false;
 
 // The selection's start point, converted to PDF points from the page's top-left (synctex space).
 function selectionAnchor() {
@@ -1303,32 +1457,50 @@ function selectionAnchor() {
 }
 
 document.addEventListener('selectionchange', () => {
-  if (pop.style.display === 'block') return;
+  if (pop.style.display === 'block' || spop.style.display === 'block') return;
   const a = selectionAnchor();
   if (a) {
     fab._anchor = a;
-    fab.style.left = Math.min(window.innerWidth - 110, a.cx) + 'px';
-    fab.style.top = Math.max(40, a.cy - 34) + 'px';
+    sfab._anchor = a;
+    const top = Math.max(40, a.cy - 34) + 'px';
+    const left = Math.max(8, Math.min(window.innerWidth - 210, a.cx));
+    fab.style.left = left + 'px';
+    fab.style.top = top;
     fab.style.display = 'block';
+    sfab.style.left = Math.min(window.innerWidth - 105, left + (fab.offsetWidth || 92) + 6) + 'px';
+    sfab.style.top = top;
+    sfab.style.display = 'block';
   } else {
     fab.style.display = 'none';
+    sfab.style.display = 'none';
   }
 });
 
 fab.addEventListener('mousedown', (e) => e.preventDefault()); // don't drop the selection
+sfab.addEventListener('mousedown', (e) => e.preventDefault()); // don't drop the selection
 fab.addEventListener('click', () => {
   const a = fab._anchor;
   if (!a) return;
+  closeSpop();
   pending = a;
   popEdit = null;
   pop.classList.remove('editing');
   popq.textContent = a.quote.length > 180 ? a.quote.slice(0, 180) + '…' : a.quote;
   fab.style.display = 'none';
+  sfab.style.display = 'none';
   pop.style.left = Math.min(window.innerWidth - 280, a.cx) + 'px';
   pop.style.top = Math.min(window.innerHeight - 170, a.cy + 8) + 'px';
   pop.style.display = 'block';
   popnote.value = '';
   popnote.focus();
+});
+sfab.addEventListener('click', () => {
+  const a = sfab._anchor;
+  if (!a) return;
+  closePop();
+  fab.style.display = 'none';
+  sfab.style.display = 'none';
+  openNewSharedPop(a);
 });
 
 /** The comment the popup edits, when it was opened on one (else it writes a new one). */
@@ -1341,6 +1513,7 @@ function openEditPop(c, x, y) {
   popq.textContent = quote.length > 180 ? quote.slice(0, 180) + '…' : quote;
   popq.style.display = quote ? '' : 'none';
   fab.style.display = 'none';
+  sfab.style.display = 'none';
   pop.classList.add('editing');
   pop.style.left = Math.max(8, Math.min(window.innerWidth - 280, x)) + 'px';
   pop.style.top = Math.max(40, Math.min(window.innerHeight - 170, y + 8)) + 'px';
@@ -1361,6 +1534,7 @@ document.getElementById('popcancel').onclick = closePop;
 // closes it. An empty note just closes: no new comment, and an edited one is left as it was.
 document.addEventListener('pointerdown', (e) => {
   if (e.button !== 0 || pop.style.display !== 'block') return;
+  if (e.target && e.target.closest && e.target.closest('#sfab, #spop, #spanel, .wlm-spin')) return;
   if (e.target && e.target.closest && e.target.closest('#pop, #send-comments')) return;
   if (popnote.value.trim()) document.getElementById('popsave').click();
   else closePop();
@@ -1371,7 +1545,7 @@ document.getElementById('popdel').onclick = async () => {
   closePop();
   try {
     await fetch(cbase() + '/' + encodeURIComponent(c.id) + '/delete', { method: 'POST' });
-    flash('comment deleted — ↶ Undo brings it back');
+    flash('annotation deleted — ↶ Undo brings it back');
   } catch { flash('delete failed'); }
   refreshComments();
 };
@@ -1394,7 +1568,7 @@ async function savePop() {
         body: JSON.stringify({ note: text }),
       });
       if (r.ok) saved = await r.json();
-      flash(r.ok ? 'comment updated' : 'update failed');
+      flash(r.ok ? 'annotation updated' : 'update failed');
     } catch { flash('update failed'); }
     refreshComments();
     return saved;
@@ -1409,9 +1583,9 @@ async function savePop() {
       body: JSON.stringify({ page: pending.page, x: pending.x, y: pending.y, quote: pending.quote, rects: pending.rects, note }),
     });
     if (r.ok) saved = await r.json();
-    flash(r.ok ? 'comment added' : 'comment failed');
+    flash(r.ok ? 'annotation added' : 'annotation failed');
     refreshComments();
-  } catch { flash('comment failed'); }
+  } catch { flash('annotation failed'); }
   pending = null;
   return saved;
 }
@@ -1420,8 +1594,10 @@ document.getElementById('popsave').onclick = () => { void savePop(); };
 let editingId = null; // pause auto-refresh while a note is being edited, so it isn't wiped
 
 function setPanel(open) {
+  if (open) setSharedPanel(false);
   panel.classList.toggle('open', open);
   ctoggle.classList.toggle('on', open);
+  postPdfState();
 }
 ctoggle.addEventListener('click', () => setPanel(!panel.classList.contains('open')));
 
@@ -1445,6 +1621,7 @@ document.addEventListener('pointerdown', (e) => {
   if (editingId) return;
   const el = e.target;
   if (el && el.closest && el.closest(PANEL_KEEP)) return;
+  if (el && el.closest && el.closest(SHARED_KEEP)) return;
   if (commentAt(e.clientX, e.clientY)) return;
   setPanel(false);
 });
@@ -1468,17 +1645,24 @@ function editComment(cid, x, y) {
 // its text layer's end marker under the pointer on press, and the browser then sends no click.
 let pressAt = null;
 document.addEventListener('pointerdown', (e) => {
-  pressAt = e.button === 0 && !(e.target.closest && e.target.closest(PANEL_KEEP)) ? [e.clientX, e.clientY] : null;
+  pressAt = e.button === 0 && !(e.target.closest && (e.target.closest(PANEL_KEEP) || e.target.closest(SHARED_KEEP))) ? [e.clientX, e.clientY] : null;
 }, true);
 document.addEventListener('pointerup', (e) => {
   const at = pressAt;
   pressAt = null;
   if (!at || e.button !== 0 || Math.hypot(e.clientX - at[0], e.clientY - at[1]) > 4) return;
-  if (pop.style.display === 'block') return;
+  if (pop.style.display === 'block' || spop.style.display === 'block') return;
   const sel = window.getSelection();
   if (sel && !sel.isCollapsed) return;
   const cid = commentAt(e.clientX, e.clientY);
   if (cid) editComment(cid, e.clientX, e.clientY);
+  else {
+    const sid = sharedCommentAt(e.clientX, e.clientY);
+    if (sid) {
+      const t = lastShared.find((v) => v.id === sid);
+      if (t) openThreadPop(t, e.clientX, e.clientY);
+    }
+  }
 });
 
 window.addEventListener('keydown', (e) => {
@@ -1520,8 +1704,8 @@ askBtn.addEventListener('click', async () => {
   if (agentHost) { sendAllComments(); return; }
   const label = askBtn.textContent;
   const n = Number(ccount.textContent) || 0;
-  if (!n) { askBtn.textContent = 'No open comments'; setTimeout(() => { askBtn.textContent = label; }, 1400); return; }
-  const prompt = 'Please address my ' + n + ' PDF review comment' + (n === 1 ? '' : 's') +
+  if (!n) { askBtn.textContent = 'No open annotations'; setTimeout(() => { askBtn.textContent = label; }, 1400); return; }
+  const prompt = 'Please address my ' + n + ' PDF annotation' + (n === 1 ? '' : 's') +
     ' in project ' + JSON.stringify(ID) + ': call list_comments with pdfOnly: true, make each edit at ' +
     'its file:line (use the quoted text to pin the exact spot), recompile, then call ' +
     'resolve_comments with the ids you handled.';
@@ -1587,7 +1771,7 @@ async function refreshComments() {
   if (!list.length) {
     const d = document.createElement('div');
     d.className = 'wlm-hint';
-    d.textContent = 'No open comments. Select text in the PDF, then click “Comment”.';
+    d.textContent = 'No open annotations. Select text in the PDF, then click “Annotate”.';
     panellist.appendChild(d);
   } else {
     for (const c of list) panellist.appendChild(renderComment(c));
@@ -1641,9 +1825,9 @@ function renderComment(c) {
     acts.append(srcBtn);
   }
   const editBtn = document.createElement('button');
-  editBtn.textContent = '✎'; editBtn.title = 'Edit note';
+  editBtn.textContent = '✎'; editBtn.title = 'Edit annotation';
   const delBtn = document.createElement('button');
-  delBtn.className = 'wlm-del'; delBtn.textContent = '🗑'; delBtn.title = 'Delete comment';
+  delBtn.className = 'wlm-del'; delBtn.textContent = '🗑'; delBtn.title = 'Delete annotation';
   acts.append(commentSendButton(c), editBtn, delBtn);
   top.append(loc, acts);
 
@@ -1681,7 +1865,7 @@ function startEdit(item, c) {
   const del = document.createElement('button');
   del.className = 'wlm-del';
   del.textContent = 'Delete';
-  del.title = 'Delete the comment (↶ Undo in the panel brings it back)';
+  del.title = 'Delete the annotation (↶ Undo in the panel brings it back)';
   row.append(del, cancel, save);
   box.append(ta, row);
   note.replaceWith(box);
@@ -1717,9 +1901,458 @@ function startEdit(item, c) {
     if (send) sendAllComments({ id: c.id, note: text });
   }
 }
+// --- Shared Comments: Git-backed co-author threads (.weblatexmcp/comments/<id>.json). ---
+const sbase = () => '/p/' + encodeURIComponent(ID) + '/shared-comments';
+const SHARED_AUTHOR_KEY = 'wlm-shared-author';
+function currentSharedAuthor() {
+  const fromInput = spopAuthor.value.trim();
+  if (fromInput) return fromInput;
+  try {
+    const saved = localStorage.getItem(SHARED_AUTHOR_KEY);
+    if (saved && saved.trim()) return saved.trim();
+  } catch {}
+  return sharedAuthor || 'Researcher';
+}
+function rememberSharedAuthor(name) {
+  const v = String(name || '').trim();
+  if (!v) return;
+  try { localStorage.setItem(SHARED_AUTHOR_KEY, v); } catch {}
+}
+function formatShortDate(iso) {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const diff = Date.now() - d.getTime();
+  if (diff >= 0 && diff < 60000) return 'just now';
+  if (diff >= 0 && diff < 3600000) return Math.floor(diff / 60000) + 'm ago';
+  if (diff >= 0 && diff < 86400000) return Math.floor(diff / 3600000) + 'h ago';
+  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}
+function setSharedPanel(open) {
+  if (open) setPanel(false);
+  spanel.classList.toggle('open', open);
+  stoggle.classList.toggle('on', open);
+  postPdfState();
+}
+stoggle.addEventListener('click', () => setSharedPanel(!spanel.classList.contains('open')));
+document.getElementById('sclose').addEventListener('click', () => setSharedPanel(false));
+sshowResolved.addEventListener('change', () => { renderSharedPanel(); renderSharedHighlights(); });
+
+function positionSpop(x, y) {
+  const w = 296;
+  spop.style.left = Math.max(8, Math.min(window.innerWidth - w - 12, x)) + 'px';
+  spop.style.top = Math.max(40, Math.min(window.innerHeight - 280, y + 8)) + 'px';
+}
+function closeSpop() {
+  spop.style.display = 'none';
+  sharedPending = null;
+  sharedPopThread = null;
+  spopNote.value = '';
+}
+function openNewSharedPop(a) {
+  sharedPending = a;
+  sharedPopThread = null;
+  spopTitle.textContent = 'New shared comment';
+  const q = a.quote || '';
+  spopQ.textContent = q.length > 180 ? q.slice(0, 180) + '…' : q;
+  spopQ.style.display = q ? '' : 'none';
+  spopMsgs.replaceChildren();
+  spopMsgs.style.display = 'none';
+  spopDel.style.display = 'none';
+  spopResolve.style.display = 'none';
+  document.getElementById('spopcancel').style.display = '';
+  spopSubmit.textContent = 'Post comment';
+  spopAuthor.value = currentSharedAuthor();
+  spopNote.placeholder = 'Share a comment with co-authors… (Ctrl/⌘+⏎ to post, Esc to cancel)';
+  spopNote.value = '';
+  positionSpop(a.cx, a.cy);
+  spop.style.display = 'block';
+  spopNote.focus();
+}
+function renderSpopMessages(thread) {
+  spopMsgs.replaceChildren();
+  for (const m of thread.messages || []) {
+    const row = document.createElement('div');
+    row.className = 'wlm-smsg';
+    const meta = document.createElement('div');
+    meta.className = 'wlm-smsg-meta';
+    const who = document.createElement('b');
+    who.textContent = m.author;
+    const when = document.createElement('span');
+    when.textContent = formatShortDate(m.createdAt);
+    meta.append(who, when);
+    const body = document.createElement('div');
+    body.className = 'wlm-smsg-text';
+    body.textContent = m.text;
+    row.append(meta, body);
+    spopMsgs.appendChild(row);
+  }
+  spopMsgs.style.display = (thread.messages && thread.messages.length) ? '' : 'none';
+}
+function openThreadPop(t, x, y) {
+  closePop();
+  sharedPending = null;
+  sharedPopThread = t;
+  spopTitle.replaceChildren(document.createTextNode(t.author + ' · ' + formatShortDate(t.createdAt)));
+  if (t.resolved) {
+    const badge = document.createElement('span');
+    badge.className = 'wlm-sbadge';
+    badge.textContent = 'Resolved';
+    spopTitle.appendChild(badge);
+  }
+  const q = t.quote || '';
+  spopQ.textContent = q.length > 180 ? q.slice(0, 180) + '…' : q;
+  spopQ.style.display = q ? '' : 'none';
+  renderSpopMessages(t);
+  spopDel.style.display = '';
+  spopResolve.style.display = '';
+  spopResolve.textContent = t.resolved ? 'Reopen' : 'Resolve';
+  document.getElementById('spopcancel').style.display = 'none';
+  spopSubmit.textContent = 'Reply';
+  spopAuthor.value = currentSharedAuthor();
+  spopNote.placeholder = 'Write a reply… (Ctrl/⌘+⏎ to send, Esc to close)';
+  spopNote.value = '';
+  positionSpop(x, y);
+  spop.style.display = 'block';
+  spopNote.focus();
+}
+document.getElementById('spopclose').onclick = closeSpop;
+document.getElementById('spopcancel').onclick = closeSpop;
+spopAuthor.addEventListener('change', () => rememberSharedAuthor(spopAuthor.value));
+spopNote.addEventListener('keydown', (e) => {
+  if (e.isComposing) return;
+  if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeSpop(); }
+  else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+    e.preventDefault();
+    if (!e.repeat) spopSubmit.click();
+  }
+});
+spopSubmit.addEventListener('click', async () => {
+  const text = spopNote.value.trim();
+  if (!text) { spopNote.focus(); return; }
+  const author = currentSharedAuthor();
+  rememberSharedAuthor(author);
+  spopSubmit.disabled = true;
+  try {
+    if (sharedPopThread) {
+      const tid = sharedPopThread.id;
+      const r = await fetch(sbase() + '/' + encodeURIComponent(tid) + '/reply', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ text, author }),
+      });
+      if (r.ok) {
+        const updated = await r.json();
+        sharedPopThread = updated;
+        renderSpopMessages(updated);
+        spopNote.value = '';
+        flash('reply posted');
+        await refreshSharedComments();
+      } else flash('reply failed');
+    } else if (sharedPending) {
+      const a = sharedPending;
+      const r = await fetch(sbase(), {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          surface: '', page: a.page, x: a.x, y: a.y, quote: a.quote, rects: a.rects, note: text, author,
+        }),
+      });
+      if (r.ok) {
+        closeSpop();
+        flash('shared comment saved');
+        await refreshSharedComments();
+      } else flash('comment failed');
+    }
+  } catch { flash('comment failed'); }
+  finally { spopSubmit.disabled = false; }
+});
+spopResolve.addEventListener('click', async () => {
+  const t = sharedPopThread;
+  if (!t) return;
+  const next = !t.resolved;
+  const author = currentSharedAuthor();
+  rememberSharedAuthor(author);
+  spopResolve.disabled = true;
+  try {
+    const r = await fetch(sbase() + '/' + encodeURIComponent(t.id) + '/resolve', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ resolved: next, author }),
+    });
+    if (r.ok) {
+      const updated = await r.json();
+      closeSpop();
+      flash(updated.resolved ? 'comment resolved' : 'comment reopened');
+      await refreshSharedComments();
+    } else flash('update failed');
+  } catch { flash('update failed'); }
+  finally { spopResolve.disabled = false; }
+});
+spopDel.addEventListener('click', async () => {
+  const t = sharedPopThread;
+  if (!t) return;
+  spopDel.disabled = true;
+  try {
+    const r = await fetch(sbase() + '/' + encodeURIComponent(t.id) + '/delete', { method: 'POST' });
+    if (r.ok) {
+      closeSpop();
+      flash('shared comment deleted');
+      await refreshSharedComments();
+    } else flash('delete failed');
+  } catch { flash('delete failed'); }
+  finally { spopDel.disabled = false; }
+});
+
+document.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0) return;
+  const el = e.target;
+  if (el && el.closest && el.closest(SHARED_KEEP)) return;
+  if (spop.style.display === 'block') closeSpop();
+  if (spanel.classList.contains('open') && !sharedReplyEditing && !sharedCommentAt(e.clientX, e.clientY)) {
+    setSharedPanel(false);
+  }
+});
+window.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  if (spop.style.display === 'block') { e.preventDefault(); e.stopPropagation(); closeSpop(); return; }
+  if (spanel.classList.contains('open') && !sharedReplyEditing) {
+    e.preventDefault(); e.stopPropagation(); setSharedPanel(false);
+  }
+}, true);
+
+function sharedCommentAt(x, y) {
+  for (const hl of document.querySelectorAll('.wlm-shl')) {
+    const r = hl.getBoundingClientRect();
+    if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) return hl.parentElement.dataset.sid;
+  }
+  return null;
+}
+function setSharedHot(sid, on) {
+  for (const hl of document.querySelectorAll('.wlm-shl-layer[data-sid="' + sid + '"] .wlm-shl')) {
+    hl.classList.toggle('hot', on);
+  }
+  for (const pin of document.querySelectorAll('.wlm-spin[data-sid="' + sid + '"]')) {
+    pin.classList.toggle('hot', on);
+  }
+}
+function clearSharedHighlights() {
+  for (const l of document.querySelectorAll('.wlm-shl-layer')) l.remove();
+  for (const p of document.querySelectorAll('.wlm-spin')) p.remove();
+}
+function renderSharedHighlights() {
+  try {
+    clearSharedHighlights();
+    const showRes = sshowResolved.checked;
+    for (const t of lastShared) {
+      if (t.resolved && !showRes) continue;
+      if (!t.page) continue;
+      const view = pdfViewer.getPageView(t.page - 1);
+      if (!view || !view.viewport || !view.div) continue;
+      const vp = view.viewport;
+      let pinX = null;
+      let pinY = null;
+      if (Array.isArray(t.rects) && t.rects.length) {
+        const layer = document.createElement('div');
+        layer.className = 'wlm-shl-layer';
+        layer.dataset.sid = t.id;
+        for (const r of t.rects) {
+          const [ax, ay] = vp.convertToViewportPoint(r[0], r[1]);
+          const [bx, by] = vp.convertToViewportPoint(r[2], r[3]);
+          const left = Math.min(ax, bx), top = Math.min(ay, by);
+          const w = Math.abs(bx - ax), h = Math.abs(by - ay);
+          if (!(w > 0 && h > 0)) continue;
+          const hl = document.createElement('div');
+          hl.className = 'wlm-shl' + (t.resolved ? ' resolved' : '');
+          hl.style.cssText = 'left:' + left + 'px;top:' + top + 'px;width:' + w + 'px;height:' + h + 'px';
+          layer.appendChild(hl);
+          if (pinX === null) {
+            pinX = Math.min(view.div.clientWidth - 14, left + w + 12);
+            pinY = top + h / 2;
+          }
+        }
+        view.div.appendChild(layer);
+      } else if (typeof t.x === 'number' && typeof t.y === 'number') {
+        const [px, py] = vp.convertToViewportPoint(t.x + vp.viewBox[0], vp.viewBox[3] - t.y);
+        pinX = Math.min(view.div.clientWidth - 14, Math.max(14, px + 14));
+        pinY = Math.max(14, py);
+      }
+      if (pinX !== null && pinY !== null) {
+        const pin = document.createElement('button');
+        pin.type = 'button';
+        pin.className = 'wlm-spin' + (t.resolved ? ' resolved' : '');
+        pin.dataset.sid = t.id;
+        const count = Array.isArray(t.messages) ? t.messages.length : 1;
+        pin.textContent = String(count);
+        const preview = t.messages && t.messages[0] ? t.messages[0].text.slice(0, 80) : '';
+        pin.title = t.author + (preview ? ': ' + preview : '');
+        pin.setAttribute('aria-label', 'Shared comment by ' + t.author + ' (' + count + ' messages)');
+        pin.style.cssText = 'left:' + pinX + 'px;top:' + pinY + 'px';
+        pin.addEventListener('mouseenter', () => setSharedHot(t.id, true));
+        pin.addEventListener('mouseleave', () => setSharedHot(t.id, false));
+        pin.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          const pr = pin.getBoundingClientRect();
+          openThreadPop(t, pr.left - 120, pr.bottom);
+        });
+        view.div.appendChild(pin);
+      }
+    }
+  } catch { /* cosmetic overlay; ignore */ }
+}
+eventBus.on('pagerendered', renderSharedHighlights);
+eventBus.on('scalechanging', () => requestAnimationFrame(renderSharedHighlights));
+
+function renderSharedPanel() {
+  if (sharedReplyEditing) return;
+  const showRes = sshowResolved.checked;
+  const shown = lastShared.filter((t) => showRes || !t.resolved);
+  spanellist.replaceChildren();
+  if (!shown.length) {
+    const d = document.createElement('div');
+    d.className = 'wlm-hint';
+    d.textContent = lastShared.length
+      ? 'No open shared comments. Toggle “Resolved” to see closed threads.'
+      : 'No shared comments yet. Select text in the PDF, then click “Comment”.';
+    spanellist.appendChild(d);
+    return;
+  }
+  for (const t of shown) {
+    const item = document.createElement('div');
+    item.className = 'wlm-sitem' + (t.resolved ? ' resolved' : '');
+    item.onmouseenter = () => setSharedHot(t.id, true);
+    item.onmouseleave = () => setSharedHot(t.id, false);
+
+    const top = document.createElement('div');
+    top.className = 'wlm-sitem-top';
+    const loc = document.createElement('span');
+    loc.className = 'wlm-sitem-loc';
+    const dotEl = document.createElement('span');
+    dotEl.className = 'wlm-sdot';
+    const hasSrc = Boolean(typeof t.file === 'string' && t.file && Number.isInteger(t.line) && t.line > 0);
+    const labelText = (t.file ? t.file + (t.line ? ':' + t.line : '') : (t.page ? 'page ' + t.page : 'comment')) + ' · ' + formatShortDate(t.createdAt);
+    loc.append(dotEl, document.createTextNode(labelText));
+    loc.title = t.page ? 'Jump to page ' + t.page : 'Jump to comment';
+    loc.onclick = () => {
+      if (t.page) pdfViewer.currentPageNumber = t.page;
+      if (hasSrc && sourceHost) {
+        window.parent.postMessage({ type: 'wlm-open-source', file: t.file, line: t.line }, sourceHost);
+      }
+    };
+    const acts = document.createElement('span');
+    acts.className = 'wlm-acts';
+    const resBtn = document.createElement('button');
+    resBtn.type = 'button';
+    resBtn.textContent = t.resolved ? '↺' : '✓';
+    resBtn.title = t.resolved ? 'Reopen thread' : 'Resolve thread';
+    resBtn.onclick = async () => {
+      resBtn.disabled = true;
+      try {
+        await fetch(sbase() + '/' + encodeURIComponent(t.id) + '/resolve', {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ resolved: !t.resolved, author: currentSharedAuthor() }),
+        });
+      } catch {}
+      await refreshSharedComments();
+    };
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'wlm-del';
+    delBtn.textContent = '🗑';
+    delBtn.title = 'Delete shared comment';
+    delBtn.onclick = async () => {
+      delBtn.disabled = true;
+      try { await fetch(sbase() + '/' + encodeURIComponent(t.id) + '/delete', { method: 'POST' }); } catch {}
+      await refreshSharedComments();
+    };
+    acts.append(resBtn, delBtn);
+    top.append(loc, acts);
+    item.appendChild(top);
+
+    if (t.quote) {
+      const q = document.createElement('div');
+      q.className = 'wlm-squote';
+      q.textContent = t.quote.length > 140 ? t.quote.slice(0, 140) + '…' : t.quote;
+      item.appendChild(q);
+    }
+
+    const msgs = document.createElement('div');
+    msgs.className = 'wlm-smsgs';
+    for (const m of t.messages || []) {
+      const mr = document.createElement('div');
+      mr.className = 'wlm-smsg';
+      const meta = document.createElement('div');
+      meta.className = 'wlm-smsg-meta';
+      const who = document.createElement('b');
+      who.textContent = m.author;
+      const when = document.createElement('span');
+      when.textContent = formatShortDate(m.createdAt);
+      meta.append(who, when);
+      const body = document.createElement('div');
+      body.className = 'wlm-smsg-text';
+      body.textContent = m.text;
+      mr.append(meta, body);
+      msgs.appendChild(mr);
+    }
+    item.appendChild(msgs);
+
+    const rrow = document.createElement('div');
+    rrow.className = 'wlm-sreply-inline';
+    const rin = document.createElement('input');
+    rin.type = 'text';
+    rin.placeholder = 'Reply…';
+    const rbtn = document.createElement('button');
+    rbtn.type = 'button';
+    rbtn.textContent = 'Reply';
+    const sendInline = async () => {
+      const text = rin.value.trim();
+      if (!text) { rin.focus(); return; }
+      rbtn.disabled = true;
+      try {
+        const r = await fetch(sbase() + '/' + encodeURIComponent(t.id) + '/reply', {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ text, author: currentSharedAuthor() }),
+        });
+        if (r.ok) {
+          rin.value = '';
+          sharedReplyEditing = false;
+          flash('reply posted');
+          await refreshSharedComments();
+        }
+      } catch { flash('reply failed'); }
+      finally { rbtn.disabled = false; }
+    };
+    rin.addEventListener('focus', () => { sharedReplyEditing = true; });
+    rin.addEventListener('blur', () => { if (!rin.value.trim()) sharedReplyEditing = false; });
+    rin.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); void sendInline(); }
+      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); rin.value = ''; sharedReplyEditing = false; rin.blur(); }
+    });
+    rbtn.onclick = () => { void sendInline(); };
+    rrow.append(rin, rbtn);
+    item.appendChild(rrow);
+
+    spanellist.appendChild(item);
+  }
+}
+
+async function refreshSharedComments() {
+  try {
+    const r = await fetch(sbase(), { cache: 'no-store' });
+    if (!r.ok) return;
+    const data = await r.json();
+    if (!data || !Array.isArray(data.threads)) return;
+    lastShared = data.threads;
+    if (typeof data.author === 'string' && data.author.trim()) sharedAuthor = data.author.trim();
+  } catch { return; }
+  const openCount = lastShared.filter((t) => !t.resolved).length;
+  scount.textContent = String(openCount);
+  stoggle.classList.toggle('has-shared', openCount > 0);
+  postPdfState();
+  renderSharedPanel();
+  renderSharedHighlights();
+}
+
 // --- The editor beside this page (EMBED_JS): double-click -> its source line, and back. ---
 document.addEventListener('dblclick', (e) => {
-  if (!sourceHost || e.button !== 0 || pop.style.display === 'block') return;
+  if (!sourceHost || e.button !== 0 || pop.style.display === 'block' || spop.style.display === 'block') return;
+  if (e.target && e.target.closest && e.target.closest('.wlm-spin')) return;
   const pageEl = e.target.closest ? e.target.closest('.page') : null;
   if (!pageEl || !pageEl.dataset.pageNumber || commentAt(e.clientX, e.clientY)) return;
   const page = Number(pageEl.dataset.pageNumber);
@@ -1758,7 +2391,9 @@ onGoto = (m) => {
 };
 const SURFACE = null;
 ${SEND_COMMENTS_JS}setInterval(refreshComments, 3000);
+setInterval(() => { if (!document.hidden) void refreshSharedComments(); }, 8000);
 refreshComments();
+void refreshSharedComments();
 </script>
 </body></html>`;
 }
@@ -1863,19 +2498,19 @@ ${COMMENT_CSS}
 <body>
 <div id="bar"><span id="dot"></span><b>${safeId}</b><span id="docpath">${safePath}</span><span id="msg">live — reloads on change</span>
   <span id="tools">
-    <button id="ctoggle" title="Comments — select text to add one">💬 <span id="ccount">0</span></button>
+    <button id="ctoggle" title="Annotations — private notes for your assistant">✦ <span id="ccount">0</span></button>
     ${TOOLBAR_SEND}
   </span>
 </div>
 <div id="content"><article id="paper"><p>Loading…</p></article></div>
-<button class="wlm-fab" id="fab">💬 Comment</button>
+<button class="wlm-fab" id="fab">✦ Annotate</button>
 <div class="wlm-pop" id="pop">
   <div class="q" id="popq"></div>
-  <textarea id="popnote" placeholder="Describe the change you want… (⇧⏎ to save, Esc to cancel)"></textarea>
-  <div class="row"><button id="popdel" class="wlm-del" title="Delete the comment (↶ Undo in the panel brings it back)">Delete</button><button id="popcancel">Cancel</button><button id="popsave">Save</button>${POP_SEND}</div>
+  <textarea id="popnote" placeholder="Private note for your assistant… (⇧⏎ to save, Esc to cancel)"></textarea>
+  <div class="row"><button id="popdel" class="wlm-del" title="Delete the annotation (↶ Undo in the panel brings it back)">Delete</button><button id="popcancel">Cancel</button><button id="popsave">Save</button>${POP_SEND}</div>
 </div>
 <div class="wlm-panel" id="panel">
-  <div class="wlm-phead"><span>Comments</span><span class="wlm-phbtns"><button id="undodel" title="Restore the last deleted comment">↶ Undo</button><button id="askclaude" title="Copy a prompt for your agent">📋 Copy prompt</button></span></div>
+  <div class="wlm-phead"><span>Annotations</span><span class="wlm-phbtns"><button id="undodel" title="Restore the last deleted annotation">↶ Undo</button><button id="askclaude" title="Copy a prompt for your assistant">📋 Copy prompt</button></span></div>
   <div id="panellist"></div>
 </div>
 <script nonce="${nonce}">
@@ -2047,7 +2682,7 @@ document.getElementById('popdel').onclick = async () => {
   closePop();
   try {
     await fetch(cbase() + '/' + encodeURIComponent(c.id) + '/delete', { method: 'POST' });
-    flash('comment deleted — ↶ Undo brings it back');
+    flash('annotation deleted — ↶ Undo brings it back');
   } catch { flash('delete failed'); }
   refreshComments();
 };
@@ -2070,7 +2705,7 @@ async function savePop() {
         body: JSON.stringify({ note: text }),
       });
       if (r.ok) saved = await r.json();
-      flash(r.ok ? 'comment updated' : 'update failed');
+      flash(r.ok ? 'annotation updated' : 'update failed');
     } catch { flash('update failed'); }
     refreshComments();
     return saved;
@@ -2085,9 +2720,9 @@ async function savePop() {
       body: JSON.stringify({ quote: pending.quote, blockStart: pending.blockStart, blockEnd: pending.blockEnd, note }),
     });
     if (r.ok) saved = await r.json();
-    flash(r.ok ? 'comment added' : 'comment failed');
+    flash(r.ok ? 'annotation added' : 'annotation failed');
     refreshComments();
-  } catch { flash('comment failed'); }
+  } catch { flash('annotation failed'); }
   pending = null;
   return saved;
 }
@@ -2180,8 +2815,8 @@ askBtn.addEventListener('click', async () => {
   if (agentHost) { sendAllComments(); return; }
   const label = askBtn.textContent;
   const n = Number(ccount.textContent) || 0;
-  if (!n) { askBtn.textContent = 'No open comments'; setTimeout(() => { askBtn.textContent = label; }, 1400); return; }
-  const prompt = 'Please address my ' + n + ' review comment' + (n === 1 ? '' : 's') +
+  if (!n) { askBtn.textContent = 'No open annotations'; setTimeout(() => { askBtn.textContent = label; }, 1400); return; }
+  const prompt = 'Please address my ' + n + ' annotation' + (n === 1 ? '' : 's') +
     ' on ' + JSON.stringify(DOC) + ' in project ' + JSON.stringify(ID) +
     ': call list_comments with document ' + JSON.stringify(DOC) +
     ', make each change at its file:line (use the quoted text to pin the exact spot), then ' +
@@ -2301,7 +2936,7 @@ async function refreshComments() {
   if (!list.length) {
     const d = document.createElement('div');
     d.className = 'wlm-hint';
-    d.textContent = 'No open comments. Select text in the document, then click “Comment”.';
+    d.textContent = 'No open annotations. Select text in the document, then click “Annotate”.';
     panellist.appendChild(d);
   } else {
     for (const c of list) panellist.appendChild(renderComment(c));
@@ -2329,9 +2964,9 @@ function renderComment(c) {
   const acts = document.createElement('span');
   acts.className = 'wlm-acts';
   const editBtn = document.createElement('button');
-  editBtn.textContent = '✎'; editBtn.title = 'Edit note';
+  editBtn.textContent = '✎'; editBtn.title = 'Edit annotation';
   const delBtn = document.createElement('button');
-  delBtn.className = 'wlm-del'; delBtn.textContent = '🗑'; delBtn.title = 'Delete comment';
+  delBtn.className = 'wlm-del'; delBtn.textContent = '🗑'; delBtn.title = 'Delete annotation';
   acts.append(commentSendButton(c), editBtn, delBtn);
   top.append(loc, acts);
 
@@ -2369,7 +3004,7 @@ function startEdit(item, c) {
   const del = document.createElement('button');
   del.className = 'wlm-del';
   del.textContent = 'Delete';
-  del.title = 'Delete the comment (↶ Undo in the panel brings it back)';
+  del.title = 'Delete the annotation (↶ Undo in the panel brings it back)';
   row.append(del, cancel, save);
   box.append(ta, row);
   note.replaceWith(box);
@@ -2642,6 +3277,11 @@ export class ViewerService {
             return;
           }
         }
+        // /p/<id>/shared-comments[/<tid>/(reply|resolve|delete)] — Git-backed co-author threads.
+        if (parts[2] === 'shared-comments') {
+          await this.handleSharedComments(req, res, id, parts.slice(3), url);
+          return;
+        }
       }
       res.writeHead(404, { 'Content-Type': 'text/plain' }).end(NOT_FOUND);
     } catch (err) {
@@ -2885,6 +3525,125 @@ export class ViewerService {
       return;
     }
     this.sendJson(res, 200, comment);
+  }
+
+  /**
+   * Handle `/p/:id/shared-comments` routes (all already gated by `this.admits(req)`).
+   */
+  private async handleSharedComments(
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+    id: string,
+    sub: string[],
+    url: URL,
+  ): Promise<void> {
+    const method = req.method ?? 'GET';
+    const sc = this.deps.sharedComments;
+    if (sub.length === 0) {
+      if (method !== 'POST') {
+        if (!sc) {
+          this.sendJson(res, 200, { threads: [], author: 'Researcher' });
+          return;
+        }
+        const surface = url.searchParams.get('surface') ?? undefined;
+        const [threads, author] = await Promise.all([sc.list(id, surface), sc.author(id)]);
+        this.sendJson(res, 200, { threads, author });
+        return;
+      }
+      if (!sc) {
+        this.sendJson(res, 404, { error: 'Shared comments are not available.' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      if (!body || typeof body !== 'object') {
+        this.sendJson(res, 400, { error: 'Invalid JSON body.' });
+        return;
+      }
+      const b = body as Record<string, unknown>;
+      if (typeof b.note !== 'string' || !b.note.trim()) {
+        this.sendJson(res, 400, { error: 'Expected {note:string (non-empty)}.' });
+        return;
+      }
+      const input: NewSharedComment = {
+        surface: typeof b.surface === 'string' ? b.surface : '',
+        file: typeof b.file === 'string' && b.file ? b.file : undefined,
+        line:
+          typeof b.line === 'number' && Number.isInteger(b.line) && b.line > 0 ? b.line : undefined,
+        page:
+          typeof b.page === 'number' && Number.isInteger(b.page) && b.page > 0 ? b.page : undefined,
+        x: typeof b.x === 'number' && Number.isFinite(b.x) ? b.x : undefined,
+        y: typeof b.y === 'number' && Number.isFinite(b.y) ? b.y : undefined,
+        quote: typeof b.quote === 'string' ? b.quote : undefined,
+        rects: sanitizeRects(b.rects),
+        note: b.note,
+        author: typeof b.author === 'string' ? b.author : undefined,
+      };
+      const thread = await sc.add(id, input);
+      this.sendJson(res, 201, thread);
+      return;
+    }
+
+    if (sub.length === 2 && method === 'POST') {
+      if (!sc) {
+        this.sendJson(res, 404, { error: 'Shared comments are not available.' });
+        return;
+      }
+      const tid = decodeURIComponent(sub[0]!);
+      const action = sub[1];
+      if (action === 'reply') {
+        const body = await readJsonBody(req);
+        if (!body || typeof body !== 'object') {
+          this.sendJson(res, 400, { error: 'Invalid JSON body.' });
+          return;
+        }
+        const b = body as Record<string, unknown>;
+        if (typeof b.text !== 'string' || !b.text.trim()) {
+          this.sendJson(res, 400, { error: 'Expected {text:string (non-empty), author?:string}.' });
+          return;
+        }
+        const thread = await sc.reply(id, tid, {
+          text: b.text,
+          author: typeof b.author === 'string' ? b.author : undefined,
+        });
+        if (!thread) {
+          this.sendJson(res, 404, { error: 'No such shared comment.' });
+          return;
+        }
+        this.sendJson(res, 200, thread);
+        return;
+      }
+      if (action === 'resolve') {
+        const body = await readJsonBody(req);
+        if (!body || typeof body !== 'object') {
+          this.sendJson(res, 400, { error: 'Invalid JSON body.' });
+          return;
+        }
+        const b = body as Record<string, unknown>;
+        if (typeof b.resolved !== 'boolean') {
+          this.sendJson(res, 400, { error: 'Expected {resolved:boolean, author?:string}.' });
+          return;
+        }
+        const thread = await sc.setResolved(
+          id,
+          tid,
+          b.resolved,
+          typeof b.author === 'string' ? b.author : undefined,
+        );
+        if (!thread) {
+          this.sendJson(res, 404, { error: 'No such shared comment.' });
+          return;
+        }
+        this.sendJson(res, 200, thread);
+        return;
+      }
+      if (action === 'delete') {
+        const deleted = await sc.remove(id, tid);
+        this.sendJson(res, deleted ? 200 : 404, { deleted });
+        return;
+      }
+    }
+
+    res.writeHead(404, { 'Content-Type': 'text/plain' }).end(NOT_FOUND);
   }
 
   private sendHtml(res: http.ServerResponse, html: string, status = 200, csp?: string): void {

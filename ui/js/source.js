@@ -532,8 +532,8 @@ function status(none) {
     note.replaceChildren(
       h("details", { class: "adv-section src-comments-fold" },
         h("summary", { style: "cursor:pointer;display:flex;align-items:center;gap:8px" },
-          h("span", { style: "flex:1" }, count + " comment" + (count === 1 ? "" : "s") + " in this file"),
-          h("button", { type: "button", class: "ghost", title: "Jump to the first comment in the PDF",
+          h("span", { style: "flex:1" }, count + " annotation" + (count === 1 ? "" : "s") + " in this file"),
+          h("button", { type: "button", class: "ghost", title: "Jump to the first annotation in the PDF",
             onclick: (/** @type {Event} */ e) => { e.preventDefault(); e.stopPropagation(); jumpToPdfLine(f.path, fileComments[0].line); } }, "View in PDF")),
         h("ul", { style: "margin:6px 0 0;padding:0;list-style:none" },
           ...fileComments.slice(0, 10).map((c) =>
@@ -545,7 +545,7 @@ function status(none) {
               h("button", { type: "button", class: "ghost", style: "padding:0 5px;font:.75rem/1.5 var(--ui-font)",
                 title: "Open in PDF", onclick: () => jumpToPdfLine(f.path, c.line) }, "View in PDF"))),
           extra ? h("li", { class: "small", style: "padding:2px 5px;color:var(--muted)" },
-            "+" + extra + " more comment" + (extra === 1 ? "" : "s") + " in this file — view all in the PDF panel.") : null)));
+            "+" + extra + " more not shown") : null)));
     return;
   }
   if (note._for === f.conflict) return;

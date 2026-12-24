@@ -11,6 +11,7 @@ import { ViewerService } from './services/viewer.js';
 import { SyncTexService } from './services/synctex.js';
 import { locateQuoteInProject } from './lib/quoteLocate.js';
 import { CommentStore } from './services/commentStore.js';
+import { SharedCommentStore } from './services/sharedCommentStore.js';
 import { CredentialResolver } from './services/auth.js';
 import { ArxivService } from './services/arxiv.js';
 import { CrossrefService } from './services/crossref.js';
@@ -201,6 +202,7 @@ export function createSharedServices(
   const gate = new WorkGate(config.maxParallelBuilds ?? DEFAULT_MAX_PARALLEL_BUILDS);
   const synctex = new SyncTexService();
   const comments = new CommentStore();
+  const sharedComments = new SharedCommentStore();
   const git = new GitService(identity);
   const scopes = new Map<ProjectManager, FileService>();
   // The viewer serves every scope from one port. It resolves a project through a manager of its
@@ -343,6 +345,65 @@ export function createSharedServices(
     },
     // The viewer resolves the source line itself, from the file it just read; store as given.
     addDocComment: (id, input) => comments.add(id, input),
+    // Git-backed shared comments (<projectDir>/.weblatexmcp/comments/<id>.json) for co-authors.
+    sharedComments: {
+      list: async (id, surface) => {
+        const { pm } = scopeFor(id);
+        const { dir } = await pm.requireProjectDir(id);
+        return sharedComments.list(dir, surface);
+      },
+      add: async (id, input) => {
+        const { pm, files } = scopeFor(id);
+        const { dir } = await pm.requireProjectDir(id);
+        let file = input.file;
+        let line = input.line;
+        if (!file && (!input.surface || input.surface === '')) {
+          try {
+            const { located } = await viewerPdf(id);
+            const synctexPdf = located?.synctexPdf;
+            const { page, x, y } = input;
+            if (synctexPdf && page !== undefined && x !== undefined && y !== undefined) {
+              const loc = await synctex.resolve(synctexPdf, dir, page, x, y);
+              if (loc) ({ file, line } = loc);
+            }
+            if (!file && input.quote) {
+              const hit = await locateQuoteInProject(files, dir, input.quote);
+              if (hit) ({ file, line } = hit);
+            }
+          } catch {
+            // Leave location unresolved — the shared comment is still saved cleanly.
+          }
+        }
+        const author = input.author?.trim() || (await sharedComments.defaultAuthor(dir));
+        return sharedComments.add(dir, { ...input, file, line, author });
+      },
+      reply: async (id, threadId, input) => {
+        const { pm } = scopeFor(id);
+        const { dir } = await pm.requireProjectDir(id);
+        const author = input.author?.trim() || (await sharedComments.defaultAuthor(dir));
+        return sharedComments.reply(dir, threadId, { text: input.text, author });
+      },
+      setResolved: async (id, threadId, resolved, by) => {
+        const { pm } = scopeFor(id);
+        const { dir } = await pm.requireProjectDir(id);
+        const author = by?.trim() || (await sharedComments.defaultAuthor(dir));
+        return sharedComments.setResolved(dir, threadId, resolved, author);
+      },
+      remove: async (id, threadId) => {
+        const { pm } = scopeFor(id);
+        const { dir } = await pm.requireProjectDir(id);
+        return sharedComments.remove(dir, threadId);
+      },
+      author: async (id) => {
+        try {
+          const { pm } = scopeFor(id);
+          const { dir } = await pm.requireProjectDir(id);
+          return sharedComments.defaultAuthor(dir);
+        } catch {
+          return 'Researcher';
+        }
+      },
+    },
   });
 
   const shared: SharedServices = {

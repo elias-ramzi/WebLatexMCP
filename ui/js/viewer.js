@@ -404,6 +404,14 @@ function applyPdfState(d) {
     cBtn.classList.toggle("on", !!d.commentsOpen);
     cBtn.setAttribute("aria-expanded", String(!!d.commentsOpen));
   }
+  const sBtn = $("#tx-shared"), sCount = $("#tx-scount");
+  const sn = Number.isFinite(d.sharedComments) ? Math.max(0, Math.trunc(d.sharedComments)) : 0;
+  if (sCount) sCount.textContent = String(sn);
+  if (sBtn) {
+    sBtn.classList.toggle("has-comments", sn > 0);
+    sBtn.classList.toggle("on", !!d.sharedOpen);
+    sBtn.setAttribute("aria-expanded", String(!!d.sharedOpen));
+  }
   const sendBtn = $("#tx-send");
   if (sendBtn) sendBtn.disabled = !d.canSend;
   const pageIn = /** @type {HTMLInputElement | null} */ ($("#tx-page")), totalEl = $("#tx-total");
@@ -485,14 +493,28 @@ export function wireViewer() {
   };
   $("#tx-reload").onclick = () => { menuClose(moreMenu); reloadFrame(); };
   $("#tx-open").addEventListener("click", () => { menuClose(moreMenu); });
-  const ctlOutline = $("#tx-outline"), ctlFind = $("#tx-find"), ctlComments = $("#tx-comments"), ctlSend = $("#tx-send");
+  const ctlOutline = $("#tx-outline"), ctlFind = $("#tx-find"), ctlComments = $("#tx-comments"), ctlShared = $("#tx-shared"), ctlSend = $("#tx-send");
   if (ctlOutline) ctlOutline.onclick = () => sendCmd("outline");
   if (ctlFind) ctlFind.onclick = () => sendCmd("find");
   if (ctlComments) ctlComments.onclick = () => {
     const next = !ctlComments.classList.contains("on");
     ctlComments.classList.toggle("on", next);
     ctlComments.setAttribute("aria-expanded", String(next));
+    if (next && ctlShared) {
+      ctlShared.classList.remove("on");
+      ctlShared.setAttribute("aria-expanded", "false");
+    }
     sendCmd("comments");
+  };
+  if (ctlShared) ctlShared.onclick = () => {
+    const next = !ctlShared.classList.contains("on");
+    ctlShared.classList.toggle("on", next);
+    ctlShared.setAttribute("aria-expanded", String(next));
+    if (next && ctlComments) {
+      ctlComments.classList.remove("on");
+      ctlComments.setAttribute("aria-expanded", "false");
+    }
+    sendCmd("sharedComments");
   };
   if (ctlSend) ctlSend.onclick = () => sendCmd("send");
   const ctlZout = $("#tx-zout"), ctlZin = $("#tx-zin"), ctlFit = $("#tx-fit");

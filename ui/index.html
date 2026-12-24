@@ -223,8 +223,9 @@ try {
           <div id="tx-controls" class="tx-controls" hidden>
             <button type="button" class="ghost ico tx-ctl" id="tx-outline" title="Table of contents" aria-label="Table of contents" aria-expanded="false"><span data-icon="outline"></span></button>
             <button type="button" class="ghost ico tx-ctl" id="tx-find" title="Find in PDF (Ctrl/⌘+F)" aria-label="Find in PDF" aria-expanded="false"><span data-icon="search"></span></button>
-            <button type="button" class="tx-cpill" id="tx-comments" title="Comments — select PDF text to add one" aria-expanded="false"><span aria-hidden="true">💬</span> <span id="tx-ccount">0</span></button>
-            <button type="button" class="tx-send" id="tx-send" title="Send all open comments to the assistant" aria-label="Send all open comments to the assistant" disabled><span data-icon="send"></span></button>
+            <button type="button" class="tx-cpill" id="tx-comments" title="Annotations — private notes for your AI assistant" aria-expanded="false"><span aria-hidden="true">✦</span> <span id="tx-ccount">0</span></button>
+            <button type="button" class="tx-send" id="tx-send" title="Send all open annotations to your assistant" aria-label="Send all open annotations to your assistant" disabled><span data-icon="send"></span></button>
+            <button type="button" class="tx-spill" id="tx-shared" title="Shared comments — saved in the project for co-authors" aria-expanded="false"><span aria-hidden="true">💬</span> <span id="tx-scount">0</span></button>
             <span class="tx-pagewrap" title="Jump to page">
               <input id="tx-page" type="number" min="1" value="" inputmode="numeric" aria-label="Current page" disabled>
               <span id="tx-total">/ —</span>

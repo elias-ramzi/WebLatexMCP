@@ -63,8 +63,11 @@ Organize every **Overleaf**, **GitHub**, or local paper in one local workspace:
     </td>
     <td width="50%" valign="middle">
       <p>
-        Highlight any sentence in the PDF to <b>Annotate</b> for your agent at the exact
-        <code>.tex</code> line, or leave Git-backed <b>Shared comments</b> for co-authors.
+        Highlight any sentence in the PDF to <b>Annotate</b> (private, in-memory notes anchored to
+        the exact <code>.tex</code> line for your AI assistant) or <b>Comment</b> (Git-backed shared
+        comments stored in <code>.weblatexmcp/comments/</code> as one file per thread with a
+        <code>history/</code> folder for archived/deleted threads, shown as UI-only pop-up pins on
+        on the PDF for co-authors — never baked into the compiled PDF).
       </p>
       <p>
         Compiles run locally with <code>latexmk</code> (matching Overleaf) or <code>tectonic</code>

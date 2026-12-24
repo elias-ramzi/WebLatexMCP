@@ -2036,6 +2036,20 @@ button.danger-fill:hover:not(:disabled) { filter: brightness(1.06); border-color
   background: color-mix(in srgb, var(--warn) 22%, var(--warn-bg));
   color: var(--warn); border-color: var(--warn);
 }
+.tx-spill {
+  display: inline-flex; align-items: center; gap: 4px; margin-left: 4px;
+  height: 24px; padding: 0 9px; border-radius: 99px; font-size: .75rem; font-weight: 500;
+  background: var(--soft); color: var(--muted); border: 1px solid transparent;
+}
+.tx-spill:hover:not(:disabled) { background: color-mix(in srgb, var(--fg) 10%, var(--soft)); color: var(--fg); }
+.tx-spill.has-comments {
+  background: var(--busy-bg); color: var(--busy);
+  border-color: color-mix(in srgb, var(--busy) 30%, transparent);
+}
+.tx-spill.on {
+  background: color-mix(in srgb, var(--busy) 22%, var(--busy-bg));
+  color: var(--busy); border-color: var(--busy);
+}
 .tx-send {
   display: inline-flex; align-items: center; justify-content: center;
   width: 24px; height: 24px; padding: 0; border-radius: 50%; border: 1px solid transparent;
