@@ -985,6 +985,13 @@ body.dev-on #s-version { display: none; }
 /* Compile, over both tabs, and what it found */
 .a-top #cx-btn { padding: 3px 11px; white-space: nowrap; font-size: .8125rem; }
 #cx-btn.on { color: var(--busy); border-color: var(--busy); }
+.cx-diag-pill { flex: none; white-space: nowrap; display: inline-flex; align-items: center; gap: 4px;
+  padding: 2px 8px; border-radius: 999px; font-size: .75rem; font-weight: 600;
+  font-variant-numeric: tabular-nums; border: 1px solid color-mix(in srgb, var(--warn) 45%, transparent);
+  background: var(--warn-bg); color: var(--warn); }
+.cx-diag-pill.err { border-color: color-mix(in srgb, var(--bad) 45%, transparent);
+  background: var(--bad-bg); color: var(--bad); }
+.cx-diag-pill[aria-expanded="true"] { border-color: currentColor; }
 #cx-out { padding: 8px 12px; border-bottom: 1px solid var(--line); background: var(--bad-bg); font-size: .8125rem;
   max-height: 34%; overflow: auto; }
 .cx-head { display: flex; align-items: center; gap: 8px; }
@@ -1462,3 +1469,23 @@ body.narrow-mode .pane-max { display: none; }
 }
 .q-acts { display: inline-flex; gap: 4px; margin-left: 8px; }
 .think-live { margin: 4px 0; font-size: .84rem; color: var(--muted); }
+/* Interactive Sync Mode header pill & dialog */
+.sync-pill { flex: none; white-space: nowrap; font-size: .78rem; padding: 3px 9px; border-radius: 999px;
+  border: 1px solid transparent; }
+.sync-pill.live { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 40%, transparent);
+  background: color-mix(in srgb, var(--ok) 12%, transparent); }
+.sync-pill.syncing { color: var(--busy); border-color: color-mix(in srgb, var(--busy) 40%, transparent); }
+.sync-pill.conflict { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 50%, transparent);
+  background: var(--warn-bg); font-weight: 600; }
+.sync-pill.err { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 50%, transparent);
+  background: var(--bad-bg); }
+.sync-desc { margin: 0 0 10px; color: var(--muted); line-height: 1.45; }
+.sync-status-row { display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+.sync-conflict-box { margin-top: 10px; padding: 9px 10px; border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--warn) 45%, transparent); background: var(--warn-bg); }
+.sync-conflict-head { font-size: .8125rem; margin-bottom: 6px; color: var(--warn); }
+.sync-conflict-pre { max-height: 180px; overflow: auto; margin: 0 0 8px; padding: 6px 8px;
+  border-radius: 6px; background: var(--pre); font: .75rem/1.4 var(--term-font);
+  white-space: pre-wrap; overflow-wrap: anywhere; }
+.sync-conflict-acts { display: flex; flex-wrap: wrap; gap: 6px; }

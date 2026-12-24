@@ -19,6 +19,8 @@ import { ApiKeyError, ApiKeyStore, isApiKeyId } from './apiKeyStore.js';
 import { isViewerPath, ViewerProxy } from './viewerProxy.js';
 import type { SaveRequest, SourceFiles } from './sourceFiles.js';
 import { VoiceError, VoiceService } from './voice.js';
+import { InteractiveSyncService } from './interactiveSync.js';
+import { isSyncConflictMode, type SyncSettings } from '../lib/syncMode.js';
 
 /**
  * The web UI's listener (`web-latex-mcp ui`): the page, its static files, and a JSON API under
@@ -168,6 +170,8 @@ interface PaperRow {
   envConfigured?: boolean;
   cloned: boolean;
   status: string;
+  syncEnabled?: boolean;
+  syncStatus?: string;
 }
 
 const PROJECTS_CACHE_TTL_MS = 15_000;
@@ -188,10 +192,38 @@ export class UiServer {
 
   private readonly apiKeys: ApiKeyStore;
   private readonly voice: VoiceService;
+  private readonly interactiveSync: InteractiveSyncService;
 
   constructor(private readonly opts: UiServerOptions) {
     this.apiKeys = opts.apiKeys ?? new ApiKeyStore();
     this.voice = opts.voice ?? new VoiceService({ apiKeys: this.apiKeys });
+    this.interactiveSync = new InteractiveSyncService({
+      workspaceRoot: opts.workspaceRoot,
+      callTool: (tool, args) => opts.backend.call(tool, args),
+      isLocalWorkRefusal: (text) => this.localWorkRefusal(text),
+      isGitPaper: async (paper) => {
+        if (paper === DEV_CHAT) return false;
+        const rows = await this.projects();
+        const row = rows.find((r) => r.project === paper);
+        return Boolean(row && row.mode !== 'local');
+      },
+      onUpdated: async (paper, _action, autoCompile) => {
+        this.projectsCache = undefined;
+        if (autoCompile) await this.compileAfterUpdate(paper);
+      },
+      onConflictAsk: async (paper, conflictText) => {
+        await this.askAgent(
+          paper,
+          'pull',
+          conflictText,
+          'Interactive sync paused because remote changes on Overleaf conflict with local edits ' +
+            'on the same lines:\n\n' +
+            conflictText +
+            '\n\nPlease show the conflicting hunks clearly and ask me which version to keep or ' +
+            'how to merge them before modifying any files.',
+        );
+      },
+    });
   }
 
   get port(): number {
@@ -218,10 +250,12 @@ export class UiServer {
       });
     });
     this.server = server;
+    this.interactiveSync.start();
     return this.port;
   }
 
   async close(): Promise<void> {
+    this.interactiveSync.stop();
     for (const cleanup of [...this.streams]) cleanup();
     this.voice.closeAll();
     const s = this.server;
@@ -766,6 +800,51 @@ export class UiServer {
           return await this.unregister(await this.requirePaper(body.paper));
         case 'POST /api/sync':
           return await this.sync(await this.requirePaper(body.paper));
+        case 'GET /api/sync-mode': {
+          const paper = await this.requirePaper(url.searchParams.get('paper'));
+          if (paper === DEV_CHAT) throw new HttpError(404, 'The dev chat has no sync settings.');
+          return await this.interactiveSync.get(paper);
+        }
+        case 'POST /api/sync-mode': {
+          const paper = await this.requirePaper(body.paper);
+          if (paper === DEV_CHAT) throw new HttpError(404, 'The dev chat has no sync settings.');
+          if (body.op === 'now') {
+            return await this.interactiveSync.syncOne(paper, { manual: true });
+          }
+          if (body.op === 'dismiss') {
+            return this.interactiveSync.dismiss(paper) ?? (await this.interactiveSync.get(paper));
+          }
+          if (body.op === 'ask') {
+            const snap = await this.interactiveSync.get(paper);
+            if (!snap.state.conflictText) {
+              throw new HttpError(400, 'There is no active sync conflict for this paper.');
+            }
+            return await this.askAgent(
+              paper,
+              'pull',
+              snap.state.conflictText,
+              'Interactive sync paused because remote changes on Overleaf conflict with local edits ' +
+                'on the same lines:\n\n' +
+                snap.state.conflictText +
+                '\n\nPlease show the conflicting hunks clearly and ask me which version to keep or ' +
+                'how to merge them before modifying any files.',
+            );
+          }
+          if (body.op === 'set') {
+            const patch: Partial<SyncSettings> = {};
+            if (typeof body.enabled === 'boolean') patch.enabled = body.enabled;
+            if (body.intervalSec !== undefined) patch.intervalSec = Number(body.intervalSec);
+            if (body.conflictMode !== undefined) {
+              if (!isSyncConflictMode(body.conflictMode)) {
+                throw new HttpError(400, 'Invalid conflict mode.');
+              }
+              patch.conflictMode = body.conflictMode;
+            }
+            if (typeof body.autoCompile === 'boolean') patch.autoCompile = body.autoCompile;
+            return await this.interactiveSync.setSettings(paper, patch);
+          }
+          throw new HttpError(400, 'Unknown sync-mode op.');
+        }
         case 'POST /api/push':
           return await this.push(await this.requirePaper(body.paper));
         case 'GET /api/viewer': {
@@ -1016,6 +1095,12 @@ export class UiServer {
         ...(typeof r.envConfigured === 'boolean' ? { envConfigured: r.envConfigured } : {}),
         cloned: r.cloned === true,
         status: this.opts.chats.status(id),
+        ...(this.interactiveSync.summary(id)
+          ? {
+              syncEnabled: this.interactiveSync.summary(id)!.enabled,
+              syncStatus: this.interactiveSync.summary(id)!.status,
+            }
+          : {}),
       };
     });
     const labels = [...new Set(papers.flatMap((p) => p.labels))].sort((a, b) => a.localeCompare(b));

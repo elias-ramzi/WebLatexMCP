@@ -22,6 +22,7 @@ import {
   rewriteModePath,
   compileDefaultsPath,
   citationProfilePath,
+  syncModePath,
   sessionDir,
   sessionStateDir,
 } from '../../src/lib/sessionPaths.js';
@@ -948,6 +949,7 @@ describe('WEB_LATEX_MCP_SESSION never names a directory the project state dir al
     rewriteModePath(ws, 'p'),
     compileDefaultsPath(ws, 'p'),
     citationProfilePath(ws, 'p'),
+    syncModePath(ws, 'p'),
   ];
   const reserved = projectLevel.map((entry) => path.basename(entry));
 
@@ -959,6 +961,7 @@ describe('WEB_LATEX_MCP_SESSION never names a directory the project state dir al
       'rewrite-mode.json',
       'compile-defaults.json',
       'citation-profile.json',
+      'sync-mode.json',
     ]);
   });
 

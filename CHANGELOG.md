@@ -11,6 +11,10 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
 
 ### Added
 
+- **Interactive Sync Mode (Phase 1) for Overleaf / Git papers** (`src/lib/syncMode.ts`, `src/lib/sessionPaths.ts`, `src/config.ts`, `src/ui/interactiveSync.ts`, `src/ui/uiServer.ts`, `ui/js/syncMode.js`, `ui/index.html`, `ui/app.css`, `ui/js/app.js`, `ui/js/projectSettings.js`):
+  - Per-paper settings stored in `.sessions/<id>/sync-mode.json` (added to `RESERVED_SESSION_IDS`): `enabled`, `intervalSec` (15–300 s, default 30 s), `conflictMode` (`pause` | `ask`; `propose` | `auto` reserved for Phase 2), and `autoCompile`.
+  - Background poller (`GET/POST /api/sync-mode`) only checks recently active open papers, auto-merges clean/non-conflicting remote edits via `project_sync` (`mode: 'rebase'` when diverged), applies exponential backoff on errors/429 rate limits, and pauses cleanly on same-line conflicts (optionally asking once in chat in `ask` mode).
+  - Compact `#c-sync-pill` header pill, `#sync-dlg` configuration/conflict dialog, Command Palette action, and Project Settings shortcut.
 - **New Voice Mode waveform+sparkle logo & voice-message badge** (`ui/js/dom.js`, `ui/index.html`, `ui/app.css`, `ui/js/voice.js`, `ui/js/chat.js`, `src/ui/chatItems.ts`, `src/ui/chatEngine.ts`, `src/ui/uiServer.ts`): updated `ICONS.voice` to a circular 3-bar waveform with a 4-point sparkle (also shown in the Voice Mode panel header), and tagged messages dispatched from Voice Mode (`viaVoice: true`, persisted in chat items) with a high-contrast circular badge in the top-left corner of the message bubble.
 - **Tier 1 & Tier 2 Web UI overhaul (PDF, LaTeX, Chat, Voice, Git, References, Command Palette, Mobile & Accessibility):**
   - **Command Palette (`Ctrl/Cmd+K`) & shortcut cheat sheet (`?`)** (`ui/js/palette.js`) across papers, workspace actions, tools, dialogs, and themes.
@@ -30,6 +34,7 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
 
 ### Fixed
 
+- **Compact Overleaf-style compile warnings pill:** warnings-only compiles no longer auto-open the full-width `#cx-out` banner. A compact `#cx-warn-btn` pill (`⚠ N`, or `✕ E · ⚠ N` with errors) next to `Compile` toggles the log/warnings drawer on demand (expanding warnings automatically on click). `#cx-out` still auto-opens on compile errors or missing packages.
 - **Web UI failing to load papers after `51152a0`:** `ui/js/app.js` imported `say` instead of `chatSay` from `./chat.js`, throwing a module `SyntaxError` before bootstrapping the sidebar. Fixed the import and added a regression test in `test/unit/ui.test.ts` verifying every static ES module named import in `ui/js/*.js` resolves to an exported symbol.
 - **Redaction, dead fields, hardcoded copy & dev streaming polish:** redacted errors in `handleRemote` (`src/ui/uiServer.ts`), forwarded `path` in `UiServer.state()` for `removePaper`, replaced hardcoded `"Claude"` labels in `ui/js/chat.js` and `ui/js/side.js`, hydrated `src.files` lazily in `openDefault()` so Ctrl+click `\input` works on restored tabs, switched `ui/js/dev.js` mini-chat to `/api/chat/stream` SSE with polling fallback, and fixed the newly-paired device detection in `ui/js/phone.js`.
 

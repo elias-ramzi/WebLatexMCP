@@ -13,6 +13,7 @@ import { wirePhone } from "./phone.js";
 import { DEV, openDev, restoreDev, updateDev, wireDev } from "./dev.js";
 import { registerPalette, wirePalette, openPalette, openShortcuts } from "./palette.js";
 import { wireGit, refreshGitBadge, openGitDrawer } from "./git.js";
+import { wireSyncMode, refreshSyncBadge, openSyncDialog, syncModeHooks } from "./syncMode.js";
 import { wireRefs, openRefs, refsHooks } from "./refs.js";
 import { wireProjectSearch, openProjectSearch, openOutline, searchHooks } from "./projectSearch.js";
 import { wireProjectSettings, openProjectSettings, openChatArchives } from "./projectSettings.js";
@@ -67,6 +68,7 @@ async function refresh() {
   if (S.paper && S.paper !== DEV && Date.now() - lastGitRefresh > 15_000) {
     lastGitRefresh = Date.now();
     refreshGitBadge(S.paper);
+    refreshSyncBadge(S.paper);
   }
   scheduleRefresh(4000);
 }
@@ -114,6 +116,8 @@ voiceHooks.getEditorContext = () => {
     compileErrors: errs,
   };
 };
+syncModeHooks.openGit = openGitDrawer;
+/** @type {any} */ (window).wlmOpenSyncDialog = openSyncDialog;
 /** @type {any} */ (window).wlmRefresh = refresh;
 /** @type {any} */ (window).wlmReopenChat = (/** @type {string} */ paper) => reopenChat(paper);
 
@@ -155,7 +159,7 @@ function updateHead() {
     $("#c-title").textContent = "Improve WebLatexMCP";
     $("#c-meta").textContent = (S.state && S.state.dev && S.state.dev.repo) || "";
     document.title = "Improve WebLatexMCP";
-    $("#c-repo").hidden = $("#c-git").hidden = $("#c-peers").hidden = $("#c-pull").hidden = $("#c-push").hidden = true;
+    $("#c-repo").hidden = $("#c-git").hidden = $("#c-sync-pill").hidden = $("#c-peers").hidden = $("#c-pull").hidden = $("#c-push").hidden = true;
     return;
   }
   const p = current();
@@ -172,6 +176,7 @@ function updateHead() {
   }
   const isGit = !!p && p.mode !== "local" && !!p.cloned;
   $("#c-git").hidden = !p || !p.cloned;
+  $("#c-sync-pill").hidden = !isGit;
   $("#c-pull").hidden = !p || p.mode === "local";
   $("#c-push").hidden = !isGit;
   if (!$("#c-title").isContentEditable) $("#c-title").textContent = p ? paperTitle(p) : "WebLatexMCP";
@@ -216,7 +221,7 @@ function route() {
   setLayoutPaper(S.paper);
   setWorkspace(!!id);
   lastGitRefresh = 0;
-  if (S.paper) { lastGitRefresh = Date.now(); refreshGitBadge(S.paper); }
+  if (S.paper) { lastGitRefresh = Date.now(); refreshGitBadge(S.paper); refreshSyncBadge(S.paper); }
   if (!id) {
     $("#c-log").replaceChildren();
     $("#c-log").append(h("div", { class: "home" },
@@ -240,6 +245,7 @@ wireChat();
 wireVoice();
 wireDev();
 wireGit();
+wireSyncMode();
 wireRefs();
 wireProjectSearch();
 wireProjectSettings();
@@ -251,6 +257,7 @@ registerPalette([
   { id: "pull", group: "Paper", label: "Pull from remote", when: () => { const p = current(); return !!p && p.mode !== "local"; }, run: () => syncPaper("pull") },
   { id: "push", group: "Paper", label: "Push to remote", when: () => { const p = current(); return !!p && p.mode !== "local" && !!p.cloned; }, run: () => syncPaper("push") },
   { id: "git", group: "Paper", label: "Git status, diffs & shelves", when: hasPaper, run: openGitDrawer },
+  { id: "sync-mode", group: "Paper", label: "Interactive sync mode…", when: () => { const p = current(); return !!p && p.mode !== "local" && !!p.cloned; }, run: openSyncDialog },
   { id: "refs", group: "Paper", label: "References & citation health", when: hasPaper, run: () => openRefs("bib") },
   { id: "search", group: "Paper", label: "Search across project files", shortcut: "Mod+Shift+F", when: hasPaper, run: openProjectSearch },
   { id: "outline", group: "Paper", label: "LaTeX document outline", shortcut: "Mod+Shift+O", when: hasPaper, run: openOutline },

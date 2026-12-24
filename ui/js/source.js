@@ -106,6 +106,9 @@ export function showSource(paper) {
   cx.warningsOpen = false;
   $("#cx-out").hidden = true;
   $("#cx-out").style.background = "";
+  const warnBtn = $("#cx-warn-btn");
+  warnBtn.hidden = true;
+  warnBtn.setAttribute("aria-expanded", "false");
   $("#cx-btn").hidden = !paper;
   if (src.ed) src.ed.setState(cm.EditorState.create({ doc: "" }));
   status();
@@ -579,9 +582,27 @@ function buildFixPrompt(r) {
   return parts.join("\n\n");
 }
 
-/** @param {any} r */
-function results(r) {
+/** Toggle the compile log/warnings drawer from the header pill button. */
+function toggleDiagPanel() {
+  const r = cx.lastResult;
+  if (!r) return;
+  const out = $("#cx-out"), warnBtn = $("#cx-warn-btn");
+  if (!out.hidden) {
+    out.hidden = true;
+    warnBtn.setAttribute("aria-expanded", "false");
+    return;
+  }
+  const errors = Array.isArray(r.errors) ? r.errors : [];
+  const errorsOmitted = Number.isFinite(r.errorsOmitted) ? r.errorsOmitted : 0;
+  const missing = Array.isArray(r.missingPackages) ? r.missingPackages.filter((/** @type {any} */ p) => typeof p === "string" && p) : [];
+  if (r.success && errors.length + errorsOmitted === 0 && missing.length === 0) cx.warningsOpen = true;
+  results(r, { open: true });
+}
+
+/** @param {any} r @param {{ open?: boolean }} [opts] */
+function results(r, opts) {
   const out = $("#cx-out");
+  const warnBtn = $("#cx-warn-btn");
   const errors = Array.isArray(r.errors) ? r.errors : [];
   const errorsOmitted = Number.isFinite(r.errorsOmitted) ? r.errorsOmitted : 0;
   const warnings = Array.isArray(r.warningItems) ? r.warningItems : [];
@@ -590,8 +611,38 @@ function results(r) {
   const errCount = errors.length + errorsOmitted;
   const warnCount = warnings.length + warningsOmitted;
   const hasErrors = !r.success || errCount > 0;
-  out.hidden = r.success && errCount === 0 && warnCount === 0 && missing.length === 0;
-  if (out.hidden) { out.style.background = ""; return; }
+  const hasIssues = !r.success || errCount > 0 || warnCount > 0 || missing.length > 0;
+  warnBtn.hidden = !hasIssues;
+  if (!hasIssues) {
+    out.hidden = true;
+    out.style.background = "";
+    warnBtn.setAttribute("aria-expanded", "false");
+    return;
+  }
+  warnBtn.classList.toggle("err", hasErrors || missing.length > 0);
+  warnBtn.textContent = errCount && warnCount
+    ? "✕ " + errCount + " · ⚠ " + warnCount
+    : errCount
+      ? "✕ " + errCount
+      : !r.success
+        ? "✕ failed"
+        : missing.length && warnCount
+          ? "✕ " + missing.length + " pkg · ⚠ " + warnCount
+          : missing.length
+            ? "✕ " + missing.length + " pkg"
+            : "⚠ " + warnCount;
+  const tipParts = [];
+  if (errCount) tipParts.push(errCount + (errCount === 1 ? " error" : " errors"));
+  else if (!r.success) tipParts.push("compile failed");
+  if (missing.length) tipParts.push(missing.length + " missing " + (missing.length === 1 ? "package" : "packages"));
+  if (warnCount) tipParts.push(warnCount + (warnCount === 1 ? " warning" : " warnings"));
+  const tip = tipParts.join(", ") + " — click to toggle compile log";
+  warnBtn.title = tip;
+  warnBtn.setAttribute("aria-label", tip);
+
+  const shouldOpen = opts?.open !== undefined ? opts.open : (hasErrors || missing.length > 0);
+  out.hidden = !shouldOpen;
+  warnBtn.setAttribute("aria-expanded", String(shouldOpen));
   out.style.background = hasErrors ? "" : "var(--warn-bg)";
 
   const title = !r.success
@@ -629,11 +680,12 @@ function results(r) {
     h("div", { class: "cx-head" },
       h("b", {}, title),
       warnCount ? h("button", { type: "button", class: "ghost", "aria-expanded": String(cx.warningsOpen),
-        onclick: () => { cx.warningsOpen = !cx.warningsOpen; results(r); } },
+        onclick: () => { cx.warningsOpen = !cx.warningsOpen; results(r, { open: true }); } },
       cx.warningsOpen ? "Hide warnings" : "Warnings (" + warnCount + ")") : null,
       h("button", { type: "button", class: "ghost", title: "Ask the agent to fix compile issues",
         onclick: askFix }, "Ask agent to fix"),
-      h("button", { type: "button", class: "ghost", "aria-label": "Hide", onclick: () => { out.hidden = true; } }, "✕")),
+      h("button", { type: "button", class: "ghost", "aria-label": "Hide",
+        onclick: () => { out.hidden = true; warnBtn.setAttribute("aria-expanded", "false"); } }, "✕")),
   ];
   if (missing.length) {
     children.push(h("div", { class: "cx-hint", style: "font-weight:600" },
@@ -654,7 +706,7 @@ function results(r) {
     if (!cx.warningsOpen) {
       children.push(h("div", { class: "cx-hint" },
         h("button", { type: "button", class: "ghost", style: "padding:1px 6px;font-size:.75rem",
-          onclick: () => { cx.warningsOpen = true; results(r); } }, summaryParts.join(" · "))));
+          onclick: () => { cx.warningsOpen = true; results(r, { open: true }); } }, summaryParts.join(" · "))));
     } else {
       for (const [k, label] of WARN_KINDS) {
         const items = byKind.get(k);
@@ -975,6 +1027,7 @@ export function wireSource() {
     wasVisible = visible;
   });
   $("#cx-btn").onclick = compile;
+  $("#cx-warn-btn").onclick = toggleDiagPanel;
   $("#src-file").onclick = fileMenu;
   $("#src-pdf").onclick = toPdf;
   menuInit($("#src-menu"));

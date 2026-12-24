@@ -116,6 +116,15 @@ export function wireProjectSettings() {
     form.addEventListener("submit", saveProjectSettings);
     $("#pset-close").onclick = () => dlg.close();
   }
+  const syncOpen = $("#pset-sync-open");
+  if (syncOpen) {
+    syncOpen.onclick = () => {
+      dlg?.close();
+      if (typeof /** @type {any} */ (window).wlmOpenSyncDialog === "function") {
+        /** @type {any} */ (window).wlmOpenSyncDialog();
+      }
+    };
+  }
   const ad = $("#arch-dlg");
   if (ad) $("#arch-close").onclick = () => ad.close();
 }

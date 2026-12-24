@@ -697,6 +697,7 @@ const RESERVED_SESSION_IDS: readonly string[] = [
   'rewrite-mode.json',
   'compile-defaults.json',
   'citation-profile.json',
+  'sync-mode.json',
 ];
 
 /** Parse the default viewer target from env; undefined (the default) means the OS browser. */

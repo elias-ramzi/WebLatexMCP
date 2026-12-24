@@ -79,6 +79,8 @@ try {
         title="Link a code/experiments repository for this paper"><span aria-hidden="true">⌘</span> <span id="c-repo-label">Link repo</span></button>
       <button type="button" id="c-git" class="ghost" hidden
         title="Git status, inline diffs, commits &amp; shelves">Git</button>
+      <button type="button" id="c-sync-pill" class="ghost sync-pill" hidden
+        title="Interactive sync mode with Overleaf">Sync</button>
       <button type="button" id="c-pull" class="ghost" hidden
         title="Pull&#10;Fetches and rebases local commits if needed, then recompiles. Asks the agent if local work blocks the pull."
         ><span aria-hidden="true">⟳</span> Pull</button>
@@ -86,6 +88,7 @@ try {
         title="Push&#10;Pushes local commits to the Git remote, rebasing if needed. Asks the agent if local work blocks the push."
         ><span aria-hidden="true">↑</span> Push</button>
       <button type="button" id="cx-btn" title="Save and compile (Ctrl+S)" hidden>Compile</button>
+      <button type="button" id="cx-warn-btn" class="ghost cx-diag-pill" aria-expanded="false" aria-controls="cx-out" hidden></button>
       <button type="button" id="layout-btn" class="ghost" title="Arrange panels (Alt+A)" aria-haspopup="dialog"
         aria-expanded="false" hidden><span class="layout-icon" aria-hidden="true">▥</span> Layout ▾</button>
     </div>
@@ -477,6 +480,8 @@ try {
         <input type="text" id="pset-token-env" placeholder="e.g. OVERLEAF_TOKEN" spellcheck="false"></div>
       <div class="row"><label for="pset-username">Git username</label>
         <input type="text" id="pset-username" placeholder="Optional" spellcheck="false"></div>
+      <div class="row"><label>Interactive sync</label>
+        <button type="button" id="pset-sync-open" class="ghost small">Configure live sync…</button></div>
     </div>
     <div class="info" id="pset-ok" role="status" hidden></div>
     <div class="dlg-err" id="pset-err" role="alert"></div>
@@ -490,6 +495,49 @@ try {
   <h3 id="arch-title">Previous conversations</h3>
   <div id="arch-body" class="refs-body"></div>
   <div class="dlg-buttons"><button type="button" id="arch-close">Close</button></div>
+</dialog>
+<dialog id="sync-dlg" closedby="any" aria-labelledby="sync-title">
+  <form id="sync-form">
+    <h3 id="sync-title">Interactive sync</h3>
+    <p class="small sync-desc">Background Git auto-sync against Overleaf. Untouched files update automatically and non-conflicting lines merge cleanly via 3-way merge. Overleaf's Git bridge snapshots edits periodically (not keystroke-by-keystroke).</p>
+    <div class="row"><label for="sync-enabled">Enable live sync</label>
+      <input type="checkbox" id="sync-enabled"></div>
+    <div class="row"><label for="sync-interval">Check every</label>
+      <select id="sync-interval">
+        <option value="15">15 s</option>
+        <option value="30">30 s (recommended)</option>
+        <option value="60">60 s</option>
+        <option value="120">2 min</option>
+        <option value="300">5 min</option>
+      </select></div>
+    <div class="row"><label for="sync-conflict-mode">On same-line conflict</label>
+      <select id="sync-conflict-mode">
+        <option value="pause">Pause &amp; show pill</option>
+        <option value="ask">Ask me in chat</option>
+        <option value="propose" disabled>Agent proposes merge (Phase 2)</option>
+        <option value="auto" disabled>Agent auto-merges (Phase 2)</option>
+      </select></div>
+    <div class="row"><label for="sync-auto-compile">Auto-compile on update</label>
+      <input type="checkbox" id="sync-auto-compile"></div>
+    <div class="sync-status-row">
+      <span id="sync-status-line" class="small">Off</span>
+      <button type="button" id="sync-now" class="ghost small">Sync now</button>
+    </div>
+    <div class="dlg-err" id="sync-err" role="alert" hidden></div>
+    <div id="sync-conflict-box" class="sync-conflict-box" hidden>
+      <div class="sync-conflict-head"><b>Conflict paused auto-sync</b></div>
+      <pre id="sync-conflict-pre" class="sync-conflict-pre"></pre>
+      <div class="sync-conflict-acts">
+        <button type="button" id="sync-conflict-ask" class="primary small">Ask agent to resolve</button>
+        <button type="button" id="sync-conflict-git" class="ghost small">Open Git drawer</button>
+        <button type="button" id="sync-conflict-dismiss" class="ghost small">Dismiss</button>
+      </div>
+    </div>
+    <div class="dlg-buttons">
+      <button type="button" id="sync-close">Close</button>
+      <button type="submit" class="primary" id="sync-save">Save</button>
+    </div>
+  </form>
 </dialog>
 <div id="flash" role="status" popover="manual" hidden></div>
 <script src="/static/vendor/katex/katex.min.js" defer></script>
