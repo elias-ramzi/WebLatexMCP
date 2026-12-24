@@ -1044,7 +1044,7 @@ async function handleGeminiToolCall(ev) {
       }
       addStatusTurn("Sent to " + currentAgentLabel() + ": " + message);
       setPhase("working");
-      await chatSay(message);
+      await chatSay(message, { viaVoice: true });
       reply({
         status: "dispatched",
         agent: currentAgentLabel(),
@@ -1335,7 +1335,7 @@ async function finishMistralUtterance(turnId, blob, mimeType) {
       return;
     }
     setPhase("working");
-    await chatSay(text);
+    await chatSay(text, { viaVoice: true });
   } catch (err) {
     voice.activeMistralTurnId = null;
     voice.turns = voice.turns.filter((t) => t.id !== turnId);

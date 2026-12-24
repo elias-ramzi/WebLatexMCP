@@ -119,10 +119,15 @@ setInterval(() => {
   });
 }, 30000);
 
-/** @param {string} text @param {string} whenText @param {boolean} [pending] */
-function userBubble(text, whenText, pending) {
-  return h("div", { class: "m-user" + (pending ? " pending" : "") }, linkNodes(text, true),
-    h("span", { class: "when" }, whenText));
+/** @param {string} text @param {string} whenText @param {boolean} [pending] @param {boolean} [viaVoice] */
+function userBubble(text, whenText, pending, viaVoice) {
+  let mark = null;
+  if (viaVoice) {
+    mark = h("span", { class: "m-voice-mark", title: "Sent by voice mode", "aria-label": "Sent by voice mode" });
+    mark.innerHTML = ICONS.voice;
+  }
+  return h("div", { class: "m-user" + (pending ? " pending" : "") + (viaVoice ? " from-voice" : "") },
+    mark, linkNodes(text, true), h("span", { class: "when" }, whenText));
 }
 
 /** @param {any} it */
@@ -135,7 +140,7 @@ function addItem(it) {
       chat.pending.splice(i, 1);
       if (el.isConnected) {
         if (el === log.lastElementChild) closeSteps();
-        const b = userBubble(it.text, when(it.t));
+        const b = userBubble(it.text, when(it.t), false, it.viaVoice === true);
         if (el.classList.contains("arrive")) {
           b.classList.add("arrive");
           b.style.animationDelay = (70 - (performance.now() - el._t0)) + "ms";
@@ -177,7 +182,7 @@ function addItem(it) {
     log = g.body;
   } else if (it.k !== "result") closeSteps();
   if (it.k === "user") {
-    log.append(userBubble(it.text, when(it.t)), userActs(it));
+    log.append(userBubble(it.text, when(it.t), false, it.viaVoice === true), userActs(it));
   } else if (it.k === "text") {
     const el = h("div", { class: "m-text" });
     el.innerHTML = md(it.text);  // md() escapes all of the text: see esc()
@@ -1101,18 +1106,19 @@ export async function chatSend() {
 }
 
 /** Send text to the paper's agent without touching the message box.
- *  @param {string} text */
-export async function chatSay(text) {
+ *  @param {string} text @param {{ viaVoice?: boolean }} [opts] */
+export async function chatSay(text, opts) {
   if (!chat.paper) throw new Error("no paper is open");
-  await postText(text, !!chat.last && (chat.last.status === "working" || chat.last.status === "waiting"));
+  await postText(text, !!chat.last && (chat.last.status === "working" || chat.last.status === "waiting"),
+    opts?.viaVoice === true);
 }
 
-/** @param {string} text @param {boolean} working */
-async function postText(text, working) {
+/** @param {string} text @param {boolean} working @param {boolean} [viaVoice] */
+async function postText(text, working, viaVoice = false) {
   const isCmd = /^\/[\w:-]+(\s|$)/.test(text.trim());
   if (!isCmd) {
     const who = agentLabel(curAgent(chat.last));
-    const pending = userBubble(text, working ? who + " reads it at its next step" : "", true);
+    const pending = userBubble(text, working ? who + " reads it at its next step" : "", true, viaVoice);
     pending.classList.add("arrive");
     pending._t0 = performance.now();
     pending.addEventListener("animationend", () => pending.classList.remove("arrive"), { once: true });
@@ -1123,7 +1129,7 @@ async function postText(text, working) {
   chat.stick = true;
   sc.scrollTo({ top: sc.scrollHeight, behavior: smooth() });
   try {
-    await api("POST", "/api/chat", { paper: chat.paper, text });
+    await api("POST", "/api/chat", { paper: chat.paper, text, ...(viaVoice ? { viaVoice: true } : {}) });
     pollSoon();
   } catch (e) {
     const p = chat.pending.find((x) => x.text === text.trim());

@@ -240,6 +240,9 @@ describe('chat items', () => {
     );
     expect(userItem('/review-paper main.tex', now)).toMatchObject({ k: 'cmd' });
     expect(userItem('/ not a command', now)).toMatchObject({ k: 'user' });
+    expect(userItem('/ not a command', now)).not.toHaveProperty('viaVoice');
+    expect(userItem('from voice', now, true)).toMatchObject({ k: 'user', viaVoice: true });
+    expect(userItem('/compile', now, true)).not.toHaveProperty('viaVoice');
   });
 
   it('reads the context from usage and the window from a result', () => {
@@ -1771,6 +1774,46 @@ describe('the page', () => {
     expect(names).toContain('icon.svg');
     for (const n of names)
       expect((await readFile(path.join(root, n))).length, n).toBeGreaterThan(0);
+  });
+
+  it('imports only symbols exported by sibling modules', async () => {
+    const { js } = await sources();
+    const exportsByFile = new Map<string, Set<string>>();
+    for (const [file, text] of js) {
+      const ex = new Set<string>();
+      for (const m of text.matchAll(
+        /export\s+(?:async\s+)?(?:function|const|let|var|class)\s+([A-Za-z0-9_$]+)/g,
+      )) {
+        if (m[1]) ex.add(m[1]);
+      }
+      for (const m of text.matchAll(/export\s*\{([^}]+)\}/g)) {
+        for (const part of (m[1] ?? '').split(',')) {
+          const p = part.trim();
+          if (!p) continue;
+          const asMatch = p.match(/\bas\s+([A-Za-z0-9_$]+)$/);
+          ex.add(asMatch?.[1] ?? p);
+        }
+      }
+      exportsByFile.set(file, ex);
+    }
+    const missing: string[] = [];
+    for (const [file, text] of js) {
+      for (const m of text.matchAll(/import\s*\{([^}]+)\}\s*from\s*["']\.\/([^"']+)["']/g)) {
+        const target = m[2] ?? '';
+        const ex = exportsByFile.get(target);
+        if (!ex) {
+          missing.push(`${file} -> missing file ${target}`);
+          continue;
+        }
+        for (const part of (m[1] ?? '').split(',')) {
+          const p = part.trim();
+          if (!p) continue;
+          const orig = (p.split(/\s+as\s+/)[0] ?? '').trim();
+          if (!ex.has(orig)) missing.push(`${file}: ${orig} from ./${target}`);
+        }
+      }
+    }
+    expect(missing).toEqual([]);
   });
 
   it('words the agent message from stored comments', async () => {

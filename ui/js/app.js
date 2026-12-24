@@ -3,7 +3,7 @@
 // Routes: #paper/<id> opens a paper; no hash, the last one opened.
 import { $, h, api, fillIcons, flash, sideStore, S } from "./dom.js";
 import { side, renderSide, toggleSide, openAdd, newGroup, paperMenu, papersOp, paperTitle, linkCodeRepo } from "./side.js";
-import { chat, openChat, wireChat, resetChat, reopenChat, say as chatSay } from "./chat.js";
+import { chat, openChat, wireChat, resetChat, reopenChat, chatSay } from "./chat.js";
 import { wireVoice, onChatPoll, onPaperChange, voiceHooks } from "./voice.js";
 import { showViewer, wireViewer, showInPdf, getCurrentRoot } from "./viewer.js";
 import { showSource, wireSource, flushAll, openSource, sourceHooks, insertAtCursor, getActiveSource, getLastCompileErrors } from "./source.js";

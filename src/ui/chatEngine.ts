@@ -338,7 +338,7 @@ class PaperChat {
     return this.status === 'working' || this.status === 'waiting' || this.status === 'starting';
   }
 
-  async send(text: string, compact = false): Promise<void> {
+  async send(text: string, compact = false, viaVoice = false): Promise<void> {
     const meta = await this.mgr.store.meta(this.paper);
     const backend = await this.mgr.backendFor(this.paper, meta.agent, true);
     if (compact && (!meta.sessionId || !backend.compaction)) {
@@ -350,7 +350,7 @@ class PaperChat {
       if (this.working) this.restartWhenIdle = true;
       else this.stop();
     }
-    await this.mgr.appendItems(this.paper, [userItem(text)]);
+    await this.mgr.appendItems(this.paper, [userItem(text, new Date(), viaVoice)]);
     this.error = undefined;
     const uuid = randomUUID();
     if (!this.q) await this.start(backend, endpoint);
@@ -1141,13 +1141,13 @@ export class ChatManager {
     return snapshot;
   }
 
-  async send(paper: string, text: string): Promise<void> {
+  async send(paper: string, text: string, viaVoice = false): Promise<void> {
     if (!text.trim()) throw new ChatError('The message is empty.');
     if (text.length > 100_000) throw new ChatError('The message is longer than 100000 characters.');
     if (paper === DEV_CHAT && !this.opts.dev) {
       throw new ChatError('The dev chat runs in dev mode only.');
     }
-    await this.chat(paper).send(text);
+    await this.chat(paper).send(text, false, viaVoice);
   }
 
   async compact(paper: string): Promise<void> {

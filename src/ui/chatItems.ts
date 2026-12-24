@@ -6,7 +6,7 @@
  */
 
 export type ChatItem =
-  | { k: 'user'; text: string; t: string; parentToolUseId?: string }
+  | { k: 'user'; text: string; t: string; parentToolUseId?: string; viaVoice?: boolean }
   | { k: 'cmd'; text: string; t: string; parentToolUseId?: string }
   | {
       k: 'text';
@@ -275,9 +275,9 @@ export function contextWindow(msg: unknown): number | undefined {
 }
 
 /** What the user sent, as an item: a slash command shows as a command chip. */
-export function userItem(text: string, now = new Date()): ChatItem {
+export function userItem(text: string, now = new Date(), viaVoice = false): ChatItem {
   const t = now.toISOString();
   return /^\/[\w:-]+(\s|$)/.test(text.trim())
     ? { k: 'cmd', text: text.trim(), t }
-    : { k: 'user', text, t };
+    : { k: 'user', text, t, ...(viaVoice ? { viaVoice: true } : {}) };
 }

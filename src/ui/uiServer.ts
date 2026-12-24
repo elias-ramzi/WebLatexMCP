@@ -701,8 +701,9 @@ export class UiServer {
             chats.removeQueued(paper, body.uuid);
           } else if (body.queueOp === 'edit' && typeof body.uuid === 'string' && typeof body.text === 'string') {
             chats.editQueued(paper, body.uuid, body.text);
-          } else if (typeof body.text === 'string') await chats.send(paper, body.text);
-          else if (typeof body.mode === 'string') await chats.setMode(paper, body.mode);
+          } else if (typeof body.text === 'string') {
+            await chats.send(paper, body.text, body.viaVoice === true);
+          } else if (typeof body.mode === 'string') await chats.setMode(paper, body.mode);
           else if (typeof body.agent === 'string') await chats.setAgent(paper, body.agent);
           else if (body.model !== undefined || body.effort !== undefined) {
             await chats.settings(paper, {

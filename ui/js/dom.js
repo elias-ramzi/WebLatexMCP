@@ -55,7 +55,9 @@ export const ICONS = {
     '2l-6.7 6.7a1.4 1.4 0 0 1-2 0z"/><circle cx="8" cy="8" r="1.4"/></svg>',
   pen: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 19.5l1-4L16 5a2 2 0 0 1 3 3L8.5 18.5z"/>' +
     '<path d="M14 7l3 3"/></svg>',
-  voice: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4"/></svg>',
+  voice: '<svg viewBox="0 0 24 24" aria-hidden="true">' +
+    '<path d="M4.5 12v4.5M8.7 9.2v10.1M12.9 12.6v3.3" stroke-linecap="round"/>' +
+    '<path d="M16.8 3c.25 2.55 1.15 3.45 3.8 3.8-2.65.35-3.55 1.25-3.8 3.8-.25-2.55-1.15-3.45-3.8-3.8 2.65-.35 3.55-1.25 3.8-3.8z" fill="currentColor" stroke="none"/></svg>',
   mic: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/>' +
     '<path d="M5 11a7 7 0 0 0 14 0M12 18v3M9 21h6"/></svg>',
   micOff: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 9v2a3 3 0 0 0 5.1 2.1M15 9.3V6a3 3 0 0 0-5.4-1.8"/>' +

@@ -504,6 +504,13 @@ button.pill.busy { opacity: .6; }
   flex-direction: column; gap: 8px; }
 .m-user { align-self: flex-end; max-width: 85%; background: var(--soft); border: 1px solid var(--line);
   border-radius: 14px; padding: 8px 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.m-user.from-voice { position: relative; padding-left: 34px; }
+.m-voice-mark { position: absolute; top: 8px; left: 8px; width: 19px; height: 19px; border-radius: 50%;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: var(--fg); color: var(--bg); pointer-events: none;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .18); }
+.m-voice-mark svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 2.3;
+  stroke-linecap: round; stroke-linejoin: round; }
 /* sending, as claude.ai: the text lifts out of the box and fades, the message rises into the conversation */
 .m-user.arrive { animation: ccs-arrive .34s cubic-bezier(.2, .8, .2, 1) .07s both; transform-origin: 100% 100%; }
 @keyframes ccs-arrive { from { opacity: 0; transform: translateY(18px) scale(.97); }
@@ -1059,10 +1066,10 @@ body.resizing-rows { cursor: row-resize; }
 .doc-hints { margin: 4px 0 0; padding-left: 1.2em; font-size: .8125rem; color: var(--muted); }
 
 /* Voice mode (Antigravity-style elevated live panel docked above the chat bar) */
-#c-voice-btn { min-inline-size: 36px; min-block-size: 36px; padding: 0; border-radius: 10px;
+#c-voice-btn { min-inline-size: 36px; min-block-size: 36px; padding: 0; border-radius: 50%;
   border: 1px solid transparent; display: inline-flex; align-items: center; justify-content: center;
   color: var(--muted); flex: none; }
-#c-voice-btn svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.9;
+#c-voice-btn svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 2.1;
   stroke-linecap: round; stroke-linejoin: round; }
 @media (hover: hover) {
   #c-voice-btn:hover:not(:disabled) { background: var(--soft); color: var(--fg); }
@@ -1106,20 +1113,19 @@ body.resizing-rows { cursor: row-resize; }
   min-width: 0; position: relative; z-index: 1; }
 .voice-panel.collapsed .v-head { border-bottom-color: transparent; }
 .v-brand { display: flex; align-items: center; gap: 9px; min-width: 0; flex: 1; }
-.v-dots { display: inline-flex; align-items: center; gap: 3px; flex: none; padding: 0 2px; }
-.v-dots i { display: block; width: 3.5px; height: 3.5px; border-radius: 50%; background: var(--busy);
-  box-shadow: 0 0 6px color-mix(in srgb, var(--busy) 70%, transparent);
-  opacity: .65; transform: scale(calc(.85 + var(--v-energy, 0) * .55)); }
-.voice-panel[data-phase="waiting"] .v-dots i { background: var(--warn); box-shadow: none; }
-.voice-panel[data-phase="error"] .v-dots i { background: var(--bad); box-shadow: none; }
-.voice-panel.muted .v-dots i { background: var(--muted); opacity: .4; box-shadow: none; }
+.v-logo { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px;
+  border-radius: 50%; flex: none; background: var(--fg); color: var(--bg);
+  transform: scale(calc(.94 + var(--v-energy, 0) * .16)); transition: transform .1s ease-out; }
+.v-logo svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2.2;
+  stroke-linecap: round; stroke-linejoin: round; }
+.voice-panel[data-phase="waiting"] .v-logo { background: var(--warn); color: #111; }
+.voice-panel[data-phase="error"] .v-logo { background: var(--bad); color: #fff; }
+.voice-panel.muted .v-logo { background: var(--muted); opacity: .55; }
 @media (prefers-reduced-motion: no-preference) {
-  .voice-panel[data-phase="listening"] .v-dots i, .voice-panel[data-phase="recording"] .v-dots i,
-  .voice-panel[data-phase="speaking"] .v-dots i, .voice-panel[data-phase="connecting"] .v-dots i,
-  .voice-panel[data-phase="working"] .v-dots i, .voice-panel[data-phase="thinking"] .v-dots i {
-    animation: ccs-pulse 1.3s ease-in-out infinite; }
-  .v-dots i:nth-child(2) { animation-delay: .2s; }
-  .v-dots i:nth-child(3) { animation-delay: .4s; }
+  .voice-panel[data-phase="listening"] .v-logo, .voice-panel[data-phase="recording"] .v-logo,
+  .voice-panel[data-phase="speaking"] .v-logo, .voice-panel[data-phase="connecting"] .v-logo,
+  .voice-panel[data-phase="working"] .v-logo, .voice-panel[data-phase="thinking"] .v-logo {
+    animation: ccs-pulse 1.6s ease-in-out infinite; }
 }
 .v-state { font-weight: 600; font-size: .9375rem; line-height: 1.2; color: var(--fg); white-space: nowrap; }
 .v-timer { font-size: .875rem; font-variant-numeric: tabular-nums; color: var(--muted); opacity: .82;

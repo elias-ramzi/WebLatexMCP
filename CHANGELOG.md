@@ -11,6 +11,7 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
 
 ### Added
 
+- **New Voice Mode waveform+sparkle logo & voice-message badge** (`ui/js/dom.js`, `ui/index.html`, `ui/app.css`, `ui/js/voice.js`, `ui/js/chat.js`, `src/ui/chatItems.ts`, `src/ui/chatEngine.ts`, `src/ui/uiServer.ts`): updated `ICONS.voice` to a circular 3-bar waveform with a 4-point sparkle (also shown in the Voice Mode panel header), and tagged messages dispatched from Voice Mode (`viaVoice: true`, persisted in chat items) with a high-contrast circular badge in the top-left corner of the message bubble.
 - **Tier 1 & Tier 2 Web UI overhaul (PDF, LaTeX, Chat, Voice, Git, References, Command Palette, Mobile & Accessibility):**
   - **Command Palette (`Ctrl/Cmd+K`) & shortcut cheat sheet (`?`)** (`ui/js/palette.js`) across papers, workspace actions, tools, dialogs, and themes.
   - **Vendored KaTeX 0.19.1 math rendering** (`ui/vendor/katex/`, streaming-safe cache, click-to-copy TeX) and **clickable `file.tex:line` chips** in chat (`ui/js/md.js`, `ui/js/chat.js`).
@@ -29,6 +30,7 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
 
 ### Fixed
 
+- **Web UI failing to load papers after `51152a0`:** `ui/js/app.js` imported `say` instead of `chatSay` from `./chat.js`, throwing a module `SyntaxError` before bootstrapping the sidebar. Fixed the import and added a regression test in `test/unit/ui.test.ts` verifying every static ES module named import in `ui/js/*.js` resolves to an exported symbol.
 - **Redaction, dead fields, hardcoded copy & dev streaming polish:** redacted errors in `handleRemote` (`src/ui/uiServer.ts`), forwarded `path` in `UiServer.state()` for `removePaper`, replaced hardcoded `"Claude"` labels in `ui/js/chat.js` and `ui/js/side.js`, hydrated `src.files` lazily in `openDefault()` so Ctrl+click `\input` works on restored tabs, switched `ui/js/dev.js` mini-chat to `/api/chat/stream` SSE with polling fallback, and fixed the newly-paired device detection in `ui/js/phone.js`.
 
 - **Added a persisted Voice Mode Language selector (`English` / `Français`, default `English`).**
