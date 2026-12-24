@@ -116,6 +116,8 @@ function waitReady() {
 function updateDownloadLink(paper) {
   const dl = $("#tx-download");
   if (!dl) return;
+  const ctl = $("#tx-controls");
+  if (ctl) ctl.hidden = true;
   if (!paper) {
     dl.setAttribute("aria-disabled", "true");
     dl.setAttribute("tabindex", "-1");
@@ -141,6 +143,8 @@ export async function showViewer(paper) {
   menuClose($("#tx-more-menu"));
   const frame = $("#tx-frame"), none = $("#tx-none");
   clearTimeout(view.slow);
+  const ctl = $("#tx-controls");
+  if (ctl) ctl.hidden = true;
   if (!paper) {
     frame.hidden = true;
     frame.removeAttribute("src");
@@ -365,11 +369,68 @@ async function sendComments(m) {
   } catch (e) { answer({ ok: false, error: /** @type {Error} */ (e).message }); }
 }
 
-/** Tell the embedded viewer what this host supports (agent + source jumps). */
+/** Send a merged-toolbar command to the embedded viewer iframe. @param {string} cmd @param {any} [value] */
+function sendCmd(cmd, value) {
+  const frame = $("#tx-frame");
+  if (!frame || !frame.contentWindow || !view.url) return;
+  frame.contentWindow.postMessage({ type: "wlm-cmd", cmd, value }, new URL(view.url).origin);
+}
+
+/** Reflect live state reported by the embedded PDF viewer in the merged host toolbar. @param {any} d */
+function applyPdfState(d) {
+  const ctl = $("#tx-controls");
+  if (ctl) ctl.hidden = false;
+  const dot = $("#tx-dot");
+  if (dot && typeof d.dot === "string" && /^#[0-9a-fA-F]{3,8}$/.test(d.dot)) {
+    dot.style.background = d.dot;
+  }
+  const outlineBtn = $("#tx-outline");
+  if (outlineBtn) {
+    const on = !!d.outlineOpen;
+    outlineBtn.classList.toggle("on", on);
+    outlineBtn.setAttribute("aria-expanded", String(on));
+  }
+  const findBtn = $("#tx-find");
+  if (findBtn) {
+    const on = !!d.findOpen;
+    findBtn.classList.toggle("on", on);
+    findBtn.setAttribute("aria-expanded", String(on));
+  }
+  const cBtn = $("#tx-comments"), cCount = $("#tx-ccount");
+  const n = Number.isFinite(d.comments) ? Math.max(0, Math.trunc(d.comments)) : 0;
+  if (cCount) cCount.textContent = String(n);
+  if (cBtn) {
+    cBtn.classList.toggle("has-comments", n > 0);
+    cBtn.classList.toggle("on", !!d.commentsOpen);
+    cBtn.setAttribute("aria-expanded", String(!!d.commentsOpen));
+  }
+  const sendBtn = $("#tx-send");
+  if (sendBtn) sendBtn.disabled = !d.canSend;
+  const pageIn = /** @type {HTMLInputElement | null} */ ($("#tx-page")), totalEl = $("#tx-total");
+  const total = Number.isFinite(d.total) ? Math.max(0, Math.trunc(d.total)) : 0;
+  if (pageIn && totalEl) {
+    if (!total) {
+      pageIn.value = "";
+      pageIn.disabled = true;
+      totalEl.textContent = "/ —";
+    } else {
+      pageIn.disabled = false;
+      pageIn.max = String(total);
+      if (document.activeElement !== pageIn && Number.isFinite(d.page) && d.page > 0) {
+        pageIn.value = String(Math.trunc(d.page));
+      }
+      totalEl.textContent = "/ " + total;
+    }
+  }
+  const zlvl = $("#tx-zlvl");
+  if (zlvl) zlvl.textContent = Number.isFinite(d.zoom) && d.zoom > 0 ? Math.round(d.zoom) + "%" : "—";
+}
+
+/** Tell the embedded viewer what this host supports (agent + source jumps + merged toolbar). */
 function sendHost() {
   const frame = $("#tx-frame");
   if (!frame || !frame.contentWindow || !view.url) return;
-  frame.contentWindow.postMessage({ type: "wlm-host", claude: true, source: true }, new URL(view.url).origin);
+  frame.contentWindow.postMessage({ type: "wlm-host", claude: true, source: true, mergedBar: true }, new URL(view.url).origin);
 }
 
 export function wireViewer() {
@@ -385,6 +446,7 @@ export function wireViewer() {
         openSource(file, line);
       }
       if (type === "wlm-compile" && viewerHooks.compile) viewerHooks.compile();
+      if (type === "wlm-state") applyPdfState(e.data);
     }
     if (frame && e.source === frame.contentWindow && e.data &&
         (e.data.type === "wlm-ready" || e.data.type === "jz-ready")) {
@@ -423,4 +485,31 @@ export function wireViewer() {
   };
   $("#tx-reload").onclick = () => { menuClose(moreMenu); reloadFrame(); };
   $("#tx-open").addEventListener("click", () => { menuClose(moreMenu); });
+  const ctlOutline = $("#tx-outline"), ctlFind = $("#tx-find"), ctlComments = $("#tx-comments"), ctlSend = $("#tx-send");
+  if (ctlOutline) ctlOutline.onclick = () => sendCmd("outline");
+  if (ctlFind) ctlFind.onclick = () => sendCmd("find");
+  if (ctlComments) ctlComments.onclick = () => {
+    const next = !ctlComments.classList.contains("on");
+    ctlComments.classList.toggle("on", next);
+    ctlComments.setAttribute("aria-expanded", String(next));
+    sendCmd("comments");
+  };
+  if (ctlSend) ctlSend.onclick = () => sendCmd("send");
+  const ctlZout = $("#tx-zout"), ctlZin = $("#tx-zin"), ctlFit = $("#tx-fit");
+  if (ctlZout) ctlZout.onclick = () => sendCmd("zoomOut");
+  if (ctlZin) ctlZin.onclick = () => sendCmd("zoomIn");
+  if (ctlFit) ctlFit.onclick = () => sendCmd("fit");
+  const ctlPage = /** @type {HTMLInputElement | null} */ ($("#tx-page"));
+  if (ctlPage) {
+    const jump = () => {
+      const n = Math.trunc(Number(ctlPage.value));
+      if (Number.isFinite(n) && n > 0) sendCmd("page", n);
+    };
+    ctlPage.addEventListener("change", jump);
+    ctlPage.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); jump(); ctlPage.blur(); }
+      else if (e.key === "Escape") { e.preventDefault(); ctlPage.blur(); }
+    });
+    ctlPage.addEventListener("focus", () => ctlPage.select());
+  }
 }

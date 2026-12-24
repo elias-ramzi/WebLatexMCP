@@ -215,11 +215,27 @@ try {
         </div></div>
       </div>
       <div id="texv" role="region" aria-label="PDF" hidden>
-        <div class="tx-top"><a class="pane-name tx-pdf-dl" id="tx-download" title="Download PDF" aria-label="Download PDF"
+        <div class="tx-top"><span id="tx-dot" class="tx-dot" title="Live preview — reloads automatically when compiled" aria-hidden="true"></span><a class="pane-name tx-pdf-dl" id="tx-download" title="Download PDF" aria-label="Download PDF"
             aria-disabled="true" download><span class="tx-pdf-txt">PDF</span><span class="tx-dl-ic" data-icon="download" aria-hidden="true"></span></a><button type="button" class="ghost tx-root" id="tx-what"
             aria-label="Choose main document" aria-haspopup="menu" aria-expanded="false" disabled><span id="tx-what-label"></span><span
             class="tx-chev" aria-hidden="true" hidden>▾</span></button>
           <span class="tx-spacer" aria-hidden="true"></span>
+          <div id="tx-controls" class="tx-controls" hidden>
+            <button type="button" class="ghost ico tx-ctl" id="tx-outline" title="Table of contents" aria-label="Table of contents" aria-expanded="false"><span data-icon="outline"></span></button>
+            <button type="button" class="ghost ico tx-ctl" id="tx-find" title="Find in PDF (Ctrl/⌘+F)" aria-label="Find in PDF" aria-expanded="false"><span data-icon="search"></span></button>
+            <button type="button" class="tx-cpill" id="tx-comments" title="Comments — select PDF text to add one" aria-expanded="false"><span aria-hidden="true">💬</span> <span id="tx-ccount">0</span></button>
+            <button type="button" class="tx-send" id="tx-send" title="Send all open comments to the assistant" aria-label="Send all open comments to the assistant" disabled><span data-icon="send"></span></button>
+            <span class="tx-pagewrap" title="Jump to page">
+              <input id="tx-page" type="number" min="1" value="" inputmode="numeric" aria-label="Current page" disabled>
+              <span id="tx-total">/ —</span>
+            </span>
+            <span class="tx-zoom">
+              <button type="button" class="ghost tx-ctl" id="tx-zout" title="Zoom out (⌘/Ctrl -)" aria-label="Zoom out">−</button>
+              <span id="tx-zlvl">—</span>
+              <button type="button" class="ghost tx-ctl" id="tx-zin" title="Zoom in (⌘/Ctrl +)" aria-label="Zoom in">+</button>
+              <button type="button" class="ghost tx-ctl tx-fit" id="tx-fit" title="Fit width (⌘/Ctrl 0)">fit</button>
+            </span>
+          </div>
           <div id="tx-root-menu" hidden role="menu" aria-label="Select root LaTeX file">
             <input type="text" id="tx-root-find" placeholder="Find a .tex file" autocomplete="off" spellcheck="false"
               aria-label="Find a .tex file">

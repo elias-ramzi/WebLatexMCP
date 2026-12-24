@@ -319,6 +319,10 @@ const EMBED_CSS = `  :root[data-embed] html, :root[data-embed] body { background
   :root[data-embed] #bar.pdf-bar #fit { margin-left: 2px; }
   :root[data-embed] #bar.pdf-bar button:focus-visible {
     outline: 2px solid var(--wlm-accent, light-dark(#ba5737, #e07a55)); outline-offset: 1px; }
+  :root[data-merged-bar] #bar.pdf-bar { display: none; }
+  :root[data-merged-bar] #viewerContainer, :root[data-merged-bar] #empty { inset: 0; }
+  :root[data-merged-bar] #findbar, :root[data-merged-bar] .wlm-outline,
+  :root[data-merged-bar] .wlm-panel { top: 0; }
   :root[data-embed] #findbar { background: var(--wlm-panel); color: var(--wlm-text); border-color: var(--wlm-line); }
   :root[data-embed] #findinput { background: var(--wlm-bg); color: var(--wlm-text); border-color: var(--wlm-line); }
   :root[data-embed] #findcount { color: var(--wlm-muted); }
@@ -347,6 +351,8 @@ let agentHost = null; // the origin of a host with an agent
 let onAgent = () => {}; // set by the comment script: a frame message about it came
 let sourceHost = null; // the origin of a frame that has an editor
 let onGoto = () => {}; // set by the PDF page
+let onHostCmd = () => {}; // set by the PDF page: merged toolbar actions from the host
+let onStateRequest = () => {}; // set by the PDF page: push toolbar state once host is ready
 if (new URLSearchParams(location.search).get('embed') === '1' && window.parent !== window) {
   const COLOUR = /^(#[0-9a-fA-F]{3,8}|(rgb|rgba|hsl|hsla)\\([0-9.,%\\s]{1,60}\\))$/;
   window.addEventListener('message', (e) => {
@@ -366,11 +372,16 @@ if (new URLSearchParams(location.search).get('embed') === '1' && window.parent !
         sourceHost = e.origin;
         document.documentElement.dataset.source = '';
       }
+      if (e.data.mergedBar === true && document.getElementById('bar')?.classList.contains('pdf-bar')) {
+        document.documentElement.dataset.mergedBar = '';
+      }
       if (e.data.claude !== true) return;
       agentHost = e.origin;
       document.documentElement.dataset.agent = '';
       onAgent(null);
+      onStateRequest();
     } else if (e.data.type === 'wlm-goto' && e.origin === sourceHost) onGoto(e.data);
+    else if (e.data.type === 'wlm-cmd' && e.origin === sourceHost) onHostCmd(e.data);
     else if (e.data.type === 'wlm-sent' && e.origin === agentHost) onAgent(e.data);
   });
   window.addEventListener('keydown', (e) => {
@@ -869,7 +880,43 @@ eventBus.on('pagesinit', () => {
 });
 
 let cur = null;
-function setDot(c) { dot.style.background = c; }
+let lastDot = '#3fb950';
+function postPdfState() {
+  if (!sourceHost || !document.documentElement.hasAttribute('data-merged-bar')) return;
+  const total = pdfViewer.pagesCount || 0;
+  window.parent.postMessage({
+    type: 'wlm-state',
+    dot: lastDot,
+    page: total ? (pdfViewer.currentPageNumber || 1) : 0,
+    total,
+    zoom: Number.isFinite(pdfViewer.currentScale) ? Math.round(pdfViewer.currentScale * 100) : 0,
+    comments: Array.isArray(lastComments) ? lastComments.length : 0,
+    canSend: !toolbarSend.disabled,
+    outlineOpen: !outlineDrawer.hidden,
+    findOpen: !findBar.hidden,
+    commentsOpen: panel.classList.contains('open'),
+  }, sourceHost);
+}
+function setDot(c) { lastDot = c; dot.style.background = c; postPdfState(); }
+onStateRequest = postPdfState;
+onHostCmd = (d) => {
+  if (!d || typeof d.cmd !== 'string') return;
+  if (d.cmd === 'outline') setOutline(outlineDrawer.hidden);
+  else if (d.cmd === 'find') { if (findBar.hidden) openFind(); else closeFind(); }
+  else if (d.cmd === 'comments') ctoggle.click();
+  else if (d.cmd === 'send') { if (!toolbarSend.disabled) toolbarSend.click(); }
+  else if (d.cmd === 'zoomIn') zoomBy(ZOOM_STEP);
+  else if (d.cmd === 'zoomOut') zoomBy(1 / ZOOM_STEP);
+  else if (d.cmd === 'fit') { pdfViewer.currentScaleValue = 'auto'; refreshZoom(); }
+  else if (d.cmd === 'page') {
+    const total = pdfViewer.pagesCount || 0;
+    const n = Math.trunc(Number(d.value));
+    if (total && Number.isFinite(n)) {
+      pdfViewer.currentPageNumber = Math.min(total, Math.max(1, n));
+      postPdfState();
+    }
+  }
+};
 
 // Name the root the viewer is waiting for, so a build of ANOTHER root (compile with a different
 // rootFile) is not mistaken for "nothing compiled". Text nodes only: the name is the project's.
@@ -912,7 +959,7 @@ function flash(t) {
 // zoom out further than 'auto' allows.
 const ZOOM_STEP = 1.1, ZOOM_MIN = 0.1, ZOOM_MAX = 10;
 const zlvl = document.getElementById('zlvl');
-function refreshZoom() { zlvl.textContent = Math.round(pdfViewer.currentScale * 100) + '%'; }
+function refreshZoom() { zlvl.textContent = Math.round(pdfViewer.currentScale * 100) + '%'; postPdfState(); }
 function zoomBy(factor) {
   pdfViewer.currentScale = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, pdfViewer.currentScale * factor));
 }
@@ -948,6 +995,7 @@ function refreshPageCounter() {
     pageInput.value = String(pdfViewer.currentPageNumber || 1);
   }
   pageTotal.textContent = '/ ' + total;
+  postPdfState();
 }
 function jumpToInputPage() {
   const total = pdfViewer.pagesCount || 0;
@@ -963,6 +1011,7 @@ function jumpToInputPage() {
 }
 eventBus.on('pagechanging', ({ pageNumber }) => {
   if (document.activeElement !== pageInput) pageInput.value = String(pageNumber);
+  postPdfState();
 });
 pageInput.addEventListener('keydown', (e) => {
   if (e.key === 'Enter') { e.preventDefault(); jumpToInputPage(); pageInput.blur(); }
@@ -1008,6 +1057,7 @@ function openFind() {
   findInput.focus();
   findInput.select();
   if (findInput.value) dispatchFind('again', false);
+  postPdfState();
 }
 function closeFind() {
   if (findBar.hidden) return;
@@ -1017,6 +1067,7 @@ function closeFind() {
   findCount.textContent = '';
   findInput.classList.remove('not-found');
   eventBus.dispatch('findbarclose', { source: findBar });
+  postPdfState();
 }
 function updateFindCount(matchesCount, state) {
   if (!findInput.value) {
@@ -1140,6 +1191,7 @@ function setOutline(open) {
   outlineDrawer.hidden = !open;
   outlineToggle.classList.toggle('on', open);
   outlineToggle.setAttribute('aria-expanded', String(open));
+  postPdfState();
   if (!open) return;
   const doc = pdfViewer.pdfDocument;
   if (!doc) setOutlineEmpty('No PDF loaded.');
@@ -1529,6 +1581,7 @@ async function refreshComments() {
   ctoggle.classList.toggle('has-comments', list.length > 0);
   lastComments = list;
   updateToolbarSend();
+  postPdfState();
   // Build the panel first so nothing (e.g. a highlight error) can keep the list from rendering.
   panellist.innerHTML = '';
   if (!list.length) {
