@@ -8,7 +8,7 @@ the client: see [Installing](#installing) and [Two ways a skill runs](#two-ways-
 | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------ | ----------------------- |
 | [`format-latex-project`](../.claude/skills/format-latex-project/SKILL.md) | Splits the monolithic main file into per-section `\input{sections/…}` files and reflows body prose to one sentence per line. Cosmetic-only — compiles before/after, the PDF must be unchanged.                                                                                                                                                                                                                                                                                                                                        | `.tex`                   | `/format-latex-project` |
 | [`arxiv-clean-project`](../.claude/skills/arxiv-clean-project/SKILL.md)   | Runs [arxiv-latex-cleaner](https://github.com/google-research/arxiv-latex-cleaner) to strip `%` comments and delete draft macros (`\todo`, `\note`, review environments), optionally shrinking figures for arXiv's 50MB limit. Produces a separate `…_arXiv` copy or applies the cleaning in place. **Intentionally changes the PDF**; `.bib` is kept via `--keep_bib`.                                                                                                                                                               | `.tex` (in-place mode)   | `/arxiv-clean-project`  |
-| [`verify-citations`](../.claude/skills/verify-citations/SKILL.md)         | Audits a document's references (title, authors, venue, year) against DBLP, Crossref and OpenAlex, flags discrepancies for you, writes a local audit report, and optionally marks confirmed entries. Reads a `.bib`, a LaTeX `thebibliography`, or a markdown reference list, on a git project or a local folder. **Read-only for the bibliography** unless you approve a change.                                                                                                                                                      | local report; opt-in bib | `/verify-citations`     |
+| [`verify-citations`](../.claude/skills/verify-citations/SKILL.md)         | Audits a document's references across two streams — Crossref and OpenAlex for published venues/DOIs, and arXiv for complete author lists — flags discrepancies for you, writes a local audit report, and optionally marks confirmed entries. Reads a `.bib`, a LaTeX `thebibliography`, or a markdown reference list, on a git project or a local folder. **Read-only for the bibliography** unless you approve a change.                                                                                                             | local report; opt-in bib | `/verify-citations`     |
 | [`format-bibliography`](../.claude/skills/format-bibliography/SKILL.md)   | Deduplicates entries, normalizes cite keys to one scheme, harmonizes venue names, and enforces a single field policy — propagating key renames into your `\cite`s. Permission-gated; compile is the guardrail.                                                                                                                                                                                                                                                                                                                        | `.bib` + `.tex`          | `/format-bibliography`  |
 | [`summarize-paper`](../.claude/skills/summarize-paper/SKILL.md)           | Writes/updates a small local markdown summary of the paper (section + file map, contributions, results) so future sessions get oriented fast. Kept out of git via the clone's `.git/info/exclude` — local-only, never pushed.                                                                                                                                                                                                                                                                                                         | local note only          | `/summarize-paper`      |
 | [`proofread-document`](../.claude/skills/proofread-document/SKILL.md)     | Hunts **typos** — spelling, doubled or missing words, agreement, punctuation, quotes, unescaped LaTeX characters, inconsistent hyphenation of a repeated term. Reports each as an exact minimal substitution and applies nothing until you say so. Never rewrites prose for style; never touches a `.bib`.                                                                                                                                                                                                                            | opt-in `.tex`            | `/proofread-document`   |
@@ -131,7 +131,7 @@ per-section `\input{sections/…}` files, moves every figure and table into its 
 `\input{figures/…}`/`\input{tables/…}` file, and rewrites body paragraphs to **one sentence per line** (the
 convention from [`writing-guide.md`](writing-guide.md), which keeps diffs small and edits surgical). It
 compiles before and after as a guardrail — the PDF must be unchanged — and stops at the diff so you review
-before any `commit`/`push`. Ask Claude to "format my Overleaf project".
+before any `commit`/`push`. Ask your agent to "format my Overleaf project".
 
 ## `arxiv-clean-project` — prepare a project for arXiv
 
@@ -148,14 +148,15 @@ It asks each run which of two modes you want: a **separate `…_arXiv` copy** (p
 leaving the live project untouched — the tool's native, non-destructive behavior — or **applied in place**,
 reconciling the cleaned files back through the MCP tools, compiling, and stopping at the diff so you review
 before any `commit`/`push`. In-place mode is destructive (it strips your live project's comments), so the
-skill flags that first. The cleaner is a Python CLI installed on demand (`pipx`/`pip`). Ask Claude to
+skill flags that first. The cleaner is a Python CLI installed on demand (`pipx`/`pip`). Ask your agent to
 "clean my project for arXiv".
 
-## `verify-citations` — audit citations against DBLP, Crossref or OpenAlex
+## `verify-citations` — audit citations across Crossref, OpenAlex, and arXiv
 
-**Audits the references a document actually carries** against a bibliography service — DBLP, Crossref or
-OpenAlex, reached via `search_references`, which tries DBLP first, then Crossref, then OpenAlex, and
-substitutes one that can't be reached (dblp.org's anti-bot wall makes this common). For each entry it
+**Audits the references a document actually carries** across two streams — Crossref or OpenAlex
+(reached via `search_references`, which tries Crossref first, then OpenAlex, and substitutes one
+that can't be reached) for published venues, DOIs, and canonical BibTeX, plus arXiv (via
+`search_arxiv`) for complete author lists. For each entry it
 compares the **title**, **authors**, **venue** (reconciling abbreviations like CVPR / NeurIPS / ICLR with
 their full names), and **publication year** to the canonical record the answering service returns. Confident
 matches are tallied silently; anything doubtful — a wrong year, a misspelled or missing author, an author
@@ -173,12 +174,12 @@ folder in place. When the bibliography has cite keys it also runs
 own finding rather than as "unverified".
 
 It is **read-only by default and never edits the bibliography without your explicit say-so** (for a `.bib`,
-also behind the [`.bib` protection](tools.md#citations-via-dblp-crossref-or-openalex)); optionally, on entries you confirm, it
-adds a `% verified-by-claude` comment (ignored by BibTeX, so the PDF is unchanged) that later runs skip —
+also behind the [`.bib` protection](tools.md#citations-via-crossref-openalex-and-arxiv)); optionally, on entries you confirm, it
+adds a `% verified-by-agent` comment (ignored by BibTeX, so the PDF is unchanged) that later runs skip —
 never in a markdown draft, where no comment stays invisible. Every run also writes a **local audit report**
 (`citation-report.local.md` — git-excluded at the clone root for a git project, and for a local project
 only after asking you, since that folder is yours) and surfaces a link to it, so the findings outlive the
-chat. Ask Claude to "check my citations".
+chat. Ask your agent to "check my citations".
 
 ## `format-bibliography` — normalize the bibliography
 
@@ -186,11 +187,11 @@ Brings a `.bib` into a single house style: it **deduplicates** entries (e.g. an 
 published version), **renames cite keys** to a consistent `firstauthorYEARtag` scheme
 (`chambon2024pointbev`), **harmonizes venue names** (pick short `CVPR` _or_ long "Computer Vision and
 Pattern Recognition", not a mix), and applies **one field policy** — strip or systematically add `url` /
-`doi` / `pages` (added values are pulled from the service's record — DBLP, Crossref or OpenAlex — not invented). Unlike `verify-citations`, this one
+`doi` / `pages` (added values are pulled from the service's record — Crossref or OpenAlex — not invented). Unlike `verify-citations`, this one
 **edits** the `.bib`, so it is permission-gated: it agrees a policy with you, previews the changes, and
 writes only on your go-ahead. Renaming a cite key would break every `\cite{…}`, so the skill **propagates
 renames into the `.tex` in the same pass** and uses **compile (no `Citation … undefined` warnings) as its
-guardrail**. Reformatted entries get a `% formatted-by-claude` marker so a later run skips them. Ask Claude
+guardrail**. Reformatted entries get a `% formatted-by-agent` marker so a later run skips them. Ask your agent
 to "tidy up my bibliography".
 
 ## `summarize-paper` — local cheat-sheet for future sessions
@@ -205,7 +206,7 @@ The note (`paper-summary.local.md` by default) lives at the root of the project 
 git via the clone's `.git/info/exclude`** — so it is never staged by `commit` (which uses `git add -A`),
 never shows up in `status`/`diff`, never pushed to Overleaf/GitHub, and survives `discard`. Using the
 local exclude rather than a committed `.gitignore` keeps it purely local — no change is ever destined for
-the remote. Ask Claude to "summarize the paper" or "update the paper summary"; read the note first at the
+the remote. Ask your agent to "summarize the paper" or "update the paper summary"; read the note first at the
 start of a session to save the re-reading cost.
 
 ## `proofread-document` — hunt typos
@@ -216,7 +217,7 @@ term hyphenated two ways. Each finding is a minimal in-place substitution with i
 (and the one-sentence-per-line convention) survive untouched. It is **report-only by default** and applies
 nothing until you approve, then compiles to prove nothing broke. The hard rule is that a sentence you would
 have phrased differently is not a typo: style, flow, and word choice are out of scope, as is the `.bib`.
-Ask Claude to "proofread the paper" or "check for typos".
+Ask your agent to "proofread the paper" or "check for typos".
 
 ## `review-writing-guide` — check the prose against the guide
 
@@ -227,7 +228,7 @@ citation placement, dashes and English usage, `\autoref` and quote marks; a seco
 what no single file shows — an acronym defined twice, a float never referenced, a citation never re-anchored
 in a later section. Every finding quotes the source, names the guide section it diverges from, and proposes
 the concrete replacement; anything that cannot be tied to a rule is dropped as taste. **It writes nothing** —
-no `.tex`, no `.bib`, not even a report file — and the findings come back in the reply. Ask Claude to
+no `.tex`, no `.bib`, not even a report file — and the findings come back in the reply. Ask your agent to
 "review the writing" or "does this follow the writing guide".
 
 ## `peer-review` — review the paper before a reviewer does
@@ -271,7 +272,7 @@ clone root, git-excluded before the first write so `commit` cannot pick it up an
 your remote; in a local project's own directory (excluded from its repo's git too); or, for a bare
 PDF with no project (`/review-paper paper.pdf`), under the server's workspace. The final review
 then reaches you three ways: as a **file to download** in the Claude desktop app, as a clickable
-link, and in full in the reply. Ask Claude to "review my paper before submission" or "what would
+link, and in full in the reply. Ask your agent to "review my paper before submission" or "what would
 reviewers say".
 
 ## `session-feedback` — report back on the server itself

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/server';
 import { errorResult } from '../lib/errors.js';
+import { quoteId } from '../lib/projectId.js';
 import { buildSkillMessage, judgeProject } from '../prompts/skills.js';
 import type { SkillPromptOptions } from '../prompts/skills.js';
 import type { Skill } from '../lib/skills.js';
@@ -46,10 +47,15 @@ const outputSchema = {
  * without the user knowing to ask. `.claude/skills` itself is read only by Claude Code, and only
  * for the *user's* project, never for a server's bundled directory.
  */
+export interface ListSkillsOptions extends SkillPromptOptions {
+  /** Called on error to scrub known secrets from the message returned to the client. */
+  getSecrets?: () => Array<string | undefined>;
+}
+
 export function registerListSkills(
   server: McpServer,
   skills: Skill[],
-  { isRegisteredProject }: SkillPromptOptions = {},
+  { isRegisteredProject, getSecrets }: ListSkillsOptions = {},
 ): void {
   server.registerTool(
     'list_skills',
@@ -57,7 +63,7 @@ export function registerListSkills(
       title: 'List the bundled LaTeX skills',
       description:
         'List the LaTeX procedures bundled with this server — formatting a project, normalizing a ' +
-        '.bib, verifying citations against DBLP, Crossref or OpenAlex, preparing an arXiv ' +
+        '.bib, verifying citations against Crossref, OpenAlex, or arXiv, preparing an arXiv ' +
         'submission, summarizing a paper — each with what it does and when to use it. Pass ' +
         '`skill` to get one back in full and follow it. Worth calling when a request sounds ' +
         'like one of these: the bundled ' +
@@ -87,7 +93,7 @@ export function registerListSkills(
         const found = skills.find((s) => s.name === skill);
         if (!found) {
           const known = skills.map((s) => s.name).join(', ') || '(none bundled)';
-          throw new Error(`Unknown skill "${skill}". Available skills: ${known}.`);
+          throw new Error(`Unknown skill ${quoteId(skill)}. Available skills: ${known}.`);
         }
 
         // Same framing the prompt uses, so a skill reads as an instruction to follow now rather
@@ -107,7 +113,8 @@ export function registerListSkills(
           structuredContent: { skills: catalogue, instructions },
         };
       } catch (err) {
-        return errorResult(err);
+        const secrets = getSecrets?.().filter((s): s is string => s !== undefined);
+        return errorResult(err, secrets);
       }
     },
   );

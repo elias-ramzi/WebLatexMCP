@@ -127,7 +127,7 @@ export function claudeBackend(deps: ClaudeBackendDeps = {}): AgentBackend {
           },
         },
         allowedTools: [`mcp__${SERVER_NAME}__*`],
-        permissionMode: ctx.meta.mode ?? 'default',
+        permissionMode: ctx.meta.mode ?? 'auto',
         settingSources: ['user', 'project', 'local'],
         includePartialMessages: true,
         ...(plugin ? { plugins: [{ type: 'local', path: plugin, skipMcpDiscovery: true }] } : {}),

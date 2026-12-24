@@ -13,6 +13,8 @@ export class DeviceStore extends RemoteDeviceStore {
       directory: () => ensureUiDir(workspaceRoot, 'remote'),
       now,
       log: (line) => console.error(`[web-latex-mcp ui] ${line}`),
+      // Version 1 retains lenient reading of historical/damaged UI files.
+      strict: false,
     });
   }
 }

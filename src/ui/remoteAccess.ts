@@ -39,11 +39,18 @@ export type RemoteHandler = (
   device: Device,
 ) => Promise<void>;
 
+export interface RemoteHostDetail {
+  address: string;
+  kind: 'lan' | 'tailscale' | 'bonjour';
+}
+
 export interface RemoteStatus {
   port: number;
   /** Where the phone can reach this computer, as the pairing link lists them. */
   hosts: string[];
+  hostDetails: RemoteHostDetail[];
   devices: Device[];
+  problems: string[];
 }
 
 export interface Pairing {
@@ -156,6 +163,7 @@ export class RemoteAccess {
   private readonly servers: https.Server[] = [];
   private identity: RemoteIdentity | undefined;
   private hosts: string[] = [];
+  private problems: string[] = [];
   private port = 0;
 
   constructor(private readonly opts: RemoteOptions) {
@@ -219,6 +227,7 @@ export class RemoteAccess {
     if (bound.length === 0) throw new Error(`it could not listen on ${problems.join('; ')}`);
     this.identity = identity;
     this.port = port;
+    this.problems = problems;
     // The Bonjour name goes last: an address answers sooner, and it is there for when that changes.
     const lan = bound.some((a) => !isTailnetAddress(a) && !a.startsWith('127.'));
     const name = lan ? await (this.opts.localName ?? bonjourName)() : undefined;
@@ -227,7 +236,17 @@ export class RemoteAccess {
   }
 
   status(): RemoteStatus {
-    return { port: this.port, hosts: [...this.hosts], devices: this.devices.list() };
+    return {
+      port: this.port,
+      hosts: [...this.hosts],
+      hostDetails: this.hosts.map((address): RemoteHostDetail => {
+        if (address.endsWith('.local')) return { address, kind: 'bonjour' };
+        if (isTailnetAddress(address)) return { address, kind: 'tailscale' };
+        return { address, kind: 'lan' };
+      }),
+      devices: this.devices.list(),
+      problems: [...this.problems],
+    };
   }
 
   /** A new pairing code, as the link the phone opens and its QR code. */

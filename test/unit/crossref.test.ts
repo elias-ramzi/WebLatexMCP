@@ -258,7 +258,7 @@ describe('CrossrefService.fetchBibtex', () => {
 
   it('rejects a key belonging to a different source, without needing a request', async () => {
     const crossref = new CrossrefService(() => Promise.resolve(ok(BIB)));
-    await expect(crossref.fetchBibtex('dblp:conf/cvpr/HeZRS16')).rejects.toThrow(/dblp/);
+    await expect(crossref.fetchBibtex('openalex:W2194775991')).rejects.toThrow(/openalex/);
   });
 
   it('rejects a path-traversal attempt and makes no request', async () => {

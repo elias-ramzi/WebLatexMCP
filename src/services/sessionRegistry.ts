@@ -6,6 +6,8 @@ import { isScopeOpen } from '../lib/openScopes.js';
 import {
   currentBootStamp,
   isSameBoot,
+  pidAlive,
+  readBootStamp,
   withinLegacyPidGrace,
   writtenSinceProcessStart,
 } from '../lib/bootIdentity.js';
@@ -50,28 +52,6 @@ export interface PeerSession extends SessionRecord {
 export const STALE_MS = 30 * 60 * 1000;
 /** Don't rewrite the record more often than this — a heartbeat costs a disk write. */
 const HEARTBEAT_THROTTLE_MS = 30_000;
-
-function pidAlive(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return (err as NodeJS.ErrnoException).code === 'EPERM';
-  }
-}
-
-/**
- * `currentBootStamp()`, degraded to `undefined` on failure instead of throwing — see the callers'
- * comments for why a failure here must never propagate.
- */
-function readBootStamp(): string | undefined {
-  try {
-    return currentBootStamp();
-  } catch {
-    return undefined;
-  }
-}
 
 /**
  * Lets the agent sessions sharing a workspace see each other.
@@ -347,10 +327,14 @@ let atomicWriteSeq = 0;
 export async function writeAtomic(
   target: string,
   content: string,
-  opts: { rename?: (from: string, to: string) => Promise<void> } = {},
+  opts: { rename?: (from: string, to: string) => Promise<void>; mode?: number } = {},
 ): Promise<void> {
   const tmp = `${target}.${process.pid}.${atomicWriteSeq++}.tmp`;
-  await writeFile(tmp, content, 'utf8');
+  await writeFile(
+    tmp,
+    content,
+    opts.mode !== undefined ? { encoding: 'utf8', mode: opts.mode } : 'utf8',
+  );
   try {
     await renameWithRetry(tmp, target, opts.rename ?? rename);
   } catch (err) {

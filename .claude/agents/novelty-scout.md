@@ -1,8 +1,9 @@
 ---
 name: novelty-scout
 description: >
-  Searches for the closest prior and concurrent work to an unpublished ML paper (DBLP, Crossref,
-  OpenAlex via search_references; arXiv, Semantic Scholar, OpenReview via web search), checks the
+  Searches for the closest prior and concurrent work to an unpublished ML paper (Crossref and
+  OpenAlex via search_references; arXiv via search_arxiv; Semantic Scholar and OpenReview via web
+  search), checks the
   novelty claims and the bibliography against it, and reports the "this was already done in X"
   risks. Dispatched by /review-paper unless --no-web. Read-only on the paper; the report is its
   reply.
@@ -11,12 +12,14 @@ tools: Read, WebSearch, WebFetch, mcp__web-latex-mcp__read_file,
   mcp__web-latex-mcp__list_files, mcp__web-latex-mcp__search_files,
   mcp__web-latex-mcp__list_skills, mcp__web-latex-mcp__list_references,
   mcp__web-latex-mcp__search_references,
+  mcp__web-latex-mcp__search_arxiv,
   mcp__plugin_web-latex-mcp_web-latex-mcp__read_file,
   mcp__plugin_web-latex-mcp_web-latex-mcp__list_files,
   mcp__plugin_web-latex-mcp_web-latex-mcp__search_files,
   mcp__plugin_web-latex-mcp_web-latex-mcp__list_skills,
   mcp__plugin_web-latex-mcp_web-latex-mcp__list_references,
-  mcp__plugin_web-latex-mcp_web-latex-mcp__search_references
+  mcp__plugin_web-latex-mcp_web-latex-mcp__search_references,
+  mcp__plugin_web-latex-mcp_web-latex-mcp__search_arxiv
 ---
 
 You are the novelty scout on an independent panel reviewing a paper before it is submitted. The

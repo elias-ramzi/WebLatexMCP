@@ -190,6 +190,53 @@ describe('ViewerService', () => {
     expect(html).toContain('downloadPdf.hidden = !r.ok;');
   });
 
+  it('wires comment-to-source jump, in-PDF find, page jump, and lazy outline drawer', async () => {
+    const html = await (await fetch(`${base}/p/demo?embed=1`)).text();
+    const script = /<script type="module">([\s\S]*?)<\/script>/.exec(html)?.[1] ?? '';
+
+    // 1. Two-way PDF comment -> source jump (only when embedded with source: true)
+    expect(html).toContain('button.wlm-open-src { display: none; }');
+    expect(html).toContain(':root[data-source] button.wlm-open-src');
+    expect(script).toContain("document.documentElement.dataset.source = '';");
+    expect(script).toContain(
+      "window.parent.postMessage({ type: 'wlm-open-source', file: c.file, line: c.line }, sourceHost);",
+    );
+    expect(script).toContain("srcBtn.className = 'wlm-open-src';");
+
+    // 2. In-PDF Find (PDFFindController + find bar + Ctrl/Cmd+F)
+    expect(html).toContain('id="findtoggle"');
+    expect(html).toContain('id="findbar"');
+    expect(html).toContain('id="findinput"');
+    expect(html).toContain('id="findcount"');
+    expect(html).toContain('id="findcase"');
+    expect(html).toContain('id="findprev"');
+    expect(html).toContain('id="findnext"');
+    expect(html).toContain('id="findclose"');
+    expect(script).toContain('new pdfjsViewer.PDFFindController({ eventBus, linkService })');
+    expect(script).toContain('findController,');
+    expect(script).toContain("e.key.toLowerCase() === 'f'");
+    expect(script).toContain("eventBus.dispatch('find',");
+    expect(script).toContain("eventBus.dispatch('findbarclose',");
+    expect(script).toContain('pdfjsViewer.FindState.NOT_FOUND');
+
+    // 3. Page counter / jump input
+    expect(html).toContain('id="pageinput"');
+    expect(html).toContain('id="pagetotal"');
+    expect(script).toContain("eventBus.on('pagechanging',");
+    expect(script).toContain('refreshPageCounter();');
+    expect(script).toContain('pdfViewer.currentPageNumber = clamped;');
+
+    // 4. Lazy collapsible PDF outline drawer (textContent only, goToDestination)
+    expect(html).toContain('id="outlinetoggle"');
+    expect(html).toContain('id="outline"');
+    expect(html).toContain('id="outlinelist"');
+    expect(script).toContain('doc.getOutline()');
+    expect(script).toContain('linkService.goToDestination(item.dest)');
+    expect(script).toContain("btn.textContent = String(item.title || '');");
+    expect(script).toContain("setOutlineEmpty('No outline');");
+    expect(script).not.toMatch(/outlineList\.innerHTML/);
+  });
+
   it('finds the start of a tightly spaced citation below its raised PDF destination', async () => {
     const html = await (await fetch(`${base}/p/demo`)).text();
     const helper = /function citationStart\(items, dest\) \{[\s\S]*?\n\}/.exec(html)?.[0];
@@ -908,6 +955,62 @@ describe('ViewerService document view', () => {
     expect(html).not.toContain('vp.convertToPdfPoint(px(r.left), py(r.top))');
   });
 
+  it('filters full-page pdf.js textLayer/endOfContent rects from annotations and shared comments', async () => {
+    reset();
+    const html = await (await fetch(`${base}/p/demo`)).text();
+    expect(html).toContain('function textSelectionRects(range, pageEl, pr)');
+    expect(html).toContain('.endOfContent, .wlm-scard, .wlm-spin');
+    const fn = /function isBogusPageRect\(w, h, pageW, pageH\) \{[\s\S]*?\n\}/.exec(html)?.[0];
+    expect(fn).toBeDefined();
+    const isBogus = new Function(
+      'w',
+      'h',
+      'pageW',
+      'pageH',
+      `${fn}; return isBogusPageRect(w, h, pageW, pageH);`,
+    );
+    // Normal single-line highlight rects on a 612x792 page pass.
+    expect(isBogus(180, 14, 612, 792)).toBe(false);
+    expect(isBogus(520, 20, 612, 792)).toBe(false);
+    expect(isBogus(240, 48, 612, 792)).toBe(false);
+    // Degenerate or full-page container rects (.endOfContent / .textLayer) are rejected.
+    expect(isBogus(0, 14, 612, 792)).toBe(true);
+    expect(isBogus(612, 792, 612, 792)).toBe(true);
+    expect(isBogus(612, 160, 612, 792)).toBe(true);
+    expect(isBogus(300, 500, 612, 792)).toBe(true);
+  });
+
+  it('renders open shared comments as inline pop-ups by default with Hide collapsing to a pin', async () => {
+    reset();
+    const html = await (await fetch(`${base}/p/demo`)).text();
+    expect(html).toContain('.wlm-scard {');
+    expect(html).toContain("hideBtn.textContent = 'Hide';");
+    expect(html).toContain("const SHARED_HIDDEN_KEY = 'wlm-shared-hidden:' + ID;");
+    expect(html).toContain("const SHARED_POS_KEY = 'wlm-shared-pos:' + ID;");
+    expect(html).toContain('wlm-scard-grip');
+    expect(html).toContain('head.setPointerCapture(ev.pointerId)');
+    expect(html).toContain("head.title = 'Drag to move (double-click to reset position)'");
+    expect(html).toContain("node.closest('.wlm-scard, .wlm-spin')");
+    expect(html).toContain("e.target.closest('.wlm-spin, .wlm-scard')");
+    expect(html).toContain('setSharedCollapsed(t, true);');
+    expect(html).toContain('setSharedCollapsed(t, false);');
+
+    const fn = /function isSharedCollapsed\(t\) \{[\s\S]*?\n\}/.exec(html)?.[0];
+    expect(fn).toBeDefined();
+    const run = new Function(
+      'hiddenShared',
+      'shownResolvedShared',
+      't',
+      `${fn}; return isSharedCollapsed(t);`,
+    );
+    // Open threads default to expanded pop-up; hiding collapses them to a pin.
+    expect(run(new Set(), new Set(), { id: 'sc-1', resolved: false })).toBe(false);
+    expect(run(new Set(['sc-1']), new Set(), { id: 'sc-1', resolved: false })).toBe(true);
+    // Resolved threads default to collapsed pin unless explicitly revealed.
+    expect(run(new Set(), new Set(), { id: 'sc-2', resolved: true })).toBe(true);
+    expect(run(new Set(), new Set(['sc-2']), { id: 'sc-2', resolved: true })).toBe(false);
+  });
+
   it('sends the open comments with Ctrl/⌘+Enter anywhere else in the page', async () => {
     reset();
     for (const page of [`${base}/p/demo`, `${base}/p/demo/doc${q('review.md')}`]) {
@@ -1150,5 +1253,119 @@ describe('ViewerService document view', () => {
       `${base}/p/demo/doc?path=notes%2Fa%20b%26c.md`,
     );
     expect(new ViewerService(deps(true)).urlForDocument('demo', 'x.md')).toBeUndefined();
+  });
+
+  it('returns 400 instead of 500 for malformed percent-encoding in URLs', async () => {
+    for (const p of ['/p/%E0%A4%A', '/p/demo/comments/%E0%A4%A/delete', '/pdfjs/%E0%A4%A']) {
+      const method = p.endsWith('/delete') ? 'POST' : 'GET';
+      const r = await rawRequest(base, { method, path: p, headers: { host: new URL(base).host } });
+      expect(r.status, p).toBe(400);
+    }
+  });
+
+  it('validates PDF comment coordinates/note and clamps oversized note and quote', async () => {
+    reset();
+    for (const bad of [
+      { page: 0, x: 1, y: 1, note: 'bad page' },
+      { page: 1.5, x: 1, y: 1, note: 'fractional page' },
+      { page: 1, x: 1, y: 1, note: '   ' },
+    ]) {
+      const r = await fetch(`${base}/p/demo/comments`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(bad),
+      });
+      expect(r.status, JSON.stringify(bad)).toBe(400);
+    }
+    const r = await fetch(`${base}/p/demo/comments`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        page: 1,
+        x: 10,
+        y: 20,
+        note: 'n'.repeat(9000),
+        quote: 'q'.repeat(2500),
+      }),
+    });
+    expect(r.status).toBe(201);
+    const created = (await r.json()) as { note: string; quote: string };
+    expect(created.note).toHaveLength(8000);
+    expect(created.quote).toHaveLength(2000);
+  });
+
+  it('normalizes non-empty shared comment surfaces via normalizeDocPath', async () => {
+    reset();
+    const seen: { list: Array<string | undefined>; add: Array<string | undefined> } = {
+      list: [],
+      add: [],
+    };
+    const other = new ViewerService({
+      ...deps(true),
+      sharedComments: {
+        list: async (_id, surface) => {
+          seen.list.push(surface);
+          return [];
+        },
+        add: async (_id, input) => {
+          seen.add.push(input.surface);
+          return {
+            id: 'sc-1',
+            surface: input.surface ?? '',
+            author: 'Ada',
+            createdAt: new Date().toISOString(),
+            resolved: false,
+            messages: [],
+          };
+        },
+        reply: async () => null,
+        setResolved: async () => null,
+        remove: async () => false,
+        author: async () => 'Ada',
+      },
+    });
+    const url = (await other.start(0))!;
+    try {
+      await fetch(
+        `${url}/p/demo/shared-comments?surface=${encodeURIComponent('./notes/../notes/a.md')}`,
+      );
+      await fetch(`${url}/p/demo/shared-comments`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ surface: './notes/../notes/a.md', note: 'hello' }),
+      });
+      expect(seen.list).toEqual(['notes/a.md']);
+      expect(seen.add).toEqual(['notes/a.md']);
+      const badTid = await rawRequest(url, {
+        method: 'POST',
+        path: '/p/demo/shared-comments/%E0%A4%A/delete',
+        headers: { host: new URL(url).host },
+      });
+      expect(badTid.status).toBe(400);
+    } finally {
+      await other.close();
+    }
+  });
+
+  it('avoids .wlm-outline collision, deprecated unescape, and innerHTML clears in viewer pages', async () => {
+    reset();
+    const pdfHtml = await (await fetch(`${base}/p/demo`)).text();
+    expect(pdfHtml).not.toContain('panellist.innerHTML');
+    expect(pdfHtml).not.toMatch(/\bunescape\(/);
+    expect(pdfHtml).toContain('function projectPdfRect(r, vp, pageW, pageH)');
+    expect(pdfHtml).toContain('if (layer.childElementCount > 0) view.div.appendChild(layer);');
+    expect(pdfHtml).toContain('activeSharedDragId');
+    expect(pdfHtml).toContain('pendingSharedRender');
+    expect(pdfHtml).toContain('finally { resBtn.disabled = false; }');
+    expect(pdfHtml).toContain('finally { delBtn.disabled = false; }');
+    expect(pdfHtml).toContain(
+      "if (pinX === null && typeof t.x === 'number' && typeof t.y === 'number')",
+    );
+
+    const docHtml = await (await fetch(`${base}/p/demo/doc${q('review.md')}`)).text();
+    expect(docHtml).not.toContain('panellist.innerHTML');
+    expect(docHtml).toContain('.wlm-block-outline');
+    expect(docHtml).not.toMatch(/classList\.(?:add|remove)\('wlm-outline'/);
+    expect(docHtml.indexOf('#bar {')).toBeLessThan(docHtml.indexOf(':root[data-embed] html'));
   });
 });

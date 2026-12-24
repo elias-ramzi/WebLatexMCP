@@ -11,8 +11,9 @@ import { ViewerService } from './services/viewer.js';
 import { SyncTexService } from './services/synctex.js';
 import { locateQuoteInProject } from './lib/quoteLocate.js';
 import { CommentStore } from './services/commentStore.js';
+import { SharedCommentStore } from './services/sharedCommentStore.js';
 import { CredentialResolver } from './services/auth.js';
-import { DblpService } from './services/dblp.js';
+import { ArxivService } from './services/arxiv.js';
 import { CrossrefService } from './services/crossref.js';
 import { DataCiteService } from './services/datacite.js';
 import { OpenAlexService } from './services/openalex.js';
@@ -87,6 +88,8 @@ export interface AppContext {
    * substitution when one is unreachable) and must have exactly one home.
    */
   references: ReferenceResolver;
+  /** Direct arXiv preprint lookup for author-list verification — see `src/services/arxiv.ts`. */
+  arxiv: ArxivService;
   /** Local toolchain diagnostics — see `src/services/doctor.ts`. */
   doctor: DoctorService;
   /** Who else is working on a project right now — see `src/services/sessionRegistry.ts`. */
@@ -150,6 +153,7 @@ export interface SharedServices {
   synctex: SyncTexService;
   comments: CommentStore;
   references: ReferenceResolver;
+  arxiv: ArxivService;
   doctor: DoctorService;
   rewriteModes: RewriteModeStore;
   compileDefaults: CompileDefaultsStore;
@@ -204,6 +208,7 @@ export function createSharedServices(
   const gate = new WorkGate(config.maxParallelBuilds ?? DEFAULT_MAX_PARALLEL_BUILDS);
   const synctex = new SyncTexService();
   const comments = new CommentStore();
+  const sharedComments = new SharedCommentStore();
   const git = new GitService(identity);
   const scopes = new Map<ProjectManager, FileService>();
   // The viewer serves every scope from one port. It resolves a project through a manager of its
@@ -346,6 +351,69 @@ export function createSharedServices(
     },
     // The viewer resolves the source line itself, from the file it just read; store as given.
     addDocComment: (id, input) => comments.add(id, input),
+    // Git-backed shared comments (<projectDir>/.weblatexmcp/comments/<id>.json) for co-authors.
+    sharedComments: {
+      list: async (id, surface) => {
+        const { pm } = scopeFor(id);
+        const { dir } = await pm.requireProjectDir(id);
+        return sharedComments.list(dir, surface);
+      },
+      add: async (id, input) => {
+        const { pm, files } = scopeFor(id);
+        const { dir } = await pm.requireProjectDir(id);
+        let file = input.file;
+        let line = input.line;
+        if (!file && (!input.surface || input.surface === '')) {
+          try {
+            const { located } = await viewerPdf(id);
+            const synctexPdf = located?.synctexPdf;
+            const { page, x, y } = input;
+            if (synctexPdf && page !== undefined && x !== undefined && y !== undefined) {
+              const loc = await synctex.resolve(synctexPdf, dir, page, x, y);
+              if (loc) ({ file, line } = loc);
+            }
+            if (!file && input.quote) {
+              const hit = await locateQuoteInProject(files, dir, input.quote);
+              if (hit) ({ file, line } = hit);
+            }
+          } catch {
+            // Leave location unresolved — the shared comment is still saved cleanly.
+          }
+        }
+        const author = input.author?.trim() || (await sharedComments.defaultAuthor(dir));
+        return pm.runExclusive(id, () => sharedComments.add(dir, { ...input, file, line, author }));
+      },
+      reply: async (id, threadId, input) => {
+        const { pm } = scopeFor(id);
+        const { dir } = await pm.requireProjectDir(id);
+        const author = input.author?.trim() || (await sharedComments.defaultAuthor(dir));
+        return pm.runExclusive(id, () =>
+          sharedComments.reply(dir, threadId, { text: input.text, author }),
+        );
+      },
+      setResolved: async (id, threadId, resolved, by) => {
+        const { pm } = scopeFor(id);
+        const { dir } = await pm.requireProjectDir(id);
+        const author = by?.trim() || (await sharedComments.defaultAuthor(dir));
+        return pm.runExclusive(id, () =>
+          sharedComments.setResolved(dir, threadId, resolved, author),
+        );
+      },
+      remove: async (id, threadId) => {
+        const { pm } = scopeFor(id);
+        const { dir } = await pm.requireProjectDir(id);
+        return pm.runExclusive(id, () => sharedComments.remove(dir, threadId));
+      },
+      author: async (id) => {
+        try {
+          const { pm } = scopeFor(id);
+          const { dir } = await pm.requireProjectDir(id);
+          return sharedComments.defaultAuthor(dir);
+        } catch {
+          return 'Researcher';
+        }
+      },
+    },
   });
 
   const shared: SharedServices = {
@@ -369,7 +437,6 @@ export function createSharedServices(
     // OpenAlex offer a faster "polite pool" to identified clients; we never infer an address.
     references: new ReferenceResolver(
       {
-        dblp: new DblpService(),
         crossref: new CrossrefService(undefined, { contactEmail: config.contactEmail }),
         openalex: new OpenAlexService(undefined, { contactEmail: config.contactEmail }),
         // BibTeX by DOI for what DataCite registered (every arXiv DOI), which Crossref 404s.
@@ -384,6 +451,7 @@ export function createSharedServices(
         invalidSource: config.referenceSourceInvalid,
       },
     ),
+    arxiv: new ArxivService(undefined, { contactEmail: config.contactEmail }),
     doctor: new DoctorService(),
     rewriteModes: new RewriteModeStore(config.workspaceRoot),
     compileDefaults: new CompileDefaultsStore(config.workspaceRoot),
@@ -491,6 +559,7 @@ export function createSessionContext(
     comments: shared.comments,
     credentials,
     references: shared.references,
+    arxiv: shared.arxiv,
     doctor: shared.doctor,
     sessions,
     shadows,

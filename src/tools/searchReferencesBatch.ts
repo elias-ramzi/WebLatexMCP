@@ -70,7 +70,7 @@ const outputSchema = {
 };
 
 const DESCRIPTION_HEAD =
-  'Look up MANY publications in an external bibliography — DBLP, Crossref or OpenAlex — in one ' +
+  'Look up MANY publications in an external bibliography — Crossref or OpenAlex — in one ' +
   'call: the server runs the queries one at a time, spaced out and backing off when a service ' +
   'refuses, so a whole bibliography can be checked without tripping the rate limits. Each query ' +
   'is exactly a search_references call (same backends, same substitution, same keys to pass to ' +
@@ -97,6 +97,7 @@ export function registerSearchReferencesBatch(server: McpServer, ctx: AppContext
     async ({ queries, maxResults, source }) => {
       try {
         const secrets = ctx.credentials.allSecrets();
+        const targetHost = ctx.references.primarySource(source);
         const deps: BatchDeps = {
           search: (query) =>
             ctx.references.search(query, {
@@ -109,6 +110,7 @@ export function registerSearchReferencesBatch(server: McpServer, ctx: AppContext
           // The one refusal every query would meet identically: raised whole, as
           // search_references raises it, rather than reported twenty times.
           isFatal: (err) => err instanceof ReferenceSourceInvalidError,
+          targetHost: () => targetHost,
         };
         const run = await runReferenceBatch(queries, deps);
         const plan = planReferenceBatch(run);

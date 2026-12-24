@@ -8,6 +8,7 @@ import {
   type JSONRPCMessage,
   type RequestId,
 } from '@modelcontextprotocol/server';
+import { HEADER_CLIENT_ENV, HEADER_CREDENTIALS } from '../daemon/sessionHeaders.js';
 
 /**
  * The stdio proxy's relay (docs/design/shared-server.md §9.1): JSON-RPC from the client's stdin to
@@ -126,16 +127,34 @@ async function holdConnection(
   }
 }
 
+/**
+ * Headers omitted from control requests (`GET /hold`, connection `DELETE`): neither endpoint calls
+ * `parseSessionHeaders`. `makeHttp` keeps the full header set because `initialize`,
+ * `server/discover`, `openModern` (including reopen after idle or restart), and replayed
+ * `initialize` all read them.
+ */
+const TRIMMED_CONTROL_HEADERS = new Set([HEADER_CREDENTIALS, HEADER_CLIENT_ENV]);
+
+function controlHeaders(headers: Record<string, string>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(headers)) {
+    if (TRIMMED_CONTROL_HEADERS.has(k.toLowerCase())) continue;
+    out[k] = v;
+  }
+  return out;
+}
+
 /** Relay until the client closes stdin (resolves) or the daemon is lost twice (rejects). */
 export async function runRelay(opts: RelayOptions): Promise<void> {
   const stdio = new StdioServerTransport(opts.stdin, opts.stdout);
+  const sessionControlHeaders = controlHeaders(opts.headers);
   let endpoint = opts.endpoint;
   /** Hold this connection on the current daemon until the returned controller aborts. */
   const startHold = (): AbortController => {
     const controller = new AbortController();
     void holdConnection(
       endpoint,
-      opts.headers,
+      sessionControlHeaders,
       controller.signal,
       opts.log,
       opts.isAlive,
@@ -143,7 +162,7 @@ export async function runRelay(opts: RelayOptions): Promise<void> {
     );
     return controller;
   };
-  let hold = startHold();
+  let hold: AbortController | undefined;
   let initRequest: JSONRPCMessage | undefined;
   /** Whether the daemon answered the client's own `initialize`. */
   let initAnswered = false;
@@ -198,13 +217,18 @@ export async function runRelay(opts: RelayOptions): Promise<void> {
       if (t !== http || ended) return;
       opts.log(`relay: ${err.message}`);
       // An event stream that broke may mean the daemon is gone; it is only restarted if so.
-      void opts.isAlive().then((alive) => (alive ? undefined : restart()));
+      void opts
+        .isAlive()
+        .catch(() => false)
+        .then((alive) => (alive ? undefined : restart()))
+        .catch(() => {});
     };
     return t;
   };
 
   let http = makeHttp(opts.endpoint);
   await http.start();
+  hold = startHold();
 
   const restart = (): Promise<void> => {
     restarting ??= (async () => {
@@ -227,7 +251,7 @@ export async function runRelay(opts: RelayOptions): Promise<void> {
         http = makeHttp(endpoint);
         await old.close().catch(() => {});
         await http.start();
-        hold.abort();
+        hold?.abort();
         hold = startHold();
         if (initRequest && !initAnswered) {
           // The client's own initialize was lost: send it again, as itself, so its answer reaches
@@ -271,6 +295,7 @@ export async function runRelay(opts: RelayOptions): Promise<void> {
   const end = (err?: Error): void => {
     if (ended) return;
     ended = true;
+    hold?.abort();
     if (err) opts.log(`relay: ${err.message}`);
     void (async () => {
       // Always end the session on the daemon, so its scope closes now rather than when idle: a
@@ -278,12 +303,11 @@ export async function runRelay(opts: RelayOptions): Promise<void> {
       await http.terminateSession().catch(() => {});
       await fetch(endpoint.url, {
         method: 'DELETE',
-        headers: { ...opts.headers, authorization: `Bearer ${endpoint.token}` },
+        headers: { ...sessionControlHeaders, authorization: `Bearer ${endpoint.token}` },
         signal: AbortSignal.timeout(5_000),
       })
         .then((res) => res.body?.cancel())
         .catch(() => {});
-      hold.abort();
       await http.close().catch(() => {});
       await stdio.close().catch(() => {});
       if (err) fail(err);
@@ -308,7 +332,7 @@ export async function runRelay(opts: RelayOptions): Promise<void> {
         if (ended) return;
         const reason = (err as Error).message;
         opts.log(`relay: send failed: ${reason}`);
-        if (await opts.isAlive()) {
+        if (await opts.isAlive().catch(() => false)) {
           // The daemon answers: it refused this message (a body over its cap, say). Pass that
           // on; the session is fine and must not be re-opened under another id.
           if (isJSONRPCRequest(message) && inflight.get(message.id) === carrier) {
@@ -321,7 +345,9 @@ export async function runRelay(opts: RelayOptions): Promise<void> {
         await restart();
       }
     };
-    void send();
+    void send().catch((err) => {
+      opts.log(`relay: send error: ${(err as Error).message}`);
+    });
   };
   stdio.onclose = () => end();
   // The SDK's stdio transport never notices its input ending: the client closing stdin (or

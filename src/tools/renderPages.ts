@@ -3,36 +3,21 @@ import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/server';
 import type { AppContext } from '../context.js';
 import { errorResult } from '../lib/errors.js';
-import { quoteId } from '../lib/projectId.js';
-import {
-  assertRegisteredRootExists,
-  describeRootSource,
-  resolveRootFile,
-} from '../lib/rootFile.js';
-import { locateRootPdf } from '../lib/pdfLocate.js';
+import { resolveBuildPdf, resolveLabelsForPdf } from '../lib/pdfLocate.js';
 import { normalizePages, pagesInputSchema } from '../lib/pageSelection.js';
 import { toPosixOut } from '../lib/paths.js';
 import { buildDir, ensureBuildRoot } from '../services/compiler.js';
 import { HARD_MAX_EDGE_PX, MAX_PAGES_PER_CALL, PdfRenderError } from '../services/pdfRender.js';
 import type { RenderResult } from '../services/pdfRender.js';
 import { planInlining } from '../lib/inlineBudget.js';
-import { readAuxFloats } from '../lib/auxFloats.js';
 import {
-  resolveLabelPages,
-  pdfLabelPageReader,
-  labelRefusalMessage,
   labelResolutionBrief,
   labelPageRangeMessage,
   describeResolvedLabels,
-  LABEL_LOOKUP_MAX,
   MAX_LABELS_PER_CALL,
 } from '../lib/labelPages.js';
 import type { LabelPagePlan } from '../lib/labelPages.js';
-import {
-  locateVariantPdf,
-  resolveVariantBuild,
-  VARIANT_INPUT_DESCRIPTION,
-} from '../lib/variants.js';
+import { VARIANT_INPUT_DESCRIPTION } from '../lib/variants.js';
 
 const inputSchema = {
   project: z.string().optional(),
@@ -331,45 +316,12 @@ export function registerRenderPages(server: McpServer, ctx: AppContext): void {
         // render can make a peer session's write wait — bounded by the 30s lock timeout in
         // src/lib/fileLock.ts. This is a deliberate, documented trade, not a bug.
         return await ctx.projectManager.runExclusive(id, async () => {
-          // No recordBaseline: the only FileService reads here are assertRegisteredRootExists
-          // checking that a registered root is there and detectRootFile sniffing for the root, and
-          // neither records a baseline (see rootFile.ts) — recording one would wrongly claim the
-          // caller could now base a write on a file it only used to find a PDF.
-          // A variant (an overlay compile's what-if build) is read from its own out/ and
-          // nowhere else: its root, its PDF, its .aux, and its own render/ for the PNGs.
-          const v =
-            variant !== undefined
-              ? await resolveVariantBuild(dir, id, variant, rootFile)
-              : undefined;
-          // A registered root ties the call to one root as an explicit one does (resolveRootFile).
-          const resolved = v
-            ? { rootFile: v.rootFile, source: 'argument' as const }
-            : await resolveRootFile(
-                ctx.files,
-                dir,
-                ctx.projectManager.registeredRootFile(id),
-                rootFile,
-              );
-          const root = resolved.rootFile;
-          // A registered root that is not in the project is refused in its own words (the main
-          // build only — a variant carries its own root): it otherwise read as "No compiled PDF
-          // found … Run compile first", even right after another root compiled.
-          if (!v) await assertRegisteredRootExists(ctx.files, dir, id, resolved);
-          // The ROOT's build PDF, never the surfaced copy once a root is named or an .aux is
-          // read: the surfaced copy holds whichever root compiled last, and pairing it with this
-          // root's .aux would render another root's page for a label (see locateRootPdf).
-          const pdfPath =
-            v && variant !== undefined
-              ? await locateVariantPdf(variant, v)
-              : await locateRootPdf(ctx.config, id, dir, root, {
-                  rootNamed: resolved.source !== 'detected',
-                  readsAux: labels !== undefined,
-                });
-          if (!pdfPath) {
-            throw new Error(
-              `No compiled PDF found for project ${quoteId(id)}${describeRootSource(resolved)}. Run compile first, then render_pages.`,
-            );
-          }
+          const { v, root, pdfPath } = await resolveBuildPdf(ctx, id, dir, {
+            toolName: 'render_pages',
+            rootFile,
+            variant,
+            readsAux: labels !== undefined,
+          });
           // Invariant: nothing is ever written inside the project directory. PNGs go under the
           // temp build dir's own "render" subdirectory — for a local (in-place) project this is
           // the difference between reading/editing in place and littering it with PNGs.
@@ -379,49 +331,11 @@ export function registerRenderPages(server: McpServer, ctx: AppContext): void {
           // "anything that creates a build dir goes through ensureBuildRoot" holds here locally.
           await ensureBuildRoot();
 
-          // Label resolution reads the build-dir .aux, which is the very file a peer session's
-          // compile rewrites in place — so it belongs INSIDE this runExclusive closure, alongside
-          // the PDF read it feeds, not before the lock. Reading it outside would let a peer's
-          // compile land between the lookup and the render, and the page rendered would then be
-          // from a different build than the page number was.
-          //
-          // No baseline is recorded for it either: readAuxFloats goes through node:fs directly,
-          // never FileService, and the .aux is not a caller-named project file the caller could
-          // base a write on. Same reasoning as pdf_geometry's "floats" kind.
-          let labelPlan: LabelPagePlan | undefined;
-          if (labels) {
-            // `pdfPath`: the PDF this lookup pairs with the .aux, whose timestamps are compared
-            // (a finished compile writes the .aux first) — so a build that stopped after
-            // rewriting the .aux is refused rather than looked up in the earlier run's PDF. It
-            // must be the PDF the reader below opens: resolveLabelPages throws otherwise.
-            const aux = await readAuxFloats(dir, root, {
-              max: LABEL_LOOKUP_MAX,
-              shipouts: true,
-              pdfPath,
-              ...(v ? { buildDir: v.paths.out } : {}),
-            });
-            // The PDF's own /PageLabels tree turns "printed page -> page index" from an
-            // inference into a lookup. `null` is the common answer (a plain `article` has no
-            // such tree), and then the printed page is only a candidate: resolveLabelPages reads
-            // that page's text and accepts it only if the page's own folio reads it and a
-            // neighbouring page's folio reads the adjacent number. That opens
-            // the document a few more times — render opens it again below — on a labelled call
-            // only. Every read sees the same build because they are the same root's build-dir
-            // files (locateRootPdf) read under the same lock: the lock alone would not make
-            // that true. `shipouts: true` reads the .log's shipout marks too, which can only
-            // refuse a resolved page.
-            labelPlan = await resolveLabelPages(
-              labels,
-              aux,
-              pdfLabelPageReader(ctx.pdfRenderer, pdfPath),
-            );
-            // An assertion, never an inference: one unresolvable label refuses the whole call.
-            // Rendering the labels that did resolve would hand back images the caller reads as
-            // the answer to every label they asked about.
-            if (labelPlan.failed.length > 0) {
-              throw new Error(labelRefusalMessage(labelPlan, aux));
-            }
-          }
+          // Label resolution runs INSIDE this runExclusive closure, alongside the PDF read it
+          // feeds, so a peer's compile cannot land between the .aux lookup and the render.
+          const labelPlan: LabelPagePlan | undefined = labels
+            ? await resolveLabelsForPdf(ctx.pdfRenderer, dir, root, pdfPath, labels, v?.paths.out)
+            : undefined;
           const effectivePages = labelPlan ? labelPlan.pages : pages;
 
           let result: RenderResult;

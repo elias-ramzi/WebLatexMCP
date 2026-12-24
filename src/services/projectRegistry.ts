@@ -1,8 +1,9 @@
 import path from 'node:path';
-import { readFileSync, writeFileSync, renameSync } from 'node:fs';
+import { readFileSync, writeFileSync, renameSync, rmSync, statSync } from 'node:fs';
 import { z } from 'zod';
 import { withFileLock } from '../lib/fileLock.js';
 import { isLocalProject } from '../lib/projectMode.js';
+import { assertRegistrableRootFile } from '../lib/rootFileSpelling.js';
 import { readStoredGitUrl } from '../lib/gitCloneLine.js';
 import { stripGitUrlCredentials } from '../lib/gitUrlCredentials.js';
 import {
@@ -102,6 +103,21 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+function formatZodIssues(issues: z.ZodError['issues']): string {
+  return issues.map((issue) => `${issue.path.join('.') || 'entry'}: ${issue.message}`).join('; ');
+}
+
+function writeFileAtomicSync(filePath: string, map: RawRegistry): void {
+  const tmp = `${filePath}.${process.pid}.tmp`;
+  try {
+    writeFileSync(tmp, `${JSON.stringify(map, null, 2)}\n`, 'utf8');
+    renameSync(tmp, filePath);
+  } catch (err) {
+    rmSync(tmp, { force: true });
+    throw err;
+  }
+}
+
 /** {@link readRawRegistry}, for `migrate-workspace` and `import-env-projects`. */
 export function readRawRegistryFile(filePath: string): RawRead {
   return readRawRegistry(filePath);
@@ -158,13 +174,46 @@ function readRawRegistry(filePath: string): RawRead {
  * goes through `readProjectRegistry` (which strips `default`), `readProjectRegistryDefault` (which
  * reports only the flag) or `readProjectRegistrySkipped`.
  */
+interface CachedRegistry {
+  ino: bigint;
+  size: bigint;
+  mtimeNs: bigint;
+  ctimeNs: bigint;
+  entries: RegistryFile;
+  skipped: SkippedProject[];
+}
+
+const registryCache = new Map<string, CachedRegistry>();
+
 function readRegistryFile(workspaceRoot: string): {
   entries: RegistryFile;
   skipped: SkippedProject[];
 } {
   const filePath = registryPath(workspaceRoot);
+  let st;
+  try {
+    st = statSync(filePath, { bigint: true });
+  } catch (err) {
+    registryCache.delete(filePath);
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+      return { entries: nullProtoRecord(), skipped: [] };
+    }
+    reportOnce(`[web-latex-mcp] ignoring invalid ${filePath}: ${(err as Error).message}`);
+    return { entries: nullProtoRecord(), skipped: [] };
+  }
+  const cached = registryCache.get(filePath);
+  if (
+    cached &&
+    cached.ino === st.ino &&
+    cached.size === st.size &&
+    cached.mtimeNs === st.mtimeNs &&
+    cached.ctimeNs === st.ctimeNs
+  ) {
+    return { entries: cached.entries, skipped: cached.skipped };
+  }
   const read = readRawRegistry(filePath);
   if (!read.ok) {
+    registryCache.delete(filePath);
     reportOnce(`[web-latex-mcp] ignoring invalid ${filePath}: ${read.reason}`);
     return { entries: nullProtoRecord(), skipped: [] };
   }
@@ -182,10 +231,7 @@ function readRegistryFile(workspaceRoot: string): {
     }
     const parsed = entrySchema.safeParse(value);
     if (!parsed.success) {
-      const problem = parsed.error.issues
-        .map((issue) => `${issue.path.join('.') || 'entry'}: ${issue.message}`)
-        .join('; ');
-      skip({ id, source: filePath, kind: 'entry', problem });
+      skip({ id, source: filePath, kind: 'entry', problem: formatZodIssues(parsed.error.issues) });
       continue;
     }
     // A `git clone` line pasted as the gitUrl (what Overleaf's Git menu shows) is read as its URL,
@@ -195,6 +241,14 @@ function readRegistryFile(workspaceRoot: string): {
         ? parsed.data
         : readStoredGitUrl(parsed.data, (u) => stripGitUrlCredentials(u).url);
   }
+  registryCache.set(filePath, {
+    ino: st.ino,
+    size: st.size,
+    mtimeNs: st.mtimeNs,
+    ctimeNs: st.ctimeNs,
+    entries,
+    skipped,
+  });
   return { entries, skipped };
 }
 
@@ -203,7 +257,7 @@ function readRegistryFile(workspaceRoot: string): {
  * one can be told the reason rather than "Unknown project". `[]` for an absent or unparseable file.
  */
 export function readProjectRegistrySkipped(workspaceRoot: string): SkippedProject[] {
-  return readRegistryFile(workspaceRoot).skipped;
+  return [...readRegistryFile(workspaceRoot).skipped];
 }
 
 /**
@@ -315,7 +369,70 @@ export class ProjectRegistry {
           entry.default = true;
         }
         map[cfg.id] = entry;
-        this.writeAtomic(map);
+        writeFileAtomicSync(this.filePath, map);
+      },
+      { owner: 'registry' },
+    );
+  }
+
+  /**
+   * Update only `rootFile` on an already-registered project entry, keeping every other field
+   * (`default`, `gitUrl`/`path`, `branch`, `username`, `tokenEnv`, `followSymlinks`, and every
+   * unrelated or skipped entry) intact. Pass `undefined` to clear back to auto-detection.
+   */
+  async setRootFile(id: string, rootFile: string | undefined): Promise<ProjectConfig> {
+    assertValidProjectId(id);
+    return withFileLock(
+      this.lockPath,
+      async () => {
+        const read = readRawRegistry(this.filePath);
+        if (!read.ok) {
+          throw new Error(
+            `Refusing to update the project registry ${this.filePath}: it is not valid (` +
+              `${read.reason}), and rewriting it would drop every registration in it. Fix or ` +
+              'move the file, then try again.',
+          );
+        }
+        const map = read.raw;
+        if (!Object.hasOwn(map, id)) {
+          throw new Error(
+            `Project ${quoteId(id)} is not in the workspace registry (it may be configured in ` +
+              'WEB_LATEX_MCP_PROJECTS); change its rootFile there.',
+          );
+        }
+        const existing = map[id];
+        if (!isPlainObject(existing)) {
+          throw new Error(
+            `Project ${quoteId(id)} has an invalid entry in ${this.filePath}; fix it before ` +
+              'changing rootFile.',
+          );
+        }
+        const parsed = entrySchema.safeParse(existing);
+        if (!parsed.success) {
+          throw new Error(
+            `Project ${quoteId(id)} has an invalid entry in ${this.filePath} (${formatZodIssues(parsed.error.issues)}); fix ` +
+              'it before changing rootFile.',
+          );
+        }
+        if (rootFile !== undefined) {
+          assertRegistrableRootFile(
+            rootFile,
+            parsed.data.mode === 'local' ? { projectDir: parsed.data.path } : {},
+          );
+        }
+        const next: Record<string, unknown> = { ...existing };
+        if (rootFile === undefined) delete next.rootFile;
+        else next.rootFile = rootFile;
+        map[id] = next as RegistryEntry;
+        writeFileAtomicSync(this.filePath, map);
+        const { default: _default, ...rest } =
+          parsed.data.mode === 'local'
+            ? parsed.data
+            : readStoredGitUrl(parsed.data, (u) => stripGitUrlCredentials(u).url);
+        const result = { id, ...rest } as ProjectConfig;
+        if (rootFile === undefined) delete result.rootFile;
+        else result.rootFile = rootFile;
+        return result;
       },
       { owner: 'registry' },
     );
@@ -341,7 +458,7 @@ export class ProjectRegistry {
         }
         if (!Object.hasOwn(read.raw, id)) return false;
         delete read.raw[id];
-        this.writeAtomic(read.raw);
+        writeFileAtomicSync(this.filePath, read.raw);
         return true;
       },
       { owner: 'registry' },
@@ -355,12 +472,6 @@ export class ProjectRegistry {
   heldIds(): ReadonlySet<string> | undefined {
     const read = readRawRegistry(this.filePath);
     return read.ok ? new Set(Object.keys(read.raw)) : undefined;
-  }
-
-  private writeAtomic(map: RawRegistry): void {
-    const tmp = `${this.filePath}.${process.pid}.tmp`;
-    writeFileSync(tmp, `${JSON.stringify(map, null, 2)}\n`, 'utf8');
-    renameSync(tmp, this.filePath);
   }
 }
 
@@ -410,9 +521,7 @@ export async function importRegistryEntries(
           configurable: true,
         });
       }
-      const tmp = `${filePath}.${process.pid}.tmp`;
-      writeFileSync(tmp, `${JSON.stringify(map, null, 2)}\n`, 'utf8');
-      renameSync(tmp, filePath);
+      writeFileAtomicSync(filePath, map);
     },
     { owner: 'registry' },
   );

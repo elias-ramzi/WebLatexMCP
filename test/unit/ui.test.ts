@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { mkdtemp, readdir, readFile, rm, mkdir, writeFile } from 'node:fs/promises';
+import { ProjectRegistry } from '../../src/services/projectRegistry.js';
 import {
   PaperMetaStore,
   UiInputError,
@@ -199,12 +200,15 @@ describe('chat items', () => {
       { k: 'result', id: 't2', text: 'boom', error: true },
     ]);
     expect(
-      itemsFromMessage({
-        type: 'assistant',
-        parent_tool_use_id: 'agent-1',
-        message: { content: [{ type: 'text', text: 'inner' }] },
-      }),
-    ).toEqual([]);
+      itemsFromMessage(
+        {
+          type: 'assistant',
+          parent_tool_use_id: 'agent-1',
+          message: { content: [{ type: 'text', text: 'inner' }] },
+        },
+        now,
+      ),
+    ).toEqual([{ k: 'text', text: 'inner', t: now.toISOString(), parentToolUseId: 'agent-1' }]);
   });
 
   it('notes a failed turn, says nothing of a successful one', () => {
@@ -236,6 +240,9 @@ describe('chat items', () => {
     );
     expect(userItem('/review-paper main.tex', now)).toMatchObject({ k: 'cmd' });
     expect(userItem('/ not a command', now)).toMatchObject({ k: 'user' });
+    expect(userItem('/ not a command', now)).not.toHaveProperty('viaVoice');
+    expect(userItem('from voice', now, true)).toMatchObject({ k: 'user', viaVoice: true });
+    expect(userItem('/compile', now, true)).not.toHaveProperty('viaVoice');
   });
 
   it('reads the context from usage and the window from a result', () => {
@@ -282,6 +289,77 @@ describe('ChatStore', () => {
     );
     await writeFile(path.join(ws, '.ui', 'chats', meta), text);
     expect((await new ChatStore(ws).meta('a')).sessionId).toBeUndefined();
+  });
+
+  it('lists and restores archived conversations safely and reversibly', async () => {
+    const ws = await tmp();
+    const store = new ChatStore(ws);
+    expect(await store.listArchives('p')).toEqual([]);
+
+    await store.append('p', [
+      userItem('First archived message'),
+      { k: 'text', text: 'reply 1', t: 't1' },
+    ]);
+    await store.setMeta('p', { sessionId: 's1', model: 'opus' });
+    await store.reset('p');
+
+    await new Promise((r) => setTimeout(r, 15));
+    await store.append('p', [
+      userItem('Second archived message'),
+      { k: 'text', text: 'reply 2', t: 't2' },
+    ]);
+    await store.setMeta('p', { sessionId: 's2', model: 'opus' });
+    await store.reset('p');
+
+    // Add unrelated / unsafe files that listArchives must ignore.
+    const chatsDir = path.join(ws, '.ui', 'chats');
+    const names = await readdir(chatsDir);
+    const key = names.find((n) => n.endsWith('.json'))!.slice(0, -'.json'.length);
+    await writeFile(
+      path.join(chatsDir, `${key}.bad.stamp.jsonl`),
+      '{"k":"user","text":"x","t":"x"}\n',
+    );
+    await writeFile(
+      path.join(chatsDir, `${key}.not_valid.jsonl`),
+      '{"k":"user","text":"x","t":"x"}\n',
+    );
+    await writeFile(path.join(chatsDir, `${'0'.repeat(24)}.2026-01-01T00-00-00-000Z.jsonl`), '');
+
+    const archives = await store.listArchives('p');
+    expect(archives).toHaveLength(2);
+    expect(archives[0]?.preview).toBe('Second archived message');
+    expect(archives[1]?.preview).toBe('First archived message');
+    expect(archives[0]!.stamp > archives[1]!.stamp).toBe(true);
+    expect(archives[0]!.size).toBeGreaterThan(0);
+
+    // Invalid stamps and missing archives are rejected.
+    await expect(store.restoreArchive('p', '../etc')).rejects.toThrow(/Invalid archive/);
+    await expect(store.restoreArchive('p', '2026.01.01')).rejects.toThrow(/Invalid archive/);
+    await expect(store.restoreArchive('p', '')).rejects.toThrow(/Invalid archive/);
+    await expect(store.restoreArchive('p', '2020-01-01T00-00-00-000Z')).rejects.toThrow(
+      /No such archived/,
+    );
+
+    // Add a live conversation, then restore the first archive — live log is backed up.
+    await store.append('p', [userItem('Current live message')]);
+    await store.setMeta('p', { sessionId: 's3', model: 'sonnet' });
+    const before = await store.read('p');
+    await new Promise((r) => setTimeout(r, 15));
+    await store.restoreArchive('p', archives[1]!.stamp);
+
+    const after = await store.read('p', before.next, before.epoch);
+    expect(after.restart).toBe(true);
+    expect(after.items).toHaveLength(2);
+    expect(after.items[0]).toMatchObject({ k: 'user', text: 'First archived message' });
+    expect((await store.meta('p')).sessionId).toBeUndefined();
+    expect((await store.meta('p')).model).toBe('sonnet');
+
+    const afterArchives = await store.listArchives('p');
+    expect(afterArchives).toHaveLength(2);
+    expect(afterArchives.map((a) => a.preview)).toEqual([
+      'Current live message',
+      'Second archived message',
+    ]);
   });
 });
 
@@ -915,7 +993,7 @@ describe('UiServer', () => {
       });
       expect(unknown.status).toBe(404);
       const v = await req(port, { path: '/api/viewer?paper=p', headers: auth });
-      expect(v.body).toEqual({ path: '/p/p', rootFile: 'main.tex' });
+      expect(v.body).toEqual({ path: '/p/p', rootFile: 'main.tex', rootSource: null });
       expect(calls).toContain('viewer {"project":"p","target":"vscode"}');
       const chat = await req(port, { path: '/api/chat?paper=p', headers: auth });
       expect(chat.body).toMatchObject({ items: [], status: 'off', asks: [] });
@@ -943,6 +1021,163 @@ describe('UiServer', () => {
       expect(unreg.body).toMatchObject({ ok: true });
       expect(calls).toContain('unregister_project {"project":"p"}');
       expect(await srv.paperDir('p')).toBeTruthy();
+    } finally {
+      await srv.close();
+    }
+  });
+
+  it('persists the selected root file in registry.json via POST /api/root', async () => {
+    const ws = await tmp();
+    const reg = new ProjectRegistry(ws);
+    await reg.upsert(
+      { id: 'p', mode: 'local', path: ws, rootFile: 'main.tex', followSymlinks: true },
+      { makeDefault: true },
+    );
+    await reg.upsert({ id: 'other', mode: 'git', gitUrl: 'https://example.com/o.git' });
+    const staticDir = path.join(ws, 'static');
+    await mkdir(path.join(staticDir, 'js'), { recursive: true });
+    await writeFile(path.join(staticDir, 'index.html'), '<script nonce="__NONCE__"></script>');
+    const srv = new UiServer({
+      token: 'tok',
+      staticDir,
+      workspaceRoot: ws,
+      papers: new PaperMetaStore(ws),
+      chats: new ChatManager({
+        workspaceRoot: ws,
+        store: new ChatStore(ws),
+        endpoint: async () => ({ url: 'u', token: 't' }),
+        backends: [testBackend('claude', { error: 'no sdk here' }).backend],
+        log: () => undefined,
+      }),
+      backend: {
+        async call(name) {
+          if (name === 'list_projects') {
+            return {
+              structured: { projects: [{ project: 'p', path: ws, mode: 'local', cloned: true }] },
+              text: '',
+              isError: false,
+            };
+          }
+          if (name === 'viewer') {
+            const root = reg.read().find((x) => x.id === 'p')?.rootFile;
+            return {
+              structured: {
+                url: 'http://127.0.0.1:9/p/p',
+                rootFile: root ?? 'main.tex',
+                rootSource: root ? 'registered' : 'detected',
+              },
+              text: '',
+              isError: false,
+            };
+          }
+          return { structured: {}, text: '', isError: false };
+        },
+      },
+    });
+    const port = await srv.start(0);
+    try {
+      const set = await req(port, {
+        path: '/api/root',
+        method: 'POST',
+        headers: auth,
+        body: { paper: 'p', rootFile: 'slides.tex' },
+      });
+      expect(set.status).toBe(200);
+      expect(set.body).toEqual({ path: '/p/p', rootFile: 'slides.tex', rootSource: 'registered' });
+      // Persisted across reloads and preserves default, followSymlinks, and unrelated entries.
+      const fresh = new ProjectRegistry(ws);
+      expect(fresh.readDefault()).toBe('p');
+      expect(fresh.read().find((x) => x.id === 'p')).toEqual({
+        id: 'p',
+        mode: 'local',
+        path: ws,
+        rootFile: 'slides.tex',
+        followSymlinks: true,
+      });
+      expect(fresh.read().find((x) => x.id === 'other')).toEqual({
+        id: 'other',
+        gitUrl: 'https://example.com/o.git',
+      });
+
+      // Reset to auto-detection with null.
+      const cleared = await req(port, {
+        path: '/api/root',
+        method: 'POST',
+        headers: auth,
+        body: { paper: 'p', rootFile: null },
+      });
+      expect(cleared.status).toBe(200);
+      expect(cleared.body).toEqual({ path: '/p/p', rootFile: 'main.tex', rootSource: 'detected' });
+      expect(fresh.read().find((x) => x.id === 'p')?.rootFile).toBeUndefined();
+      expect(fresh.readDefault()).toBe('p');
+
+      // Refuses unsafe or empty spellings without overwriting the registry.
+      const bad = await req(port, {
+        path: '/api/root',
+        method: 'POST',
+        headers: auth,
+        body: { paper: 'p', rootFile: '../escape.tex' },
+      });
+      expect(bad.status).toBe(400);
+      const empty = await req(port, {
+        path: '/api/root',
+        method: 'POST',
+        headers: auth,
+        body: { paper: 'p', rootFile: '   ' },
+      });
+      expect(empty.status).toBe(400);
+      const ctrl = await req(port, {
+        path: '/api/root',
+        method: 'POST',
+        headers: auth,
+        body: { paper: 'p', rootFile: 'a\nb.tex' },
+      });
+      expect(ctrl.status).toBe(400);
+    } finally {
+      await srv.close();
+    }
+  });
+
+  it('lists subdirectories and git repos via GET /api/dirs', async () => {
+    const { srv, port, ws } = await server();
+    try {
+      await mkdir(path.join(ws, 'alpha', '.git'), { recursive: true });
+      await mkdir(path.join(ws, 'beta'), { recursive: true });
+      await mkdir(path.join(ws, '.hidden'), { recursive: true });
+      await writeFile(path.join(ws, 'file.txt'), 'hi');
+
+      const res = await req(port, {
+        path: `/api/dirs?path=${encodeURIComponent(ws)}`,
+        headers: auth,
+      });
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({
+        path: path.resolve(ws),
+        isGit: false,
+        truncated: false,
+        dirs: [
+          { name: 'alpha', path: path.join(path.resolve(ws), 'alpha'), isGit: true },
+          { name: 'beta', path: path.join(path.resolve(ws), 'beta'), isGit: false },
+          { name: 'static', path: path.join(path.resolve(ws), 'static'), isGit: false },
+        ],
+      });
+
+      const withHidden = await req(port, {
+        path: `/api/dirs?path=${encodeURIComponent(ws)}&hidden=1`,
+        headers: auth,
+      });
+      expect(withHidden.body.dirs.map((d: { name: string }) => d.name)).toContain('.hidden');
+
+      const bad = await req(port, {
+        path: `/api/dirs?path=${encodeURIComponent(path.join(ws, 'file.txt'))}`,
+        headers: auth,
+      });
+      expect(bad.status).toBe(400);
+      const missing = await req(port, {
+        path: `/api/dirs?path=${encodeURIComponent(path.join(ws, 'nope'))}`,
+        headers: auth,
+      });
+      expect(missing.status).toBe(400);
     } finally {
       await srv.close();
     }
@@ -1534,11 +1769,51 @@ describe('the page', () => {
   it('ships every file its page names', async () => {
     const { html } = await sources();
     const names = [...html.matchAll(/(?:href|src)="\/static\/([^"]+)"/g)].map(
-      (m) => m[1] as string,
+      (m) => (m[1] as string).split('?')[0] as string,
     );
     expect(names).toContain('icon.svg');
     for (const n of names)
       expect((await readFile(path.join(root, n))).length, n).toBeGreaterThan(0);
+  });
+
+  it('imports only symbols exported by sibling modules', async () => {
+    const { js } = await sources();
+    const exportsByFile = new Map<string, Set<string>>();
+    for (const [file, text] of js) {
+      const ex = new Set<string>();
+      for (const m of text.matchAll(
+        /export\s+(?:async\s+)?(?:function|const|let|var|class)\s+([A-Za-z0-9_$]+)/g,
+      )) {
+        if (m[1]) ex.add(m[1]);
+      }
+      for (const m of text.matchAll(/export\s*\{([^}]+)\}/g)) {
+        for (const part of (m[1] ?? '').split(',')) {
+          const p = part.trim();
+          if (!p) continue;
+          const asMatch = p.match(/\bas\s+([A-Za-z0-9_$]+)$/);
+          ex.add(asMatch?.[1] ?? p);
+        }
+      }
+      exportsByFile.set(file, ex);
+    }
+    const missing: string[] = [];
+    for (const [file, text] of js) {
+      for (const m of text.matchAll(/import\s*\{([^}]+)\}\s*from\s*["']\.\/([^"']+)["']/g)) {
+        const target = m[2] ?? '';
+        const ex = exportsByFile.get(target);
+        if (!ex) {
+          missing.push(`${file} -> missing file ${target}`);
+          continue;
+        }
+        for (const part of (m[1] ?? '').split(',')) {
+          const p = part.trim();
+          if (!p) continue;
+          const orig = (p.split(/\s+as\s+/)[0] ?? '').trim();
+          if (!ex.has(orig)) missing.push(`${file}: ${orig} from ./${target}`);
+        }
+      }
+    }
+    expect(missing).toEqual([]);
   });
 
   it('words the agent message from stored comments', async () => {
@@ -1875,5 +2150,189 @@ describe('UI skills: commands and expansion', () => {
     expect(after.map((c) => c.kind)).toEqual(['skill', 'skill', 'command', 'command']);
 
     mgr.stopAll();
+  });
+});
+
+describe('linked code repository per paper', () => {
+  it('persists, normalizes and clears codeDir in PaperMetaStore', async () => {
+    const ws = await tmp();
+    const repo = await tmp();
+    const store = new PaperMetaStore(ws);
+    await expect(store.setPaper('p', { codeDir: 'relative/path' })).rejects.toBeInstanceOf(
+      UiInputError,
+    );
+    await expect(store.setPaper('p', { codeDir: '/tmp/bad\npath' })).rejects.toThrow(/control/);
+    const set = await store.setPaper('p', { codeDir: repo });
+    expect(set.codeDir).toBe(path.resolve(repo));
+    const again = await new PaperMetaStore(ws).read();
+    expect(again.papers.p?.codeDir).toBe(path.resolve(repo));
+    const cleared = await store.setPaper('p', { codeDir: null });
+    expect(cleared.codeDir).toBeUndefined();
+    expect((await new PaperMetaStore(ws).read()).papers.p?.codeDir).toBeUndefined();
+  });
+
+  it('augments uiSystemPrompt only when codeDir is provided', () => {
+    const base = uiSystemPrompt('thesis');
+    expect(base).not.toContain('linked to the code and experiments repository');
+    const linked = uiSystemPrompt('thesis', '/home/user/code/exp');
+    expect(linked).toContain(base);
+    expect(linked).toContain('"/home/user/code/exp"');
+    expect(linked).toContain('current working directory');
+  });
+
+  it('starts the agent in codeDir, resets session on change, and falls back if missing', async () => {
+    const ws = await tmp();
+    const paperDir = await tmp();
+    const repoA = await tmp();
+    const repoB = await tmp();
+    let activeCodeDir: string | undefined = repoA;
+    const starts: Array<{ cwd: string; prompt: string }> = [];
+    const fakeBackend: AgentBackend = {
+      id: 'fake',
+      label: 'Fake',
+      models: [],
+      unavailable: async () => undefined,
+      async start(ctx: AgentStartContext): Promise<AgentSession> {
+        starts.push({ cwd: ctx.cwd, prompt: ctx.systemPrompt });
+        const sid = `sid-${starts.length}`;
+        const it = ctx.input[Symbol.asyncIterator]();
+        let sentInit = false;
+        let closed = false;
+        return {
+          interrupt: async () => undefined,
+          close() {
+            closed = true;
+          },
+          [Symbol.asyncIterator]() {
+            return {
+              async next() {
+                if (closed) return { value: undefined, done: true as const };
+                if (!sentInit) {
+                  sentInit = true;
+                  return {
+                    value: { type: 'system', subtype: 'init', session_id: sid },
+                    done: false as const,
+                  };
+                }
+                const next = await it.next();
+                if (next.done || closed) return { value: undefined, done: true as const };
+                return {
+                  value: { type: 'system', subtype: 'session_state_changed', state: 'idle' },
+                  done: false as const,
+                };
+              },
+            };
+          },
+        };
+      },
+    };
+    const mgr = new ChatManager({
+      workspaceRoot: ws,
+      store: new ChatStore(ws),
+      endpoint: async () => ({ url: 'http://127.0.0.1:1/mcp', token: 't' }),
+      paperDir: async () => paperDir,
+      paperCodeDir: async () => activeCodeDir,
+      backends: [fakeBackend],
+    });
+    await mgr.store.setMeta('thesis', { agent: 'fake' });
+    await mgr.send('thesis', 'hello');
+    await new Promise((r) => setTimeout(r, 20));
+    expect(starts[0]?.cwd).toBe(repoA);
+    expect(starts[0]?.prompt).toContain(repoA);
+
+    // Switching linked repo restarts session and records a note.
+    activeCodeDir = repoB;
+    mgr.codeDirChanged('thesis');
+    await mgr.send('thesis', 'second');
+    await new Promise((r) => setTimeout(r, 20));
+    expect(starts[1]?.cwd).toBe(repoB);
+    expect(starts[1]?.prompt).toContain(repoB);
+    const items = (await mgr.store.read('thesis')).items;
+    expect(items.some((i) => i.k === 'note' && String(i.text).includes(repoB))).toBe(true);
+
+    // Missing repo falls back to paperDir with a clear note.
+    activeCodeDir = path.join(ws, 'does-not-exist');
+    mgr.codeDirChanged('thesis');
+    await mgr.send('thesis', 'third');
+    await new Promise((r) => setTimeout(r, 20));
+    expect(starts[2]?.cwd).toBe(paperDir);
+    expect(starts[2]?.prompt).not.toContain('does-not-exist');
+    mgr.stopAll();
+  });
+
+  it('validates codeDir in POST /api/papers and exposes it in GET /api/state', async () => {
+    const ws = await tmp();
+    const repo = await tmp();
+    const filePath = path.join(ws, 'not-a-dir.txt');
+    await writeFile(filePath, 'hi');
+    const paperMeta = new PaperMetaStore(ws);
+    const chats = new ChatManager({
+      workspaceRoot: ws,
+      store: new ChatStore(ws),
+      endpoint: async () => ({ url: 'http://127.0.0.1:1/mcp', token: 't' }),
+      paperCodeDir: async (p) => (await paperMeta.read()).papers[p]?.codeDir,
+    });
+    const server = new UiServer({
+      token: 'secret',
+      staticDir: path.resolve('ui'),
+      workspaceRoot: ws,
+      papers: paperMeta,
+      chats,
+      backend: {
+        call: async (name) =>
+          name === 'list_projects'
+            ? {
+                isError: false,
+                text: '',
+                structured: {
+                  projects: [{ project: 'thesis', mode: 'git', cloned: true, path: ws }],
+                },
+              }
+            : { isError: false, text: '', structured: {} },
+      },
+    } satisfies UiServerOptions);
+    const port = await server.start(0);
+    const base = `http://127.0.0.1:${port}`;
+    const headers = { 'x-wlm-token': 'secret', 'content-type': 'application/json' };
+    try {
+      const missing = await fetch(`${base}/api/papers`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ op: 'set', paper: 'thesis', codeDir: path.join(ws, 'missing') }),
+      });
+      expect(missing.status).toBe(400);
+
+      const notDir = await fetch(`${base}/api/papers`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ op: 'set', paper: 'thesis', codeDir: filePath }),
+      });
+      expect(notDir.status).toBe(400);
+
+      const ok = await fetch(`${base}/api/papers`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ op: 'set', paper: 'thesis', codeDir: repo }),
+      });
+      expect(ok.status).toBe(200);
+      const okData = (await ok.json()) as { paper: { codeDir?: string } };
+      expect(okData.paper.codeDir).toBe(path.resolve(repo));
+
+      const st = await fetch(`${base}/api/state`, { headers: { 'x-wlm-token': 'secret' } });
+      const data = (await st.json()) as { papers: Array<{ id: string; codeDir?: string }> };
+      expect(data.papers.find((p) => p.id === 'thesis')?.codeDir).toBe(path.resolve(repo));
+      expect(await server.paperCodeDir('thesis')).toBe(path.resolve(repo));
+
+      const clr = await fetch(`${base}/api/papers`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ op: 'set', paper: 'thesis', codeDir: null }),
+      });
+      expect(clr.status).toBe(200);
+      expect(await server.paperCodeDir('thesis')).toBeUndefined();
+    } finally {
+      chats.stopAll();
+      await server.close();
+    }
   });
 });

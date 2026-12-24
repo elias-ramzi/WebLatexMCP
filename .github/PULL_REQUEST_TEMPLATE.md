@@ -16,5 +16,5 @@ For anything non-trivial, open an issue first so we can agree on the approach.
 - [ ] The full local gate passes: `npm run typecheck && npm run lint && npm run format:check && npm test`
 - [ ] Tests added or updated for behavior changes (they run against a local bare repo — no secrets/network)
 - [ ] Docs updated if configuration, tools, or behavior changed
-- [ ] The change is focused (one logical change) and targets `main`
+- [ ] The change is focused (one logical change) and targets `dev`
 - [ ] No secrets, tokens, or private project URLs in the diff or test fixtures

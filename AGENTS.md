@@ -111,8 +111,9 @@ logic lives in services, unit-testable without an MCP client.
   prefixes and pins `formatter`'s list (read-only tools + `write_file`, `edit_file`).
 - `src/services/*` — `ProjectManager` (id→dir, per-project mutex + cross-process lock, runtime
   registration), `GitService` (simple-git wrapper), `FileService` (sandboxed fs), `LatexmkCompiler`
-  (implements `LatexCompiler`), `ReferenceResolver` over `DblpService`/`CrossrefService`/
-  `OpenAlexService` (injectable `fetch`), `SessionRegistry` + `ShadowStore` (parallel sessions),
+  (implements `LatexCompiler`), `ReferenceResolver` over `CrossrefService`/`OpenAlexService`/
+  `DataCiteService` (injectable `fetch`), `ArxivService` (separate `search_arxiv` author-verification
+  stream), `SessionRegistry` + `ShadowStore` (parallel sessions),
   `ShelfStore`, `ProjectRegistry` (`<workspace>/registry.json`), `logParser`, `auth`.
 
 **Two kinds of project** (`ProjectConfig` union, `src/types.ts`): **git** (`gitUrl`, cloned under the
@@ -621,7 +622,7 @@ surfaced copy even for a registered root with no build (`compile`'s hint says `s
 
 - **`ReferenceResolver` decides which bibliography answers.** `search_references`/`add_citation` use
   `ctx.references`. Unset `WEB_LATEX_MCP_REFERENCE_SOURCE` = default: an unavailable backend may be
-  substituted (dblp → crossref → openalex), always reported (`hint`/`fallbackFrom`). Set, or per-call
+  substituted (crossref → openalex), always reported (`hint`/`fallbackFrom`). Set, or per-call
   `source:` = assertion: unavailable is an error. `config.referenceSourceExplicit` (from
   `parseReferenceSource`) is the sole licence. An invalid value is `config.referenceSourceInvalid`:
   logged, shown by `server_info`, refuses **only the unpinned search** (`ReferenceSourceInvalidError`).
@@ -652,10 +653,10 @@ surfaced copy even for a registered root with no build (`compile`'s hint says `s
   run of bytes — a field with the comma after it, or a final run with the comma before it — found by
   `scanBibtexBlocks`/`splitTopLevelSpans`/`fieldNameOf` (`references.ts`, the parser's own scan);
   never write a value, and never key `keep` by type (`zod.record` mishandles `__proto__`).
-- Keys are namespaced (`dblp:…`, `crossref:…`, `openalex:W…`) and parsed in `src/lib/referenceKey.ts` — a
+- Keys are namespaced (`crossref:…`, `openalex:W…`) and parsed in `src/lib/referenceKey.ts` — a
   **security boundary** (ids go into URL paths; never partially validated; emitted keys must re-parse,
-  `keyRoundTrips`). `normalizeDblpKey` is idempotent: strips once, refuses leftover `rec/` or
-  `.bib`/`.html`/`.xml`.
+  `keyRoundTrips`). `dblp` is removed; `search_arxiv` is a separate read-only tool (not a
+  `ReferenceSourceId`, never accepted by `add_citation`).
 - `WEB_LATEX_MCP_CONTACT_EMAIL` is opt-in only (never from git config); `server_info` reports only
   whether it's set. Must pass `isUsableContactEmail` (printable ASCII, no `( ) ; \ & ? # /`, ≤254, one
   `@`); rejected → ignored, stderr note, `contactEmailInvalid`.

@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/server';
 import type { AppContext } from '../context.js';
 import { errorResult } from '../lib/errors.js';
+import { quoteId } from '../lib/projectId.js';
 import {
   REWRITE_MODES,
   resolveRewriteMode,
@@ -79,7 +80,7 @@ export function registerSetRewriteMode(server: McpServer, ctx: AppContext): void
               {
                 type: 'text',
                 text:
-                  `${id}: rewrite mode is "${current.mode}"` +
+                  `${quoteId(id)}: rewrite mode is "${current.mode}"` +
                   (current.source === 'default' ? ' (the default — nothing stored)' : ''),
               },
             ],
@@ -100,7 +101,12 @@ export function registerSetRewriteMode(server: McpServer, ctx: AppContext): void
           await ctx.rewriteModes.set(id, mode);
           const transition = before.mode === mode ? '' : ` (was "${before.mode}")`;
           return {
-            content: [{ type: 'text', text: `${id}: rewrite mode set to "${mode}"${transition}.` }],
+            content: [
+              {
+                type: 'text',
+                text: `${quoteId(id)}: rewrite mode set to "${mode}"${transition}.`,
+              },
+            ],
             structuredContent: {
               mode,
               source: 'project' as const,

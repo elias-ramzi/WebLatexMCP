@@ -35,6 +35,7 @@ import { CompileDefaultsStore } from '../../src/services/compileDefaultsStore.js
 import { CitationProfileStore } from '../../src/services/citationProfileStore.js';
 import { CredentialPortal } from '../../src/services/credentialPortal.js';
 import { UpdateService } from '../../src/services/updater.js';
+import { ArxivService } from '../../src/services/arxiv.js';
 import { ReferenceResolver, type ReferenceBackends } from '../../src/services/referenceResolver.js';
 import { BackendUnavailableError } from '../../src/services/referenceBackend.js';
 import type { ReferenceHit } from '../../src/services/referenceBackend.js';
@@ -55,7 +56,6 @@ const unusable = (b: string) => new BackendUnavailableError(b, `${b} is behind a
 function backends(over: Partial<ReferenceBackends>): ReferenceBackends {
   const nope = (id: string) => () => Promise.reject(new Error(`${id} must not be consulted`));
   return {
-    dblp: { search: nope('dblp'), fetchBibtex: nope('dblp') },
     crossref: { search: nope('crossref'), fetchBibtex: nope('crossref') },
     openalex: { search: nope('openalex'), resolveDoi: nope('openalex') },
     datacite: { fetchBibtexByDoi: nope('datacite') },
@@ -146,6 +146,7 @@ describe('multi-backend reference lookup through a real MCP client', () => {
       comments: new CommentStore(),
       credentials: new CredentialResolver({}),
       references: new ReferenceResolver(refBackends, opts),
+      arxiv: new ArxivService(() => Promise.reject(new Error('arxiv must not be consulted'))),
       doctor: new DoctorService(),
       sessions: new SessionRegistry(workspace, config.sessionId),
       shelves: new ShelfStore(workspace, config.sessionId),
@@ -172,17 +173,16 @@ describe('multi-backend reference lookup through a real MCP client', () => {
     return { client, dir };
   }
 
-  it('substitutes Crossref when DBLP is walled, and SAYS SO in both channels', async () => {
+  it('substitutes OpenAlex when Crossref is unreachable, and SAYS SO in both channels', async () => {
     const { client } = await setup(
       backends({
-        dblp: {
-          search: () => Promise.reject(unusable('DBLP')),
-          fetchBibtex: () => Promise.reject(unusable('DBLP')),
-        },
         crossref: {
-          search: () =>
-            Promise.resolve([hit('crossref', 'crossref:10.1109/cvpr.2016.90', 'ResNet')]),
-          fetchBibtex: () => Promise.resolve(CROSSREF_BIBTEX),
+          search: () => Promise.reject(unusable('Crossref')),
+          fetchBibtex: () => Promise.reject(unusable('Crossref')),
+        },
+        openalex: {
+          search: () => Promise.resolve([hit('openalex', 'openalex:W2194775991', 'ResNet')]),
+          resolveDoi: () => Promise.resolve('10.1109/cvpr.2016.90'),
         },
       }),
     );
@@ -193,18 +193,18 @@ describe('multi-backend reference lookup through a real MCP client', () => {
     });
     const sc = res.structuredContent as Record<string, unknown>;
 
-    expect(sc.source).toBe('crossref');
-    expect(sc.fallbackFrom).toBe('dblp');
-    expect(String(sc.hint)).toMatch(/dblp could not be reached/);
+    expect(sc.source).toBe('openalex');
+    expect(sc.fallbackFrom).toBe('crossref');
+    expect(String(sc.hint)).toMatch(/crossref could not be reached/);
     // A caller reading only the text channel must learn it too, or the substitution is silent.
-    expect(JSON.stringify(res.content)).toMatch(/dblp could not be reached/);
+    expect(JSON.stringify(res.content)).toMatch(/crossref could not be reached/);
     expect(res.isError).toBeFalsy();
   });
 
   it('reports zero hits as an answer from the first backend, consulting no other', async () => {
     const { client } = await setup(
       backends({
-        dblp: {
+        crossref: {
           search: () => Promise.resolve([]),
           fetchBibtex: () => Promise.reject(new Error('x')),
         },
@@ -219,27 +219,27 @@ describe('multi-backend reference lookup through a real MCP client', () => {
 
     expect(res.isError).toBeFalsy();
     expect(sc.count).toBe(0);
-    expect(sc.source).toBe('dblp');
+    expect(sc.source).toBe('crossref');
     expect(sc.fallbackFrom).toBeUndefined();
   });
 
   it('errors instead of substituting when the call pins a backend that is down', async () => {
     const { client } = await setup(
       backends({
-        dblp: {
-          search: () => Promise.reject(unusable('DBLP')),
-          fetchBibtex: () => Promise.reject(unusable('DBLP')),
-        },
         crossref: {
-          search: () => Promise.resolve([hit('crossref', 'crossref:10.1/x', 'other')]),
-          fetchBibtex: () => Promise.resolve(CROSSREF_BIBTEX),
+          search: () => Promise.reject(unusable('Crossref')),
+          fetchBibtex: () => Promise.reject(unusable('Crossref')),
+        },
+        openalex: {
+          search: () => Promise.resolve([hit('openalex', 'openalex:W1', 'other')]),
+          resolveDoi: () => Promise.resolve(null),
         },
       }),
     );
 
     const res = await client.callTool({
       name: 'search_references',
-      arguments: { query: 'resnet', source: 'dblp' },
+      arguments: { query: 'resnet', source: 'crossref' },
     });
 
     expect(res.isError).toBe(true);
@@ -251,8 +251,9 @@ describe('multi-backend reference lookup through a real MCP client', () => {
     // rather than every tool via a dead process whose only explanation went to stderr.
     const { client } = await setup(
       backends({
-        dblp: {
-          search: () => Promise.resolve([hit('dblp', 'dblp:conf/x/y', 'ResNet')]),
+        crossref: {
+          search: () =>
+            Promise.resolve([hit('crossref', 'crossref:10.1109/cvpr.2016.90', 'ResNet')]),
           fetchBibtex: () => Promise.resolve(CROSSREF_BIBTEX),
         },
       }),
@@ -268,7 +269,7 @@ describe('multi-backend reference lookup through a real MCP client', () => {
     expect(res.isError).toBe(true);
     const text = JSON.stringify(res.content);
     expect(text).toMatch(/crossreff/);
-    expect(text).toMatch(/dblp, crossref, openalex/);
+    expect(text).toMatch(/crossref, openalex/);
     expect(text).toMatch(/unset WEB_LATEX_MCP_REFERENCE_SOURCE/);
   });
 
@@ -381,8 +382,8 @@ describe('multi-backend reference lookup through a real MCP client', () => {
           fetchBibtex: () => Promise.resolve(CROSSREF_BIBTEX),
         },
       }),
-      // Pinned to DBLP on purpose: the key must still route to Crossref.
-      { source: 'dblp', explicit: true },
+      // Pinned to OpenAlex on purpose: the key must still route to Crossref.
+      { source: 'openalex', explicit: true },
     );
 
     const res = await client.callTool({
@@ -566,7 +567,7 @@ describe('multi-backend reference lookup through a real MCP client', () => {
     expect(description).toMatch(/source:/);
     // Every valid id, since passing one is the only way to search in this state.
     for (const id of REFERENCE_SOURCES) expect(description).toContain(id);
-    expect(description).not.toMatch(/tries DBLP, then Crossref, then OpenAlex/);
+    expect(description).not.toMatch(/tries Crossref, then OpenAlex/);
   });
 
   it('carries the same truth in the `source` FIELD, not only the tool description', async () => {
@@ -617,7 +618,7 @@ describe('multi-backend reference lookup through a real MCP client', () => {
 
     expect(description).toMatch(/WEB_LATEX_MCP_REFERENCE_SOURCE/);
     expect(description).toMatch(/crossref/);
-    expect(description).not.toMatch(/tries DBLP, then Crossref, then OpenAlex/);
+    expect(description).not.toMatch(/tries Crossref, then OpenAlex/);
   });
 
   it('search_references keeps the fallback wording when nothing is configured', async () => {
@@ -628,7 +629,7 @@ describe('multi-backend reference lookup through a real MCP client', () => {
     const tools = await client.listTools();
     const description = tools.tools.find((t) => t.name === 'search_references')?.description ?? '';
 
-    expect(description).toMatch(/tries DBLP, then Crossref, then OpenAlex/);
+    expect(description).toMatch(/tries Crossref, then OpenAlex/);
     expect(description).not.toMatch(/WEB_LATEX_MCP_REFERENCE_SOURCE/);
   });
 });

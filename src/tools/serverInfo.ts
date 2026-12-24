@@ -88,7 +88,7 @@ const outputSchema = {
     .optional()
     .describe(
       'The bibliography backend pinned by WEB_LATEX_MCP_REFERENCE_SOURCE, when one is. Absent ' +
-        'means nothing is pinned: search_references tries DBLP, then Crossref, then OpenAlex, ' +
+        'means nothing is pinned: search_references tries Crossref, then OpenAlex, ' +
         'and substitutes one it cannot reach — a search result reports which actually answered. ' +
         'Pinned, a backend is never substituted and an unreachable one is an error. This field ' +
         'does not probe the network.',
@@ -230,7 +230,7 @@ export function registerServerInfo(server: McpServer, ctx: AppContext): void {
           tokenVariablesSet: ctx.credentials.setTokenVariables(),
           compiler: ctx.config.compiler ?? 'latexmk',
           // Absent, not a default id: nothing is pinned unless the user pinned it, and reporting
-          // "dblp" here would describe the fallback order's first try as a choice someone made.
+          // "crossref" here would describe the fallback order's first try as a choice someone made.
           referenceSource: ctx.config.referenceSourceExplicit
             ? ctx.config.referenceSource
             : undefined,
@@ -284,7 +284,7 @@ export function registerServerInfo(server: McpServer, ctx: AppContext): void {
             'is unaffected'
           : info.referenceSource
             ? `${info.referenceSource} (WEB_LATEX_MCP_REFERENCE_SOURCE — never substituted)`
-            : 'dblp, then crossref, then openalex (unpinned — an unreachable one is substituted)';
+            : 'crossref, then openalex (unpinned — an unreachable one is substituted)';
         // Same shape, and for the same reason: an unusable WEB_LATEX_MCP_CONTACT_EMAIL REPLACES
         // the reassuring clause instead of silently reading as "nobody configured a contact".
         // The address itself is never rendered — only that one was set and rejected.

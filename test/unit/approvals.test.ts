@@ -57,6 +57,22 @@ describe('GATES', () => {
     expect(q).toContain('\\u{202E}');
     expect(q).toContain('"x.bib\\"');
   });
+
+  it('names sourcePath or inline base64 for add_asset', () => {
+    const fromFile = GATES.add_asset!({
+      path: 'fig.png',
+      sourcePath: '/tmp/fig.png',
+      overrideExternalChanges: true,
+    })!;
+    expect(fromFile).toContain('"/tmp/fig.png"');
+
+    const inline = GATES.add_asset!({
+      path: 'fig.png',
+      contentBase64: 'AAAA',
+      overrideExternalChanges: true,
+    })!;
+    expect(inline).toContain('inline base64');
+  });
 });
 
 describe('clientCanElicitForm', () => {

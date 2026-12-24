@@ -1,8 +1,14 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import os from 'node:os';
 import path from 'node:path';
-import { mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
-import { SourceFiles, textRev, type SaveRequest } from '../../src/ui/sourceFiles.js';
+import { mkdtemp, mkdir, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises';
+import {
+  SourceFiles,
+  classifyWarning,
+  hasDocumentClass,
+  textRev,
+  type SaveRequest,
+} from '../../src/ui/sourceFiles.js';
 import type { CallOptions, ToolAnswer } from '../../src/ui/daemonClient.js';
 
 /**
@@ -82,6 +88,50 @@ describe('SourceFiles', () => {
     expect(await files.list('p')).toEqual({
       files: [{ path: 'main.tex' }, { path: 'refs.bib', readOnly: true }, { path: 'a/b.STY' }],
       note: '3 more files are not listed.',
+    });
+  });
+
+  it('lists only .tex files when filter is tex', async () => {
+    const { files, calls } = await setup();
+    expect(await files.list('p', 'tex')).toEqual({
+      files: [{ path: 'main.tex' }],
+      note: '2 more files are not listed.',
+    });
+    expect(calls[0]).toMatchObject({ name: 'list_files', args: { project: 'p', filter: 'tex' } });
+  });
+
+  it('detects uncommented \\documentclass and lists only compilable root .tex files', async () => {
+    expect(hasDocumentClass('\\documentclass[11pt]{article}\n\\begin{document}')).toBe(true);
+    expect(hasDocumentClass('% \\documentclass{article}\n\\section{Hi}')).toBe(false);
+    expect(hasDocumentClass('50\\% \\documentclass{article}')).toBe(true);
+    expect(hasDocumentClass('line\\\\documentclass{article}')).toBe(false);
+    expect(hasDocumentClass('line\\\\\\documentclass{article}')).toBe(true);
+
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'wlm-roots-'));
+    dirs.push(dir);
+    await writeFile(path.join(dir, 'main.tex'), '\\documentclass{article}\n');
+    await writeFile(path.join(dir, 'slides.tex'), '\\documentclass{beamer}\n');
+    await writeFile(
+      path.join(dir, 'macros.tex'),
+      '% \\documentclass{article}\n\\newcommand{\\x}{1}\n',
+    );
+    await writeFile(path.join(dir, 'notes.md'), '\\documentclass{article}\n');
+    await mkdir(path.join(dir, 'sections'));
+    await writeFile(path.join(dir, 'sections', 'sub.tex'), '\\documentclass{article}\n');
+    const outside = await mkdtemp(path.join(os.tmpdir(), 'wlm-roots-out-'));
+    dirs.push(outside);
+    await writeFile(path.join(outside, 'secret.tex'), '\\documentclass{article}\n');
+    await symlink(path.join(outside, 'secret.tex'), path.join(dir, 'link.tex'));
+
+    const files = new SourceFiles({
+      dir: async () => dir,
+      backend: () => {
+        throw new Error('listRoots should not call list_files');
+      },
+    });
+    expect(await files.listRoots('p')).toEqual({
+      files: [{ path: 'main.tex' }, { path: 'slides.tex' }],
+      otherRootCount: 1,
     });
   });
 
@@ -181,8 +231,135 @@ describe('SourceFiles', () => {
       errors: [{ message: 'Undefined', file: 'main.tex', line: 3 }, { message: 'm' }],
       errorsOmitted: 0,
       warnings: 1,
+      warningItems: [{ message: 'w', kind: 'other' }],
+      warningsOmitted: 0,
       durationSec: 2,
     });
     expect(calls[0]?.opts).toMatchObject({ retry: false });
+  });
+
+  it('classifies warnings, caps warningItems, and forwards omissions, missingPackages, and note', async () => {
+    expect(classifyWarning("Citation `foo' on page 1 undefined on input line 3.")).toBe(
+      'undefined-cite',
+    );
+    expect(classifyWarning("Reference `fig:a' on page 2 undefined on input line 7.")).toBe(
+      'undefined-ref',
+    );
+    expect(classifyWarning('Overfull \\hbox (5pt too wide)')).toBe('overfull');
+    expect(classifyWarning('Underfull \\vbox (badness 10000)')).toBe('underfull');
+    expect(classifyWarning('Label(s) may have changed. Rerun to get cross-references right.')).toBe(
+      'rerun',
+    );
+    expect(classifyWarning('Package hyperref Warning: Token not allowed')).toBe('package');
+    expect(classifyWarning('Token not allowed in a PDF string', 'hyperref')).toBe('package');
+    expect(classifyWarning('Token not allowed in a PDF string', 'LaTeX')).toBe('other');
+    expect(classifyWarning('Something else')).toBe('other');
+
+    const warnings = [
+      {
+        message: "Citation `doe20' undefined",
+        file: 'main.tex',
+        line: 5,
+        rule: 'natbib',
+      },
+      {
+        message: "Reference `sec:1' undefined",
+        file: 'sec.tex',
+        line: 12,
+        rule: 'LaTeX',
+      },
+      {
+        message: 'Overfull \\hbox (12.3pt too wide)',
+        file: 'main.tex',
+        line: 20,
+        rule: 'Overfull \\hbox',
+      },
+      {
+        message: 'Token not allowed in a PDF string',
+        rule: 'hyperref',
+      },
+      ...Array.from({ length: 61 }, (_, i) => ({
+        message: `Extra warning ${i}`,
+        file: 'main.tex',
+      })),
+    ];
+    const files = new SourceFiles({
+      dir: async () => undefined,
+      backend: () => ({
+        close: async () => undefined,
+        async call() {
+          return {
+            isError: false,
+            text: '',
+            structured: {
+              success: true,
+              errors: [],
+              errorsOmittedByCap: 2,
+              warnings,
+              warningsOmittedByCap: 4,
+              warningsOmitted: 9,
+              missingPackages: ['fontawesome', '', 123],
+              note: 'warnings: showing 65 of 69',
+              durationSec: 1.5,
+              pageCount: 4,
+              hint: 'ok',
+            },
+          };
+        },
+      }),
+    });
+
+    const out = await files.compile('p');
+    expect(out.success).toBe(true);
+    expect(out.errors).toEqual([]);
+    expect(out.errorsOmitted).toBe(2);
+    expect(out.warnings).toBe(69);
+    expect(out.warningItems).toHaveLength(60);
+    expect(out.warningsOmitted).toBe(9);
+    expect(out.warningItems.slice(0, 4)).toEqual([
+      { message: "Citation `doe20' undefined", file: 'main.tex', line: 5, kind: 'undefined-cite' },
+      { message: "Reference `sec:1' undefined", file: 'sec.tex', line: 12, kind: 'undefined-ref' },
+      {
+        message: 'Overfull \\hbox (12.3pt too wide)',
+        file: 'main.tex',
+        line: 20,
+        kind: 'overfull',
+      },
+      { message: 'Token not allowed in a PDF string', kind: 'package' },
+    ]);
+    expect(out.missingPackages).toEqual(['fontawesome']);
+    expect(out.note).toBe('warnings: showing 65 of 69');
+    expect(out.durationSec).toBe(1.5);
+    expect(out.pages).toBe(4);
+    expect(out.hint).toBe('ok');
+  });
+
+  it('omits empty missingPackages and empty note', async () => {
+    const files = new SourceFiles({
+      dir: async () => undefined,
+      backend: () => ({
+        close: async () => undefined,
+        async call() {
+          return {
+            isError: false,
+            text: '',
+            structured: {
+              success: true,
+              missingPackages: [],
+              note: '',
+            },
+          };
+        },
+      }),
+    });
+
+    expect(await files.compile('p')).toEqual({
+      success: true,
+      errors: [],
+      errorsOmitted: 0,
+      warnings: 0,
+      warningItems: [],
+      warningsOmitted: 0,
+    });
   });
 });

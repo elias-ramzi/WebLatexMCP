@@ -23,7 +23,9 @@ import {
   uiInfoPath,
   writeUiInfo,
 } from './uiFiles.js';
+import { ApiKeyStore } from './apiKeyStore.js';
 import { UiServer, type UiDevState } from './uiServer.js';
+import { VoiceService } from './voice.js';
 import {
   CHILD_ENV,
   DEV_CHAT,
@@ -460,12 +462,17 @@ export async function runUi(args: string[], io: UiIo): Promise<number> {
     found.repo && parsed.live !== undefined && parsed.live !== ''
       ? path.resolve(io.cwd, parsed.live)
       : undefined;
+  const apiKeys = new ApiKeyStore({ env: io.env });
+  await apiKeys.load().catch((err: unknown) => {
+    io.err(`web-latex-mcp ui: could not load saved API keys: ${(err as Error).message}\n`);
+  });
   const holder: { server?: UiServer; reloader?: DevReloader } = {};
   const chats = new ChatManager({
     workspaceRoot,
     store: new ChatStore(workspaceRoot),
     endpoint: () => daemon.endpoint(),
     paperDir: (paper) => holder.server?.paperDir(paper) ?? Promise.resolve(undefined),
+    paperCodeDir: (paper) => holder.server?.paperCodeDir(paper) ?? Promise.resolve(undefined),
     ...(found.repo
       ? {
           dev: liveDir
@@ -532,6 +539,8 @@ export async function runUi(args: string[], io: UiIo): Promise<number> {
     chats,
     sources,
     workspaceRoot,
+    apiKeys,
+    voice: new VoiceService({ env: io.env, apiKeys }),
     rev: sourceRev(watch ?? fileURLToPath(new URL('../index.js', import.meta.url))),
     ...(dev ? { dev } : {}),
     ...(remote ? { remote } : {}),
@@ -589,15 +598,23 @@ export async function runUi(args: string[], io: UiIo): Promise<number> {
       );
     } else io.out('Pair another one from Settings → iPhone in the page.\n');
   }
-  const agents = await chats.agentsState();
-  const off = Object.values(agents).filter((a) => !a.ok);
-  if (off.length === 1) io.err(`web-latex-mcp ui: ${off[0]!.label} chat is off: ${off[0]!.error}\n`);
-  else if (off.length > 1) {
-    const all = off.length === Object.keys(agents).length;
-    io.err(`web-latex-mcp ui: ${all ? 'every chat agent is' : 'these chat agents are'} off: ` +
-      off.map((a) => `${a.label}: ${a.error}`).join('; ') + '\n');
-  }
   if (parsed.open) await openPage(url, parsed.app);
+  void chats
+    .agentsState()
+    .then((agents) => {
+      const off = Object.values(agents).filter((a) => !a.ok);
+      if (off.length === 1) {
+        io.err(`web-latex-mcp ui: ${off[0]!.label} chat is off: ${off[0]!.error}\n`);
+      } else if (off.length > 1) {
+        const all = off.length === Object.keys(agents).length;
+        io.err(
+          `web-latex-mcp ui: ${all ? 'every chat agent is' : 'these chat agents are'} off: ` +
+            off.map((a) => `${a.label}: ${a.error}`).join('; ') +
+            '\n',
+        );
+      }
+    })
+    .catch(() => undefined);
 
   const reason = await new Promise<'stop' | 'reload'>((resolve) => {
     const stop = (): void => resolve('stop');

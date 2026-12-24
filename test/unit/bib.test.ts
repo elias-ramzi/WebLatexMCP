@@ -88,8 +88,9 @@ describe('mergeBibEntry', () => {
 describe('bibEditBlockedMessage', () => {
   it('names the file and points at add_citation', () => {
     const msg = bibEditBlockedMessage('refs.bib');
-    expect(msg).toContain('refs.bib');
+    expect(msg).toContain('"refs.bib"');
     expect(msg).toContain('add_citation');
+    expect(msg).toContain('Crossref or DataCite (resolving OpenAlex DOIs there)');
     expect(msg).toContain('confirmBibEdit');
   });
 });

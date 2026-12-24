@@ -2,6 +2,8 @@ import { spawn } from 'node:child_process';
 import { openSync, closeSync, renameSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { compareVersions } from '../lib/buildId.js';
+import { toPosix } from '../lib/paths.js';
+import { quoteId } from '../lib/projectId.js';
 import {
   daemonDir,
   ensureDaemonDir,
@@ -215,8 +217,8 @@ export async function autostartDaemon(opts: AutostartOptions): Promise<FoundDaem
   }
   throw new Error(
     exited
-      ? `the shared server did not start (it ${exited}); see ${log}`
-      : `the shared server did not answer within ${Math.round((opts.waitMs ?? AUTOSTART_WAIT_MS) / 1000)} s; see ${log}`,
+      ? `the shared server did not start (it ${exited}); see ${quoteId(toPosix(log))}`
+      : `the shared server did not answer within ${Math.round((opts.waitMs ?? AUTOSTART_WAIT_MS) / 1000)} s; see ${quoteId(toPosix(log))}`,
   );
 }
 

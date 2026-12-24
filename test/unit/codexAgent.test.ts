@@ -89,7 +89,12 @@ describe('Codex UI agent', () => {
   });
 
   it('resumes a thread, streams replies and MCP output, and keeps messages queued across turns', async () => {
-    const f = await fixture({ sessionId: 'thread-1', model: 'gpt-test', effort: 'high' });
+    const f = await fixture({
+      sessionId: 'thread-1',
+      model: 'gpt-test',
+      effort: 'high',
+      mode: 'default',
+    });
     try {
       expect(f.thread).toMatchObject({
         method: 'thread/resume',
@@ -161,7 +166,7 @@ describe('Codex UI agent', () => {
   });
 
   it('returns UI answers to Codex and interrupts the active turn', async () => {
-    const f = await fixture();
+    const f = await fixture({ mode: 'default' });
     try {
       expect(f.thread.method).toBe('thread/start');
       f.push('read');

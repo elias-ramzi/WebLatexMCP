@@ -2,6 +2,8 @@ import path from 'node:path';
 import { chmod, lstat, mkdir, readFile, rm, rename, writeFile } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import { renameWithRetry } from '../lib/fileLock.js';
+import { toPosix } from '../lib/paths.js';
+import { quoteId } from '../lib/projectId.js';
 
 /**
  * The daemon's discovery and lock files, inside the workspace it serves
@@ -51,7 +53,7 @@ export async function ensureDaemonDir(workspaceRoot: string): Promise<string> {
   const st = await lstat(dir);
   if (!st.isDirectory()) {
     throw new Error(
-      `Refusing to use ${dir}: it is not a directory (a link or a file is there). Move it away, ` +
+      `Refusing to use ${quoteId(toPosix(dir))}: it is not a directory (a link or a file is there). Move it away, ` +
         'then retry.',
     );
   }

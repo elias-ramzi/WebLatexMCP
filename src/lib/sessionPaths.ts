@@ -65,6 +65,11 @@ export function citationProfilePath(workspaceRoot: string, projectId: string): s
   return path.join(sessionStateDir(workspaceRoot, projectId), 'citation-profile.json');
 }
 
+/** Where the UI's Interactive Sync Mode keeps per-project polling & conflict settings. */
+export function syncModePath(workspaceRoot: string, projectId: string): string {
+  return path.join(sessionStateDir(workspaceRoot, projectId), 'sync-mode.json');
+}
+
 export function rewriteModePath(workspaceRoot: string, projectId: string): string {
   return path.join(sessionStateDir(workspaceRoot, projectId), 'rewrite-mode.json');
 }

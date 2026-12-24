@@ -97,8 +97,8 @@ export const GATES: Readonly<Record<string, Gate>> = {
   add_asset: (a) =>
     a.overrideExternalChanges === true
       ? `Claude asks to overwrite ${quoteId(str(a.path) ?? '?')}${projectOf(a)} with a copy of ` +
-        `${quoteId(str(a.source) ?? '?')}, replacing any change made to it outside this session. ` +
-        'Allow it?'
+        `${str(a.sourcePath) !== undefined ? quoteId(str(a.sourcePath)!) : 'inline base64'}, ` +
+        'replacing any change made to it outside this session. Allow it?'
       : undefined,
   apply_citation_profile: (a) =>
     a.confirmBibEdit === true && a.dryRun !== true

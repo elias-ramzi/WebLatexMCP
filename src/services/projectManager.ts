@@ -475,12 +475,16 @@ export class ProjectManager {
    * is not registered anywhere.
    */
   async setDefaultProject(id: string): Promise<ProjectConfig> {
-    const cfg = this.registry?.read().find((p) => p.id === id) ?? this.getProjectConfig(id);
+    const fromReg = this.registry?.read().find((p) => p.id === id);
+    const cfg = fromReg ?? this.getProjectConfig(id);
     // Fill an in-process gap only — never overwrite an entry this process already holds (it may
     // be env-configured, which takes precedence over the registry). Same rule as
     // `reloadFromRegistry`; without it `projectPath`/`isLocal` answer for a project the registry
     // read above found but this process had never loaded.
-    if (!this.projects.has(cfg.id)) this.projects.set(cfg.id, cfg);
+    if (!this.projects.has(cfg.id)) {
+      this.projects.set(cfg.id, cfg);
+      if (fromReg !== undefined) this.fromRegistry.add(cfg.id);
+    }
     await this.registry?.upsert(cfg, { makeDefault: true });
     this.applyMakeDefault(cfg.id);
     return cfg;

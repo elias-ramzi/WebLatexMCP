@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/server';
 import type { AppContext } from '../context.js';
 import { errorResult } from '../lib/errors.js';
+import { quoteId } from '../lib/projectId.js';
 import { citationProfileSchema, describeProfile, isEmptyProfile } from '../lib/citationProfile.js';
 
 const inputSchema = {
@@ -33,7 +34,7 @@ export function registerSetCitationProfile(server: McpServer, ctx: AppContext): 
       description:
         'Store which BibTeX fields this project’s bibliography carries — fields to drop from ' +
         'every entry (publisher, month, issn, bibsource, timestamp, biburl, …) and, per entry ' +
-        'type, the only fields to keep — so entries from DBLP and Crossref stop arriving in ' +
+        'type, the only fields to keep — so entries from Crossref and DataCite stop arriving in ' +
         'different shapes. add_citation then removes those fields from each fetched entry before ' +
         'appending it, and check_citations reports existing entries that carry one ' +
         '(profileViolations); apply_citation_profile removes them from entries already in a ' +
@@ -53,7 +54,10 @@ export function registerSetCitationProfile(server: McpServer, ctx: AppContext): 
           const stored = await ctx.citationProfiles.get(id);
           return {
             content: [
-              { type: 'text', text: `${id}: citation profile: ${describeProfile(stored)}` },
+              {
+                type: 'text',
+                text: `${quoteId(id)}: citation profile: ${describeProfile(stored)}`,
+              },
             ],
             structuredContent: { profile: stored, previous: stored, changed: false },
           };
@@ -73,7 +77,7 @@ export function registerSetCitationProfile(server: McpServer, ctx: AppContext): 
               {
                 type: 'text',
                 text:
-                  `${id}: citation profile set to: ${describeProfile(now)}` +
+                  `${quoteId(id)}: citation profile set to: ${describeProfile(now)}` +
                   ` (was: ${describeProfile(previous)}). Entries already in the bibliography are ` +
                   'unchanged; check_citations lists the ones the profile would trim, and ' +
                   'apply_citation_profile trims them with the user’s approval.',

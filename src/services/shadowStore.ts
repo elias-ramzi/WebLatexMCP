@@ -5,6 +5,7 @@ import { sessionDir, sessionStateDir } from '../lib/sessionPaths.js';
 import { toPosix } from '../lib/paths.js';
 import { coversPath } from '../lib/commitPaths.js';
 import { foldCase } from '../lib/caseFold.js';
+import { quoteId } from '../lib/projectId.js';
 import { writeAtomic } from './sessionRegistry.js';
 
 /**
@@ -324,7 +325,7 @@ export class ShadowStore {
       // transitively `status`/`commit`) — it means only "we cannot vouch these are the same", the
       // same byte-exact answer as when no hasher is wired at all.
       console.error(
-        `[web-latex-mcp] could not clean-filter "${rel}" to compare shadow content — treating ` +
+        `[web-latex-mcp] could not clean-filter ${quoteId(rel)} to compare shadow content — treating ` +
           `as changed: ${err instanceof Error ? err.message : String(err)}`,
       );
       return false;
@@ -515,6 +516,12 @@ export class ShadowStore {
       index.entries[rel] = entry;
       await this.writeIndex(projectId, index);
     });
+  }
+
+  /** Paths this session owns from the index alone, without reading shadow or base files. */
+  async changedPaths(projectId: string): Promise<string[]> {
+    const index = await this.readIndex(projectId);
+    return Object.keys(index.entries).sort((a, b) => a.localeCompare(b));
   }
 
   /** Every change this session currently owns, resolved to content. */
@@ -868,7 +875,7 @@ export class ShadowStore {
           dropped.push(rel);
         }
       }
-      await this.writeIndex(projectId, index);
+      if (dropped.length > 0) await this.writeIndex(projectId, index);
       return dropped;
     });
   }
@@ -991,17 +998,20 @@ export class ShadowStore {
   /** Reads the shadow index at an arbitrary session directory — `readIndex` for this session,
    * `settleAll` for every session's. Shared so both stay in exact agreement on the on-disk shape. */
   private async readIndexAt(dir: string): Promise<ShadowIndex> {
+    const file = path.join(dir, 'shadow.json');
+    let raw: string;
     try {
-      const raw = await readFile(path.join(dir, 'shadow.json'), 'utf8');
-      const parsed = JSON.parse(raw) as Partial<ShadowIndex> | null;
-      if (typeof parsed !== 'object' || parsed === null || !parsed.entries) {
-        return { entries: entryMap() };
-      }
-      // Any other top-level key rides along unchanged, as it did before the copy.
-      return { ...parsed, entries: entryMap(parsed.entries) };
-    } catch {
-      return { entries: entryMap() };
+      raw = await readFile(file, 'utf8');
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { entries: entryMap() };
+      throw err;
     }
+    const parsed = JSON.parse(raw) as unknown;
+    if (!isShadowIndexShape(parsed)) {
+      throw new Error(`Invalid shadow index at ${quoteId(file)}`);
+    }
+    // Any other top-level key rides along unchanged, as it did before the copy.
+    return { ...parsed, entries: entryMap(parsed.entries) };
   }
 
   /** Writes the shadow index at an arbitrary session directory — see `readIndexAt`. */
@@ -1057,15 +1067,17 @@ function isFlagged(entry: ShadowIndexEntry): boolean {
 
 /** Whether a mutation's two sides carry the same bytes (both absent counts as the same). */
 function sameContent(a: string | Buffer | null, b: string | Buffer | null): boolean {
-  if (a === null || b === null) return a === b;
-  return toBuffer(a).equals(toBuffer(b));
+  return bytesEqual(a === null ? null : toBuffer(a), b === null ? null : toBuffer(b));
 }
 
 /** Narrows an arbitrary parsed JSON value to something `peerEntries` can safely read entries off. */
 function isShadowIndexShape(value: unknown): value is ShadowIndex {
-  if (typeof value !== 'object' || value === null) return false;
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
   const entries = (value as { entries?: unknown }).entries;
-  return typeof entries === 'object' && entries !== null;
+  if (typeof entries !== 'object' || entries === null || Array.isArray(entries)) return false;
+  return Object.values(entries).every(
+    (entry) => typeof entry === 'object' && entry !== null && !Array.isArray(entry),
+  );
 }
 
 /**
@@ -1088,8 +1100,9 @@ export function latestTouch(entries: PeerShadowEntry[]): string | null {
 async function readOrNull(file: string): Promise<Buffer | null> {
   try {
     return await readFile(file);
-  } catch {
-    return null;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw err;
   }
 }
 

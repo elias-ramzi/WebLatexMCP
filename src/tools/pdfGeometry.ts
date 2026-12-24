@@ -3,12 +3,8 @@ import type { McpServer } from '@modelcontextprotocol/server';
 import type { AppContext } from '../context.js';
 import { errorResult } from '../lib/errors.js';
 import { quoteId } from '../lib/projectId.js';
-import {
-  assertRegisteredRootExists,
-  describeRootSource,
-  resolveRootFile,
-} from '../lib/rootFile.js';
-import { locateRootPdf } from '../lib/pdfLocate.js';
+import { describeRootSource } from '../lib/rootFile.js';
+import { resolveBuildPdf } from '../lib/pdfLocate.js';
 import { normalizePages, pagesInputSchema } from '../lib/pageSelection.js';
 import { toPosixOut } from '../lib/paths.js';
 import {
@@ -21,7 +17,7 @@ import { readAuxFloats, DEFAULT_MAX_FLOATS, PARSE_BOUND } from '../lib/auxFloats
 import { shippedNothing, staleBuildEvidence, staleRecordsText } from '../lib/labelPages.js';
 import { planFloatsPayload, FLOATS_CONTENT_BUDGET } from '../lib/floatsBudget.js';
 import { planGeometryPayload, GEOMETRY_CONTENT_BUDGET } from '../lib/geometryBudget.js';
-import { findVariantPdf, resolveVariantBuild, VARIANT_INPUT_DESCRIPTION } from '../lib/variants.js';
+import { VARIANT_INPUT_DESCRIPTION } from '../lib/variants.js';
 
 const inputSchema = {
   project: z.string().optional(),
@@ -452,41 +448,14 @@ export function registerPdfGeometry(server: McpServer, ctx: AppContext): void {
         // the build-dir PDF (and, for "floats", the build-dir .aux) that a peer session's compile
         // can rewrite mid-read.
         return await ctx.projectManager.runExclusive(id, async () => {
-          // No recordBaseline anywhere in this handler: the only FileService reads here find the
-          // root (detectRootFile) or check that a registered one is there
-          // (assertRegisteredRootExists), and neither records a baseline (see rootFile.ts);
-          // the .aux read (readAuxFloats) goes through node:fs directly, never FileService —
-          // recording a baseline would wrongly claim the caller could now base a write on a file
-          // it only used to locate a PDF/aux.
-          // A variant is read from its own out/ and nowhere else — as render_pages reads one.
-          const v =
-            variant !== undefined
-              ? await resolveVariantBuild(dir, id, variant, rootFile)
-              : undefined;
-          // A registered root ties the call to one root as an explicit one does (resolveRootFile).
-          const resolved = v
-            ? { rootFile: v.rootFile, source: 'argument' as const }
-            : await resolveRootFile(
-                ctx.files,
-                dir,
-                ctx.projectManager.registeredRootFile(id),
-                rootFile,
-              );
-          const root = resolved.rootFile;
-          // A registered root that is not in the project is refused in its own words (the main
-          // build only — a variant carries its own root): it otherwise read as "No compiled PDF
-          // found … Run compile first", even right after another root compiled.
-          if (!v) await assertRegisteredRootExists(ctx.files, dir, id, resolved);
           const requestedKinds = kinds ?? ['text', 'images'];
-          // The ROOT's build PDF, never the surfaced copy once a root is named or "floats" reads
-          // the .aux: the surfaced copy holds whichever root compiled last, and measuring it
-          // beside this root's float index would join two different documents (locateRootPdf).
-          const pdfPath = v
-            ? await findVariantPdf(v)
-            : await locateRootPdf(ctx.config, id, dir, root, {
-                rootNamed: resolved.source !== 'detected',
-                readsAux: requestedKinds.includes('floats'),
-              });
+          const { v, resolved, root, pdfPath } = await resolveBuildPdf(ctx, id, dir, {
+            toolName: 'pdf_geometry',
+            rootFile,
+            variant,
+            readsAux: requestedKinds.includes('floats'),
+            requirePdf: false,
+          });
 
           const pageKinds = requestedKinds.filter((k): k is GeometryKind => k !== 'floats');
 

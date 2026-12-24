@@ -1,6 +1,6 @@
 // @ts-check
 // Arrange the three permanent workspace elements without remounting the viewer or editor.
-import { $, h, sideStore, menuInit, menuOpen, menuClose } from "./dom.js";
+import { $, h, sideStore, menuInit, menuOpen, menuClose, ICONS } from "./dom.js";
 
 const PANES = { chat: ["Chat", "#c-main"], pdf: ["PDF", "#texv"], latex: ["LaTeX", "#srcv"] };
 /** @typedef {keyof typeof PANES} Pane */
@@ -51,13 +51,64 @@ function restore() {
 }
 
 let layout = restore(), active = false;
-const save = () => sideStore("panel-layout", layout);
+/** @type {Pane | null} */
+let maximized = null;
+/** @type {Pane} */
+let mobileTab = "chat";
+/** @type {string | null} */
+let currentPaper = null;
+const NARROW_MQ = matchMedia("(max-width: 768px)");
+const isNarrow = () => NARROW_MQ.matches;
+const layoutKey = () => (currentPaper ? "panel-layout-" + currentPaper : "panel-layout");
+const save = () => {
+  sideStore("panel-layout", layout);
+  if (currentPaper) sideStore(layoutKey(), layout);
+};
+
+/** Load a paper's saved layout (falling back to global). @param {string | null} paper */
+export function setLayoutPaper(paper) {
+  currentPaper = paper;
+  if (paper) {
+    const stored = sideStore(layoutKey());
+    if (Array.isArray(stored?.order) && stored.order.length &&
+        stored.order.every((/** @type {string} */ p) => Object.hasOwn(PANES, p)) &&
+        new Set(stored.order).size === stored.order.length &&
+        shapes(stored.order.length).some(([s]) => s === stored.shape)) {
+      const cells = grid(stored.order, stored.shape);
+      layout = { order: stored.order, shape: stored.shape, widths: sizes(stored.widths, cells[0].length),
+        heights: sizes(stored.heights, cells.length) };
+      maximized = null;
+      render();
+      return;
+    }
+  }
+  maximized = null;
+  render();
+}
+
+/** Non-destructive maximize/restore for one pane. @param {Pane} pane */
+export function maximizePane(pane) {
+  if (!active) return;
+  if (isNarrow()) { mobileTab = pane; render(); return; }
+  maximized = maximized === pane ? null : pane;
+  render();
+}
+export function isPaneMaximized(/** @type {Pane} */ pane) { return maximized === pane; }
+export function getLayoutPanes() { return /** @type {Pane[]} */ (Object.keys(PANES)); }
+export function getMobileTab() { return mobileTab; }
+export function setMobileTab(/** @type {Pane} */ pane) { mobileTab = pane; render(); }
 
 /** @param {Pane} pane */
-export function isPaneVisible(pane) { return active ? layout.order.includes(pane) : pane === "chat"; }
+export function isPaneVisible(pane) {
+  if (!active) return pane === "chat";
+  if (isNarrow()) return pane === mobileTab;
+  if (maximized) return pane === maximized;
+  return layout.order.includes(pane);
+}
 
 /** @param {Pane[]} order @param {string} shape @param {boolean} [resetSizes] */
 function choose(order, shape, resetSizes = false) {
+  maximized = null;
   if (resetSizes || order.length !== layout.order.length || shape !== layout.shape) {
     const cells = grid(order, shape);
     layout = { order, shape, widths: sizes(resetSizes ? null : layout.widths, cells[0].length),
@@ -70,7 +121,10 @@ function choose(order, shape, resetSizes = false) {
 
 /** A jump from one pane to another reveals its destination beside the existing panes. @param {Pane} pane */
 export function revealPane(pane) {
-  if (!active || isPaneVisible(pane)) return;
+  if (!active) return;
+  if (isNarrow()) { mobileTab = pane; render(); return; }
+  if (maximized && maximized !== pane) maximized = null;
+  if (isPaneVisible(pane)) { render(); return; }
   const order = [...layout.order, pane];
   choose(order, order.length === 3 && layout.shape === "columns" ? "split-right" : layout.shape);
 }
@@ -79,7 +133,7 @@ export function revealPane(pane) {
 export function setWorkspace(on) {
   active = on;
   $("#layout-btn").hidden = !on;
-  if (!on) menuClose($("#layout-pop"));
+  if (!on) { maximized = null; menuClose($("#layout-pop")); }
   render();
 }
 
@@ -91,8 +145,9 @@ function tracks(weights, columns) {
 
 function applySizes() {
   const area = $("#work-area");
-  area.style.gridTemplateColumns = tracks(active ? layout.widths : [1], true);
-  area.style.gridTemplateRows = tracks(active ? layout.heights : [1], false);
+  const single = !active || isNarrow() || !!maximized;
+  area.style.gridTemplateColumns = tracks(single ? [1] : layout.widths, true);
+  area.style.gridTemplateRows = tracks(single ? [1] : layout.heights, false);
 }
 
 /** Assign a rectangular pane to its grid cells, including any intervening divider tracks.
@@ -109,21 +164,51 @@ function place(el, cells, pane, dividers) {
   el.style.gridColumn = (step * Math.min(...cols) + 1) + " / " + (step * Math.max(...cols) + 2);
 }
 
+function syncMobileTabs() {
+  const bar = $("#mobile-tabs");
+  if (!bar) return;
+  const show = active && isNarrow();
+  bar.hidden = !show;
+  document.body.classList.toggle("narrow-mode", show);
+  if (!show) return;
+  bar.querySelectorAll("[data-mtab]").forEach((/** @type {HTMLButtonElement} */ btn) => {
+    const on = btn.dataset.mtab === mobileTab;
+    btn.classList.toggle("on", on);
+    btn.setAttribute("aria-selected", String(on));
+  });
+}
+
 function render() {
+  const narrow = active && isNarrow();
+  const single = !active ? "chat" : narrow ? mobileTab : maximized;
   /** @type {Pane[][]} */
-  const cells = active ? grid(layout.order, layout.shape) : [["chat"]];
+  const cells = single ? [[single]] : grid(layout.order, layout.shape);
   const area = $("#work-area");
+  syncMobileTabs();
   applySizes();
   for (const pane of /** @type {Pane[]} */ (Object.keys(PANES))) {
     const el = $(PANES[pane][1]);
     el.hidden = !isPaneVisible(pane);
     if (!el.hidden) place(el, cells, pane, true);
+    const maxBtn = el.querySelector("[data-pane-max]");
+    if (maxBtn) {
+      const isMax = maximized === pane;
+      maxBtn.setAttribute("aria-pressed", String(isMax));
+      maxBtn.setAttribute("aria-label", isMax ? "Restore panel layout" : "Maximize " + PANES[pane][0] + " panel");
+      maxBtn.title = isMax ? "Restore panel layout" : "Maximize " + PANES[pane][0] + " panel";
+      const ic = isMax ? "collapse" : "expand";
+      maxBtn.dataset.icon = ic;
+      maxBtn.innerHTML = ICONS[ic] || "";
+      maxBtn.classList.toggle("on", isMax);
+    }
   }
   area.querySelectorAll(".pane-divider").forEach((/** @type {HTMLElement} */ el) => el.remove());
-  for (let r = 0; r < cells.length; r++) {
-    for (let c = 0; c < cells[r].length; c++) {
-      if (c + 1 < cells[r].length && cells[r][c] !== cells[r][c + 1]) area.append(divider(true, c, r));
-      if (r + 1 < cells.length && cells[r][c] !== cells[r + 1][c]) area.append(divider(false, r, c));
+  if (!single) {
+    for (let r = 0; r < cells.length; r++) {
+      for (let c = 0; c < cells[r].length; c++) {
+        if (c + 1 < cells[r].length && cells[r][c] !== cells[r][c + 1]) area.append(divider(true, c, r));
+        if (r + 1 < cells.length && cells[r][c] !== cells[r + 1][c]) area.append(divider(false, r, c));
+      }
     }
   }
   document.dispatchEvent(new Event("workspace-layout"));
@@ -215,7 +300,7 @@ function renderMenu() {
     preview.style.gridTemplateColumns = "repeat(" + cells[0].length + ", 1fr)";
     preview.style.gridTemplateRows = "repeat(" + cells.length + ", 1fr)";
     for (const pane of layout.order) {
-      const tile = h("span", { class: "layout-tile " + pane }, pane === "latex" ? "TeX" : PANES[pane][0]);
+      const tile = h("span", { class: "layout-tile " + pane }, pane === "latex" ? "LaTeX" : PANES[pane][0]);
       place(tile, cells, pane, false);
       preview.append(tile);
     }
@@ -232,24 +317,44 @@ function renderMenu() {
       } }, layout.order.map((p) => h("option", { value: p, selected: p === pane }, PANES[p][0])));
     return h("label", {}, h("span", {}, String(index + 1)), select);
   }));
-  pop.replaceChildren(h("h2", {}, "Visible panels"), panels, h("h2", {}, "Arrangement"), presets,
+  pop.replaceChildren(
+    h("h2", { class: "layout-quick-head" }, "Quick layouts"),
+    h("div", { class: "layout-quick" },
+      h("button", { type: "button", "data-layout-control": "default", title: "Chat on the left, PDF on the right",
+        onclick: () => choose(["chat", "pdf"], "columns", true) }, "Chat + PDF"),
+      h("button", { type: "button", "data-layout-control": "overleaf", title: "LaTeX source on the left, PDF on the right",
+        onclick: () => choose(["latex", "pdf"], "columns", true) }, "Overleaf (Source + PDF)")),
+    h("h2", {}, "Visible panels"), panels, h("h2", {}, "Arrangement"), presets,
     ...(layout.order.length > 1 ? [h("h2", {}, "Panel order"), order] : []),
     h("button", { type: "button", class: "ghost layout-reset", onclick: () => {
       layout.widths = sizes(null, layout.widths.length); layout.heights = sizes(null, layout.heights.length);
       applySizes(); save();
-    } }, "Reset panel sizes"),
-    h("div", { class: "layout-quick" },
-      h("button", { type: "button", "data-layout-control": "default", title: "Chat on the left, PDF on the right",
-        onclick: () => choose(["chat", "pdf"], "columns", true) }, "Default"),
-      h("button", { type: "button", "data-layout-control": "overleaf", title: "LaTeX on the left, PDF on the right",
-        onclick: () => choose(["latex", "pdf"], "columns", true) }, "Overleaf")));
+    } }, "Reset panel sizes"));
   if (focused) pop.querySelector('[data-layout-control="' + focused + '"]')?.focus();
 }
 
 export function wireLayout() {
   const pop = $("#layout-pop"), btn = $("#layout-btn");
-  $("#pdf-close").onclick = () => closePane("pdf");
   $("#latex-close").onclick = () => closePane("latex");
+  document.querySelectorAll("[data-pane-max]").forEach((btn) => {
+    const el = /** @type {HTMLButtonElement} */ (btn);
+    el.onclick = () => maximizePane(/** @type {Pane} */ (el.dataset.paneMax));
+  });
+  const mtabs = $("#mobile-tabs");
+  if (mtabs) {
+    mtabs.querySelectorAll("[data-mtab]").forEach((btn) => {
+      const el = /** @type {HTMLButtonElement} */ (btn);
+      el.onclick = () => setMobileTab(/** @type {Pane} */ (el.dataset.mtab));
+    });
+  }
+  NARROW_MQ.addEventListener("change", () => render());
+  window.addEventListener("storage", (e) => {
+    if (e.key === "wlm-side-panel-layout" || (currentPaper && e.key === "wlm-side-" + layoutKey())) {
+      const next = restore();
+      layout = next;
+      render();
+    }
+  });
   menuInit(pop, () => btn.setAttribute("aria-expanded", "false"));
   // Native light dismissal is document-local; a press inside the embedded PDF does not
   // bubble to this page. Close on outside presses and on focus moving into that frame.

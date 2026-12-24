@@ -50,6 +50,45 @@ interface Leaf {
 
 const RECORD =
   /^([[(vhxkg$])(\d+),(\d+)(?:,-?\d+)?:(-?\d+),(-?\d+)(?::(-?\d+)(?:,(-?\d+),(-?\d+))?)?/;
+const INPUT_LINE = /^Input:(\d+):(.*)$/;
+const SCALE_LINE = /^(Unit|Magnification|X Offset|Y Offset):(-?[\d.]+)$/;
+
+interface SyncTexScale {
+  unit: number;
+  mag: number;
+  xOff: number;
+  yOff: number;
+}
+
+function createSyncTexScale(): SyncTexScale {
+  return { unit: 1, mag: 1000, xOff: 0, yOff: 0 };
+}
+
+function parseHeaderLine(
+  line: string,
+  scale: SyncTexScale,
+  onInput: (tag: number, inputPath: string) => void,
+): boolean {
+  const c = line[0];
+  if (c !== 'I' && c !== 'U' && c !== 'M' && c !== 'X' && c !== 'Y') return false;
+  const input = INPUT_LINE.exec(line);
+  if (input) {
+    if (input[2]) onInput(Number(input[1]), input[2]);
+    return true;
+  }
+  const kv = SCALE_LINE.exec(line);
+  if (!kv) return false;
+  const n = Number(kv[2]);
+  if (kv[1] === 'Unit') scale.unit = n || 1;
+  else if (kv[1] === 'Magnification') scale.mag = n || 1000;
+  else if (kv[1] === 'X Offset') scale.xOff = n;
+  else scale.yOff = n;
+  return true;
+}
+
+function syncTexScaleFactor(scale: SyncTexScale): number {
+  return (scale.unit * scale.mag) / 1000 / SP_PER_BP;
+}
 
 /**
  * Resolve a point on 1-based `page`, `x`/`y` in PDF points from the page's top-left, against the
@@ -62,31 +101,13 @@ export function synctexEditQuery(
   y: number,
 ): SyncTexHit | null {
   const inputs = new Map<number, string>();
-  let unit = 1;
-  let mag = 1000;
-  let xOff = 0;
-  let yOff = 0;
+  const scaleInfo = createSyncTexScale();
 
   const lines = text.split(/\r?\n/);
   let i = 0;
   // Header (and any `Input:` line anywhere: engines may declare inputs after `Content:`).
-  const header = (l: string): boolean => {
-    const input = /^Input:(\d+):(.*)$/.exec(l);
-    if (input) {
-      if (input[2]) inputs.set(Number(input[1]), input[2]);
-      return true;
-    }
-    const kv = /^(Unit|Magnification|X Offset|Y Offset):(-?[\d.]+)$/.exec(l);
-    if (kv) {
-      const n = Number(kv[2]);
-      if (kv[1] === 'Unit') unit = n || 1;
-      else if (kv[1] === 'Magnification') mag = n || 1000;
-      else if (kv[1] === 'X Offset') xOff = n;
-      else yOff = n;
-      return true;
-    }
-    return false;
-  };
+  const header = (l: string): boolean =>
+    parseHeaderLine(l, scaleInfo, (tag, inputPath) => inputs.set(tag, inputPath));
 
   // Find the page.
   const open = `{${page}`;
@@ -98,9 +119,9 @@ export function synctexEditQuery(
   if (i >= lines.length) return null;
 
   // The point, in the file's own units.
-  const scale = (unit * mag) / 1000 / SP_PER_BP;
-  const px = (x - xOff / SP_PER_BP) / scale;
-  const py = (y - yOff / SP_PER_BP) / scale;
+  const scale = syncTexScaleFactor(scaleInfo);
+  const px = (x - scaleInfo.xOff / SP_PER_BP) / scale;
+  const py = (y - scaleInfo.yOff / SP_PER_BP) / scale;
 
   const hboxes: Box[] = [];
   const allLeaves: Leaf[] = [];
@@ -208,10 +229,7 @@ export function synctexViewQuery(
   line: number,
 ): SyncTexView | null {
   const tags = new Set<number>();
-  let unit = 1;
-  let mag = 1000;
-  let xOff = 0;
-  let yOff = 0;
+  const scaleInfo = createSyncTexScale();
   let page = 0;
   const stack: Array<Rect | undefined> = [];
   interface Rect {
@@ -225,22 +243,14 @@ export function synctexViewQuery(
   const found = new Map<number, { page: number; boxes: Set<Rect> }>();
 
   for (const l of text.split(/\r?\n/)) {
-    const c = l[0];
-    if (c === 'I' || c === 'U' || c === 'M' || c === 'X' || c === 'Y') {
-      const input = /^Input:(\d+):(.*)$/.exec(l);
-      if (input) {
-        if (input[2] && isInput(input[2])) tags.add(Number(input[1]));
-        continue;
-      }
-      const kv = /^(Unit|Magnification|X Offset|Y Offset):(-?[\d.]+)$/.exec(l);
-      if (!kv) continue;
-      const n = Number(kv[2]);
-      if (kv[1] === 'Unit') unit = n || 1;
-      else if (kv[1] === 'Magnification') mag = n || 1000;
-      else if (kv[1] === 'X Offset') xOff = n;
-      else yOff = n;
+    if (
+      parseHeaderLine(l, scaleInfo, (tag, inputPath) => {
+        if (isInput(inputPath)) tags.add(tag);
+      })
+    ) {
       continue;
     }
+    const c = l[0];
     if (c === '{') {
       page = Number(l.slice(1));
       stack.length = 0;
@@ -280,13 +290,13 @@ export function synctexViewQuery(
   }
   const hit = best === undefined ? undefined : found.get(best);
   if (best === undefined || !hit) return null;
-  const scale = (unit * mag) / 1000 / SP_PER_BP;
+  const scale = syncTexScaleFactor(scaleInfo);
   return {
     page: hit.page,
     line: best,
     rects: [...hit.boxes].map((b) => ({
-      x: b.h * scale + xOff / SP_PER_BP,
-      y: (b.v - b.ht) * scale + yOff / SP_PER_BP,
+      x: b.h * scale + scaleInfo.xOff / SP_PER_BP,
+      y: (b.v - b.ht) * scale + scaleInfo.yOff / SP_PER_BP,
       w: b.w * scale,
       h: (b.ht + b.dp) * scale,
     })),

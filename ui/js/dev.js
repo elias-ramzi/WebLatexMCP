@@ -4,7 +4,7 @@
 // dev build), and the page reloads itself once the UI runs the new build. Ported from cc-servers'
 // miniChat; permission cards and questions are answered in the full view (#dev), which is the main chat.
 // Live mode (`--dev --live`): the UI runs from a worktree Claude edits in place; Ship sends it as one PR.
-import { $, h, api, flash, S } from "./dom.js";
+import { $, h, api, flash, S, TOKEN, readSseStream } from "./dom.js";
 import { md } from "./md.js";
 import { uiConfirm } from "./dialogs.js";
 
@@ -14,7 +14,8 @@ const SHIP = "Ship the live changes: one pull request into dev with their tests,
   "entries, merged once its checks pass, then bring the live worktree back to dev.";
 
 const m = { offset: 0, epoch: /** @type {string | null} */ (null), timer: /** @type {any} */ (null),
-  loading: false, /** @type {{ el: HTMLElement, names: string[] } | null} */ steps: null, gen: 0 };
+  loading: false, /** @type {AbortController | null} */ stream: null,
+  /** @type {{ el: HTMLElement, names: string[] } | null} */ steps: null, gen: 0 };
 
 const store = (/** @type {string} */ key, /** @type {any} */ value) => {
   try {
@@ -71,21 +72,16 @@ function intro() {
     "updates the build: the UI restarts on it when no chat is working, and this page reloads.");
 }
 
-async function poll() {
-  if (m.loading || !shown()) return;
-  m.loading = true;
-  const gen = m.gen, log = $("#dev-log");
-  try {
-    const atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
-    const r = await api("GET", "/api/chat?paper=" + encodeURIComponent(DEV) + "&offset=" + m.offset +
-      (m.epoch ? "&epoch=" + m.epoch : ""));
-    if (gen !== m.gen) return;
-    if (r.restart && m.offset > 0) { log.replaceChildren(); m.steps = null; }
-    m.epoch = r.epoch;
-    log.querySelectorAll(".note.intro, .note.bad").forEach((/** @type {Element} */ x) => x.remove());
-    r.items.forEach(add);
-    m.offset = r.next;
-    if (!log.childElementCount) { intro(); if (log.lastElementChild) log.lastElementChild.classList.add("intro"); }
+function applySnapshot(/** @type {any} */ r, /** @type {boolean} */ resetIfChanged = true) {
+  const log = $("#dev-log");
+  const atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
+  if (resetIfChanged && r.restart && m.offset > 0) { log.replaceChildren(); m.steps = null; }
+  if (r.epoch) m.epoch = r.epoch;
+  log.querySelectorAll(".note.intro, .note.bad").forEach((/** @type {Element} */ x) => x.remove());
+  if (Array.isArray(r.items)) r.items.forEach(add);
+  if (typeof r.next === "number") m.offset = r.next;
+  if (!log.childElementCount) { intro(); if (log.lastElementChild) log.lastElementChild.classList.add("intro"); }
+  if (r.status !== undefined) {
     const busy = r.status === "working" || r.status === "starting";
     $("#dev-btn").classList.toggle("busy", busy || r.status === "waiting");
     $("#dev-work").hidden = !busy;
@@ -93,12 +89,61 @@ async function poll() {
     $("#dev-sub").textContent = r.status === "waiting" ? "waiting for you" : busy ? "working" : "";
     log.querySelectorAll(".wait").forEach((/** @type {Element} */ x) => x.remove());
     if (r.status === "waiting" || (r.asks && r.asks.length)) {
-      log.append(h("div", { class: "wait" }, "Claude is waiting for you (a permission or a question): ",
+      log.append(h("div", { class: "wait" }, "Agent is waiting for you (a permission or a question): ",
         h("a", { href: "#dev" }, "answer it in the full view")));
     }
-    if (r.error) note(r.error, "note bad");
-    if (atEnd) log.scrollTop = log.scrollHeight;
-    tick(busy || r.status === "waiting" ? 1200 : 4000);
+  }
+  if (r.error) note(r.error, "note bad");
+  if (atEnd) log.scrollTop = log.scrollHeight;
+  return r.status === "working" || r.status === "starting" || r.status === "waiting";
+}
+
+function stopStream() {
+  if (m.stream) { try { m.stream.abort(); } catch { /* already aborted */ } m.stream = null; }
+}
+
+async function startStream() {
+  stopStream();
+  if (!shown() || typeof ReadableStream === "undefined") return false;
+  const gen = m.gen, ctrl = new AbortController();
+  m.stream = ctrl;
+  /** @type {ReadableStreamDefaultReader<Uint8Array> | null} */
+  let reader = null;
+  try {
+    const url = "/api/chat/stream?paper=" + encodeURIComponent(DEV) + "&offset=" + m.offset +
+      (m.epoch ? "&epoch=" + encodeURIComponent(m.epoch) : "");
+    const res = await fetch(url, { headers: { "X-WLM-Token": TOKEN }, cache: "no-store", signal: ctrl.signal });
+    if (!res.ok || !res.body) return false;
+    reader = res.body.getReader();
+    await readSseStream(
+      reader,
+      (ev, data) => {
+        try {
+          const parsed = JSON.parse(data);
+          if (ev === "snapshot" || ev === "items" || ev === "state") applySnapshot(parsed);
+        } catch { /* ignore malformed SSE event */ }
+      },
+      () => !shown() || gen !== m.gen || ctrl.signal.aborted,
+    );
+    return true;
+  } catch {
+    return false;
+  } finally {
+    if (reader) reader.cancel().catch(() => {});
+    if (m.stream === ctrl) m.stream = null;
+  }
+}
+
+async function poll() {
+  if (m.loading || !shown()) return;
+  m.loading = true;
+  const gen = m.gen, log = $("#dev-log");
+  try {
+    const r = await api("GET", "/api/chat?paper=" + encodeURIComponent(DEV) + "&offset=" + m.offset +
+      (m.epoch ? "&epoch=" + m.epoch : ""));
+    if (gen !== m.gen) return;
+    const active = applySnapshot(r);
+    tick(active ? 1200 : 4000);
   } catch (e) {
     if (gen !== m.gen) return;
     $("#dev-sub").textContent = "";
@@ -114,7 +159,13 @@ async function poll() {
 export function openDev(on) {
   $("#dev-chat").hidden = !on;
   store("open", on);
-  if (on) { poll(); if (!reduced()) $("#dev-input").focus(); } else clearTimeout(m.timer);
+  if (on) {
+    startStream().then((ok) => { if (!ok && shown() && !m.stream) tick(1000); });
+    if (!reduced()) $("#dev-input").focus();
+  } else {
+    clearTimeout(m.timer);
+    stopStream();
+  }
 }
 
 const reduced = () => $("#dev-chat").classList.contains("min");
@@ -156,7 +207,6 @@ async function send(/** @type {string} */ given = "") {
 export function updateDev(st) {
   const d = st && st.dev, b = (d && d.build) || {};
   document.body.classList.toggle("dev-on", !!d);
-  $("#dev-btn").hidden = !d;
   $("#dev").hidden = !d;
   if (!d) { $("#dev-chat").hidden = true; return; }
   const live = d.live, waiting = live ? live.ahead + live.changed : 0;
@@ -177,10 +227,6 @@ export function updateDev(st) {
     : waiting ? "Ship " + liveCount(live) + ": one pull request into dev, merged when its checks pass"
       : "Nothing to ship: the live worktree is at dev";
   $("#dev").classList.toggle("attn", !!d.error || !!d.pending || !!b.problem || !!b.errors);
-  $("#dev-btn").disabled = !d.chat;
-  $("#dev-btn").title = d.chat ? "Ask Claude to change WebLatexMCP: a PR into dev, merged when green; the page reloads"
-    : "The dev chat is off: " + (d.problem || "");
-  $("#dev-btn").classList.toggle("busy", busy);
 }
 
 /** "2 commits and 1 changed file". @param {{ ahead: number, changed: number }} l */
@@ -191,10 +237,14 @@ function liveCount(l) {
 }
 
 export function wireDev() {
-  $("#dev-btn").onclick = () => {
+  const toggleDevChat = () => {
     if (!$("#dev-chat").hidden && reduced()) reduce(false);
     else openDev($("#dev-chat").hidden);
   };
+  $("#dev").onclick = toggleDevChat;
+  $("#dev").addEventListener("keydown", (/** @type {KeyboardEvent} */ e) => {
+    if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggleDevChat(); }
+  });
   $("#dev-min").onclick = (/** @type {Event} */ e) => { e.stopPropagation(); reduce(!reduced()); };
   $(".mini .d-head").addEventListener("click", (/** @type {MouseEvent} */ e) => {
     if (reduced() && !(/** @type {Element} */ (e.target)).closest("button")) reduce(false);

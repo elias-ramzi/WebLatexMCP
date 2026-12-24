@@ -6,7 +6,7 @@
 import { $, h, api, flash, menuInit, menuOpen, menuClose, sideStore, ICONS } from "./dom.js";
 import { isPaneVisible, revealPane, closePane } from "./layout.js";
 import { chatSay } from "./chat.js";
-import { selectionMessage } from "./comments.js";
+import { selectionMessage, openComments } from "./comments.js";
 import { viewerHooks, showInPdf, sourceAt } from "./viewer.js";
 
 const SAVE_AFTER = 900, SAVE_AT_LEAST = 6000, FOLLOW = 2000;  // ms: after the last key, while typing on, looking for changes
@@ -29,9 +29,38 @@ const src = {
   gen: 0,
   jump: 0,
   closedJump: 0,
+  /** @type {any[]} */ comments: [],
+  commentsGen: 0,
   tabKey: "",
 };
-const cx = { running: false, again: false, /** @type {any[]} */ errors: [], timer: /** @type {any} */ (0) };
+/** Hooks wired by other UI modules (chat, references, search). */
+export const sourceHooks = {
+  /** @type {((text: string) => void) | null} */ askAgent: null,
+  /** @type {((key?: string) => void) | null} */ openRefs: null,
+  /** @type {((key: string) => void) | null} */ searchLabel: null,
+};
+const cx = {
+  running: false,
+  again: false,
+  /** @type {any[]} */ errors: [],
+  /** @type {any[]} */ warnings: [],
+  /** @type {string[]} */ missingPackages: [],
+  /** @type {any} */ lastResult: null,
+  warningsOpen: false,
+  timer: /** @type {any} */ (0),
+};
+const WARN_KINDS = [
+  ["undefined-cite", "Missing citations"],
+  ["undefined-ref", "Broken cross-references"],
+  ["overfull", "Lines sticking into margin"],
+  ["underfull", "Sparse line spacing"],
+  ["rerun", "Needs one more update"],
+  ["package", "Template & packages"],
+  ["other", "Other notes"],
+];
+const SAVE_KEY = /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent || "") ? "⌘S" : "Ctrl+S";
+const locLabel = (/** @type {any} */ item) => item.file + ", line " + item.line;
+const escapeRe = (/** @type {string} */ s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 /** CodeMirror, loaded the first time the tab is opened. @type {any} */
 let cm = null;
 /** @type {any} */
@@ -68,10 +97,20 @@ export function showSource(paper) {
   src.jump++;
   src.paper = paper;
   src.files = [];
+  src.comments = [];
+  src.commentsGen++;
   src.tabs = paper ? paperTabs(paper) : null;
   src.cur = null;
   cx.errors = [];
+  cx.warnings = [];
+  cx.missingPackages = [];
+  cx.lastResult = null;
+  cx.warningsOpen = false;
   $("#cx-out").hidden = true;
+  $("#cx-out").style.background = "";
+  const warnBtn = $("#cx-warn-btn");
+  warnBtn.hidden = true;
+  warnBtn.setAttribute("aria-expanded", "false");
   $("#cx-btn").hidden = !paper;
   if (src.ed) src.ed.setState(cm.EditorState.create({ doc: "" }));
   status();
@@ -155,6 +194,7 @@ async function openDefault() {
     // Restore remembered tabs directly. The file list may be capped, so absence from it
     // is not a reason to silently close a tab at the next page load.
     if (tabs.tabs.length) {
+      if (!src.files.length) listFiles().catch(() => {});
       const pick = tabs.active && tabs.tabs.includes(tabs.active) ? tabs.active : tabs.tabs[0];
       await openSource(pick, tabs.active === pick && !tabs.open.has(pick) ? tabs.line : undefined, false);
       return;
@@ -163,7 +203,9 @@ async function openDefault() {
     if (gen !== src.gen || src.cur || tabs !== src.tabs || !inSource()) return;
     const has = (/** @type {string} */ p) => all.some((/** @type {any} */ f) => f.path === p);
     const tex = all.filter((/** @type {any} */ f) => /\.tex$/i.test(f.path)).map((/** @type {any} */ f) => f.path);
-    const pick = has("main.tex") ? "main.tex" : tex.find((/** @type {string} */ p) => !p.includes("/")) || tex[0];
+    const root = viewerHooks.rootFile();
+    const pick = (root && has(root)) ? root
+      : has("main.tex") ? "main.tex" : tex.find((/** @type {string} */ p) => !p.includes("/")) || tex[0];
     if (!pick) { status("This paper has no LaTeX file yet."); return; }
     await openSource(pick, undefined, false);
   } catch (e) { if (gen === src.gen) status(/** @type {Error} */ (e).message); }
@@ -215,6 +257,7 @@ export async function openSource(path, line, focus = true, select = true) {
     remember(f);
     status();
     follow();
+    loadCommentMarkers(paper);
   } catch (e) {
     if (select && gen === src.gen) { status(/** @type {Error} */ (e).message); flash(/** @type {Error} */ (e).message, 8000); }
   }
@@ -229,7 +272,7 @@ async function closeTab(path) {
     const ok = await save(f);
     if (!ok || f.conflict || isDirty(f)) {
       if (tabs === src.tabs && inSource()) await openSource(path);
-      flash("Save or resolve " + path + " before closing its tab.", 6000);
+      flash("Save or resolve changes in " + path + " before closing it.", 6000);
       return;
     }
   }
@@ -371,6 +414,45 @@ async function follow() {
   } finally { following = false; }
 }
 
+/** Last remote rev announced for each dirty tab so the toast fires once per remote change. */
+const dirtyRemoteNoticed = new Map();
+
+/**
+ * Refresh open editor tabs after Interactive Sync lands incoming remote edits:
+ * - Clean tabs silently reload in place (preserving scroll & cursor via `put`).
+ * - Dirty tabs are NEVER overwritten; instead a one-shot notice warns that disk changed.
+ * @param {string} paper
+ */
+export async function syncOpenFiles(paper) {
+  if (!paper || paper !== src.paper || !src.tabs || !cm) return;
+  const open = [...src.tabs.open.values()];
+  for (const f of open) {
+    if (f.saving || f.conflict) continue;
+    const rev = f.rev;
+    try {
+      const r = await api("GET", "/api/file?paper=" + encodeURIComponent(paper) + "&path=" + encodeURIComponent(f.path) + "&rev=" + rev);
+      if (paper !== src.paper || f.rev !== rev) continue;
+      if (r.text === undefined) continue;
+      if (!isDirty(f) && !f.saving) {
+        f.since = cm.ChangeSet.empty(stateOf(f).doc.length);
+        put(f, f.base, r.text);
+        f.base = r.text;
+        f.rev = r.rev;
+        if (f.error) { f.error = ""; status(); }
+        flash("Updated from Overleaf: " + f.path, 2500);
+      } else {
+        const key = paper + ":" + f.path;
+        if (dirtyRemoteNoticed.get(key) !== r.rev) {
+          dirtyRemoteNoticed.set(key, r.rev);
+          flash("Updated on Overleaf: " + f.path + ". Your edits here are safe — review to combine.", 6000);
+        }
+      }
+    } catch {
+      // Transient fetch failure: leave current buffer untouched.
+    }
+  }
+}
+
 // ---- the file tabs
 function renderTabs() {
   const tabs = src.tabs, strip = $("#src-tabs"), paths = tabs?.tabs || [];
@@ -401,7 +483,7 @@ function renderTabs() {
           openSource(next, undefined, false).then(() => focusSourceTab(next));
         }
       } },
-    item.dirty ? h("span", { class: "src-tab-dirty", title: "Unsaved changes" }, "●") : null,
+    item.dirty ? h("span", { class: "src-tab-dirty", title: "Changes pending" }, "●") : null,
     h("span", { class: "src-tab-label" }, item.label)),
     h("button", { type: "button", class: "ghost src-tab-close", title: "Close " + item.path,
       "aria-label": "Close " + item.path, onclick: () => closeTab(item.path) }, "×"))));
@@ -432,23 +514,55 @@ function status(none) {
   $("#src-none").textContent = none || "";
   $("#src-pdf").hidden = !f;
   at.classList.toggle("bad", !!f && !!(f.error || f.conflict));
-  at.textContent = !f ? "" : f.readOnly ? "read-only" : f.conflict ? "not saved" : f.error ? "not saved: " + f.error
-    : f.saving ? "saving…" : isDirty(f) ? "unsaved" : "saved";
+  at.textContent = !f ? "" : f.readOnly ? "View only" : f.conflict ? "Needs your choice" : f.error ? "Couldn't save: " + f.error
+    : f.saving ? "Saving…" : isDirty(f) ? "Changes pending…" : "All changes saved";
   at.title = f ? f.readOnly || f.error : "";
   const note = $("#src-note");
-  if (!f || !f.conflict) { note.hidden = true; note.replaceChildren(); note._for = null; return; }
+  if (!f) { note.hidden = true; note.style.background = ""; note.replaceChildren(); note._for = null; return; }
+  if (!f.conflict) {
+    const fileComments = fileCommentMarkers(f.path);
+    if (!fileComments.length) { note.hidden = true; note.style.background = ""; note.replaceChildren(); note._for = null; return; }
+    const key = "comments:" + f.path + ":" + JSON.stringify(fileComments.map((c) => [c.id, c.line, c.note]));
+    if (note._for === key) return;
+    note._for = key;
+    note.hidden = false;
+    note.style.background = "var(--soft)";
+    const count = fileComments.length;
+    const extra = Math.max(0, count - 10);
+    note.replaceChildren(
+      h("details", { class: "adv-section src-comments-fold" },
+        h("summary", { style: "cursor:pointer;display:flex;align-items:center;gap:8px" },
+          h("span", { style: "flex:1" }, count + " annotation" + (count === 1 ? "" : "s") + " in this file"),
+          h("button", { type: "button", class: "ghost", title: "Jump to the first annotation in the PDF",
+            onclick: (/** @type {Event} */ e) => { e.preventDefault(); e.stopPropagation(); jumpToPdfLine(f.path, fileComments[0].line); } }, "View in PDF")),
+        h("ul", { style: "margin:6px 0 0;padding:0;list-style:none" },
+          ...fileComments.slice(0, 10).map((c) =>
+            h("li", { style: "padding:2px 0;overflow-wrap:anywhere" },
+              h("button", { type: "button", class: "ghost", style: "padding:0 5px;font:.75rem/1.5 var(--ui-font)",
+                onclick: () => goLine(c.line) }, "Line " + c.line),
+              " #" + c.number + " " + c.note.trim(),
+              " ",
+              h("button", { type: "button", class: "ghost", style: "padding:0 5px;font:.75rem/1.5 var(--ui-font)",
+                title: "Open in PDF", onclick: () => jumpToPdfLine(f.path, c.line) }, "View in PDF"))),
+          extra ? h("li", { class: "small", style: "padding:2px 5px;color:var(--muted)" },
+            "+" + extra + " more not shown") : null)));
+    return;
+  }
   if (note._for === f.conflict) return;
   note._for = f.conflict;
   note.hidden = false;
-  const c = f.conflict, more = c.conflictsOmitted ? " (and " + c.conflictsOmitted + " more)" : "";
+  note.style.background = "";
+  const c = f.conflict, more = c.conflictsOmitted
+    ? h("span", { class: "small", style: "color:var(--muted)" }, "+" + c.conflictsOmitted + " more overlapping " + (c.conflictsOmitted === 1 ? "section" : "sections"))
+    : null;
   note.replaceChildren(
-    h("div", {}, "You and Claude (or another program) changed the same lines. Nothing is saved until you choose; the rest of both is kept."),
+    h("div", {}, "You and a co-author (or the assistant) changed the same lines. Nothing is lost — pick which version to keep for each overlap below."),
     ...c.conflict.map((/** @type {any} */ x) => h("div", { class: "src-sides" },
-      h("div", {}, h("b", {}, "Yours"), h("pre", {}, x.mine || "(removed)")),
-      h("div", {}, h("b", {}, "On disk"), h("pre", {}, x.theirs || "(removed)")))),
+      h("div", {}, h("b", {}, "Yours"), h("pre", {}, x.mine || "(deleted)")),
+      h("div", {}, h("b", {}, "Latest version (Overleaf / assistant)"), h("pre", {}, x.theirs || "(deleted)")))),
     h("div", { class: "src-btns" }, more,
       h("button", { type: "button", class: "primary", onclick: () => save(f, "mine") }, "Keep mine"),
-      h("button", { type: "button", onclick: () => save(f, "theirs") }, "Take the one on disk")));
+      h("button", { type: "button", onclick: () => save(f, "theirs") }, "Use their version")));
 }
 
 // ---- Compile: the button over both tabs, Ctrl+S anywhere in the page (and in the PDF)
@@ -459,26 +573,35 @@ export async function compile() {
   cx.running = true;
   clearTimeout(cx.timer);
   b.classList.add("on");
-  b.textContent = "Compiling…";
-  let said = "Compile";
+  b.textContent = "Updating PDF…";
+  let said = "Recompile";
   try {
     if (!(await flushAll())) {
-      flash("Not compiled: a file is not saved yet.", 6000);
+      flash("Couldn't update the PDF — wait for your edits to finish saving.", 6000);
       return;
     }
     const r = await api("POST", "/api/compile", { paper });
     if (paper !== src.paper) return;
-    cx.errors = r.errors;
+    cx.errors = Array.isArray(r.errors) ? r.errors : [];
+    cx.warnings = Array.isArray(r.warningItems) ? r.warningItems : [];
+    cx.missingPackages = Array.isArray(r.missingPackages) ? r.missingPackages : [];
+    cx.lastResult = r;
+    cx.warningsOpen = false;
     results(r);
     diagnose();
     if (r.success) {
-      said = "✓ Compiled";
-      cx.timer = setTimeout(() => { if (!cx.running) b.textContent = "Compile"; }, 2500);
+      said = "✓ PDF up to date";
+      cx.timer = setTimeout(() => { if (!cx.running) b.textContent = "Recompile"; }, 2500);
     }
-    b.title = (r.success ? "Last compile: " + (r.pages ? r.pages + " pages, " : "") + r.warnings + " warnings"
-      + (r.durationSec ? ", " + r.durationSec.toFixed(1) + " s" : "") : "The last compile failed") + " · Ctrl+S";
+    const root = viewerHooks.rootFile();
+    const noteCount = Number.isFinite(r.warnings) ? r.warnings : 0;
+    const dur = r.durationSec ? ", " + r.durationSec.toFixed(1) + " s" : "";
+    b.title = (r.success
+      ? (root ? root + " — " : "") + "Updated " + (r.pages ? r.pages + (r.pages === 1 ? " page" : " pages") : "PDF") +
+        " (" + noteCount + (noteCount === 1 ? " note" : " notes") + dur + ")"
+      : "Couldn't update PDF" + (root ? " (" + root + ")" : "")) + " · " + SAVE_KEY;
   } catch (e) {
-    flash("Compile: " + /** @type {Error} */ (e).message, 10000);
+    flash("Couldn't update PDF: " + /** @type {Error} */ (e).message, 10000);
   } finally {
     cx.running = false;
     b.classList.remove("on");
@@ -487,33 +610,278 @@ export async function compile() {
   }
 }
 
-/** @param {any} r */
-function results(r) {
-  const out = $("#cx-out");
-  out.hidden = r.success && !r.errors.length;
-  if (out.hidden) return;
-  const n = r.errors.length + r.errorsOmitted;
-  out.replaceChildren(
-    h("div", { class: "cx-head" }, h("b", {}, (r.success ? "Compiled, with " : "The compile failed: ") +
-      (n ? n + (n === 1 ? " error" : " errors") : "no PDF, and no error in the log")),
-      h("button", { type: "button", class: "ghost", title: "Ask this paper's Claude to fix them",
-        onclick: () => say("The compile fails. Please find out why and fix it, then compile again.") }, "Ask Claude"),
-      h("button", { type: "button", class: "ghost", "aria-label": "Hide", onclick: () => { out.hidden = true; } }, "✕")),
-    ...(!n && r.hint ? [h("div", { class: "cx-hint" }, r.hint)] : []),
-    h("ul", {}, ...r.errors.slice(0, 20).map((/** @type {any} */ e) => h("li", {},
-      e.file && e.line
-        ? h("button", { type: "button", class: "ghost", onclick: () => openSource(e.file, e.line) }, e.file + ":" + e.line)
-        : null, " " + e.message))));
+/** @param {any} r @returns {string} */
+function buildFixPrompt(r) {
+  const missing = Array.isArray(r.missingPackages) ? r.missingPackages.filter((/** @type {any} */ p) => typeof p === "string" && p) : [];
+  const errs = Array.isArray(r.errors) ? r.errors : [];
+  const warns = Array.isArray(r.warningItems) ? r.warningItems : [];
+  const parts = [];
+  if (!r.success || errs.length) {
+    parts.push("The PDF couldn't update. Please fix the issue and update it again.");
+  } else {
+    parts.push("The PDF updated with a few issues. Please review and fix them, then update the PDF again.");
+  }
+  if (missing.length) parts.push("Missing packages: " + missing.join(", "));
+  if (errs.length) {
+    const shown = errs.slice(0, 5).map((/** @type {any} */ e) => (e.file && e.line ? e.file + ":" + e.line + ": " : "") + e.message);
+    parts.push("Errors:\n- " + shown.join("\n- "));
+  }
+  if (warns.length) {
+    const total = warns.length + (Number.isFinite(r.warningsOmitted) ? r.warningsOmitted : 0);
+    const shown = warns.slice(0, 5).map((/** @type {any} */ w) => (w.file && w.line ? w.file + ":" + w.line + ": " : "") + w.message);
+    parts.push("Warnings (" + total + "):\n- " + shown.join("\n- "));
+  }
+  return parts.join("\n\n");
 }
 
-/** The compile's errors on the lines of the file shown. */
+/** Toggle the compile log/warnings drawer from the header pill button. */
+function toggleDiagPanel() {
+  const r = cx.lastResult;
+  if (!r) return;
+  const out = $("#cx-out"), warnBtn = $("#cx-warn-btn");
+  if (!out.hidden) {
+    out.hidden = true;
+    warnBtn.setAttribute("aria-expanded", "false");
+    return;
+  }
+  cx.warningsOpen = true;
+  results(r, { open: true });
+}
+
+/** @param {any} r @param {{ open?: boolean }} [opts] */
+function results(r, opts) {
+  const out = $("#cx-out");
+  const warnBtn = $("#cx-warn-btn");
+  const errors = Array.isArray(r.errors) ? r.errors : [];
+  const errorsOmitted = Number.isFinite(r.errorsOmitted) ? r.errorsOmitted : 0;
+  const warnings = Array.isArray(r.warningItems) ? r.warningItems : [];
+  const warningsOmitted = Number.isFinite(r.warningsOmitted) ? r.warningsOmitted : 0;
+  const missing = Array.isArray(r.missingPackages) ? r.missingPackages.filter((/** @type {any} */ p) => typeof p === "string" && p) : [];
+  const errCount = errors.length + errorsOmitted;
+  const warnCount = warnings.length + warningsOmitted;
+  const hasErrors = !r.success || errCount > 0;
+  const hasIssues = !r.success || errCount > 0 || warnCount > 0 || missing.length > 0;
+  warnBtn.hidden = !hasIssues;
+  if (!hasIssues) {
+    out.hidden = true;
+    out.style.background = "";
+    warnBtn.setAttribute("aria-expanded", "false");
+    return;
+  }
+  warnBtn.classList.toggle("err", hasErrors || missing.length > 0);
+  warnBtn.textContent = errCount && warnCount
+    ? "✕ " + errCount + " · ⚠ " + warnCount
+    : errCount
+      ? "✕ " + errCount
+      : !r.success
+        ? "Needs fix"
+        : missing.length && warnCount
+          ? missing.length + " missing " + (missing.length === 1 ? "package" : "packages") + " · " + warnCount + (warnCount === 1 ? " issue" : " issues")
+          : missing.length
+            ? missing.length + " missing " + (missing.length === 1 ? "package" : "packages")
+            : warnCount + (warnCount === 1 ? " issue" : " issues");
+  const tipParts = [];
+  if (errCount) tipParts.push(errCount + (errCount === 1 ? " issue" : " issues"));
+  else if (!r.success) tipParts.push("needs fix");
+  if (missing.length) tipParts.push(missing.length + " missing " + (missing.length === 1 ? "package" : "packages"));
+  if (warnCount) tipParts.push(warnCount + (warnCount === 1 ? " note" : " notes"));
+  const tip = tipParts.join(", ") + " — click to view issues";
+  warnBtn.title = tip;
+  warnBtn.setAttribute("aria-label", tip);
+
+  const shouldOpen = opts?.open !== undefined ? opts.open : (hasErrors || missing.length > 0);
+  out.hidden = !shouldOpen;
+  warnBtn.setAttribute("aria-expanded", String(shouldOpen));
+  out.style.background = hasErrors ? "" : "var(--warn-bg)";
+
+  const title = !r.success
+    ? "Couldn't update the PDF" + (errCount
+      ? ": " + errCount + (errCount === 1 ? " issue" : " issues") + " to fix" +
+        (warnCount ? ", " + warnCount + (warnCount === 1 ? " note" : " notes") : "")
+      : " (no details found)")
+    : errCount
+      ? "PDF updated, with " + errCount + (errCount === 1 ? " issue" : " issues") + " to fix" +
+        (warnCount ? ", " + warnCount + (warnCount === 1 ? " note" : " notes") : "")
+      : missing.length
+        ? "PDF updated, with " + missing.length + " missing formatting package" + (missing.length === 1 ? "" : "s") +
+          (warnCount ? ", " + warnCount + (warnCount === 1 ? " note" : " notes") : "")
+        : "PDF updated (" + warnCount + (warnCount === 1 ? " minor note" : " minor notes") + ")";
+
+  /** @type {Map<string, any[]>} */
+  const byKind = new Map();
+  for (const w of warnings) {
+    const k = typeof w.kind === "string" && WARN_KINDS.some(([id]) => id === w.kind) ? w.kind : "other";
+    let list = byKind.get(k);
+    if (!list) { list = []; byKind.set(k, list); }
+    list.push(w);
+  }
+  const summaryParts = WARN_KINDS
+    .filter(([k]) => byKind.has(k))
+    .map(([k, label]) => label + ": " + (byKind.get(k)?.length || 0));
+  if (warningsOmitted > 0) summaryParts.push("+" + warningsOmitted + " more not shown");
+
+  const askFix = () => {
+    const msg = buildFixPrompt(r);
+    if (sourceHooks.askAgent) sourceHooks.askAgent(msg);
+    else say(msg);
+  };
+
+  /** @type {any[]} */
+  const children = [
+    h("div", { class: "cx-head" },
+      h("b", {}, title),
+      warnCount ? h("button", { type: "button", class: "ghost", "aria-expanded": String(cx.warningsOpen),
+        onclick: () => { cx.warningsOpen = !cx.warningsOpen; results(r, { open: true }); } },
+      cx.warningsOpen ? "Hide notes" : "Notes (" + warnCount + ")") : null,
+      h("button", { type: "button", class: "ghost", title: "Ask the assistant to fix these issues",
+        onclick: askFix }, "Ask assistant to fix"),
+      h("button", { type: "button", class: "ghost", "aria-label": "Hide",
+        onclick: () => { out.hidden = true; warnBtn.setAttribute("aria-expanded", "false"); } }, "✕")),
+  ];
+  if (missing.length) {
+    children.push(h("div", { class: "cx-hint", style: "font-weight:600" },
+      "Missing formatting package(s): " + missing.join(", ") + " — ask the assistant to install or swap them."));
+  }
+  if (r.note) children.push(h("div", { class: "cx-hint" }, r.note));
+  if (!errCount && !r.success && r.hint) children.push(h("div", { class: "cx-hint" }, r.hint));
+  if (errors.length) {
+    const moreErr = Math.max(0, errors.length - 20) + errorsOmitted;
+    children.push(h("ul", {},
+      ...errors.slice(0, 20).map((/** @type {any} */ e) => h("li", {},
+        e.file && e.line
+          ? h("button", { type: "button", class: "ghost", onclick: () => openSource(e.file, e.line) }, locLabel(e))
+          : null, " " + e.message)),
+      moreErr ? h("li", { style: "color:var(--muted)" }, "+" + moreErr + " more not shown") : null));
+  }
+  if (warnCount) {
+    if (!cx.warningsOpen) {
+      children.push(h("div", { class: "cx-hint" },
+        h("button", { type: "button", class: "ghost", style: "padding:1px 6px;font-size:.75rem",
+          onclick: () => { cx.warningsOpen = true; results(r, { open: true }); } }, summaryParts.join(" · "))));
+    } else {
+      for (const [k, label] of WARN_KINDS) {
+        const items = byKind.get(k);
+        if (!items || !items.length) continue;
+        children.push(h("div", { class: "cx-hint", style: "font-weight:600;margin-top:6px" }, label + " (" + items.length + ")"));
+        children.push(h("ul", {}, ...items.map((w) => h("li", {},
+          w.file && w.line
+            ? h("button", { type: "button", class: "ghost", style: "color:var(--warn)",
+              onclick: () => openSource(w.file, w.line) }, locLabel(w))
+            : null, " " + w.message))));
+      }
+      if (warningsOmitted > 0) {
+        children.push(h("div", { class: "cx-hint", style: "color:var(--muted)" },
+          "+" + warningsOmitted + " more not shown"));
+      }
+    }
+  }
+  out.replaceChildren(...children);
+}
+
+/** @param {string} path @returns {any[]} */
+function fileCommentMarkers(path) {
+  return src.comments.filter((c) => c.file === path && Number.isInteger(c.line) && c.line > 0);
+}
+
+/** Fetch open PDF comments for a paper and refresh inline markers.
+ *  @param {string | null} [paper] */
+export async function loadCommentMarkers(paper = src.paper) {
+  if (!paper) return [];
+  const gen = ++src.commentsGen;
+  try {
+    const r = await fetch("/p/" + encodeURIComponent(paper) + "/comments", { cache: "no-store" });
+    if (!r.ok || paper !== src.paper || gen !== src.commentsGen) return [];
+    const list = openComments(await r.json());
+    if (paper !== src.paper || gen !== src.commentsGen) return [];
+    src.comments = list;
+    diagnose();
+    status();
+    return list;
+  } catch {
+    return [];
+  }
+}
+
+/** @param {string} path @param {number} line */
+async function jumpToPdfLine(path, line) {
+  const paper = src.paper;
+  if (!paper) return;
+  try {
+    revealPane("pdf");
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    await showInPdf(paper, path, line);
+  } catch (e) { flash(/** @type {Error} */ (e).message, 5000); }
+}
+
+/** The compile's errors, warnings, and open PDF comments on the lines of the file shown. */
 function diagnose() {
   const f = src.cur;
   if (!f || !src.ed) return;
   const doc = src.ed.state.doc;
-  src.ed.dispatch(cm.setDiagnostics(src.ed.state, cx.errors
-    .filter((e) => e.file === f.path && e.line >= 1 && e.line <= doc.lines)
-    .map((e) => ({ from: doc.line(e.line).from, to: doc.line(e.line).to, severity: "error", message: e.message }))));
+  /** @type {any[]} */
+  const items = [];
+  for (const e of cx.errors) {
+    if (e.file === f.path && e.line >= 1 && e.line <= doc.lines) {
+      const ln = doc.line(e.line);
+      items.push({ from: ln.from, to: ln.to, severity: "error", message: e.message });
+    }
+  }
+  for (const w of cx.warnings) {
+    if (w.file === f.path && w.line >= 1 && w.line <= doc.lines) {
+      const ln = doc.line(w.line);
+      const kindEntry = w.kind && w.kind !== "other" ? WARN_KINDS.find(([id]) => id === w.kind) : null;
+      const prefix = kindEntry ? kindEntry[1] + ": " : "";
+      items.push({ from: ln.from, to: ln.to, severity: "warning", message: prefix + w.message });
+    }
+  }
+  for (const c of fileCommentMarkers(f.path)) {
+    if (c.line >= 1 && c.line <= doc.lines) {
+      const ln = doc.line(c.line);
+      items.push({
+        from: ln.from,
+        to: ln.to,
+        severity: "info",
+        message: "PDF comment #" + c.number + ": " + c.note.trim(),
+        actions: [{
+          name: "View in PDF",
+          apply: () => { jumpToPdfLine(f.path, c.line); },
+        }],
+      });
+    }
+  }
+  src.ed.dispatch(cm.setDiagnostics(src.ed.state, items));
+}
+
+/** Insert text at the active editor cursor (replacing selection).
+ *  @param {string} text @returns {boolean} */
+export function insertAtCursor(text) {
+  const f = src.cur, view = src.ed;
+  if (!f || !view || f.readOnly || typeof text !== "string") return false;
+  const sel = view.state.selection.main;
+  view.dispatch({
+    changes: { from: sel.from, to: sel.to, insert: text },
+    selection: { anchor: sel.from + text.length },
+    scrollIntoView: true,
+  });
+  view.focus();
+  return true;
+}
+
+/** The active file's path and current text, or null if none is open.
+ *  @returns {{ path: string, text: string } | null} */
+export function getActiveSource() {
+  const f = src.cur;
+  if (!f) return null;
+  return { path: f.path, text: textOf(f) };
+}
+
+/** Formatted error messages from the last compile.
+ *  @returns {string[]} */
+export function getLastCompileErrors() {
+  return cx.errors.map((e) => {
+    const loc = e.file ? e.file + (e.line ? ":" + e.line : "") + ": " : "";
+    return loc + (e.message || "");
+  });
 }
 
 // ---- to the PDF, and from it
@@ -528,7 +896,55 @@ async function toPdf() {
   } catch (e) { flash(/** @type {Error} */ (e).message, 5000); }
 }
 
-/** Ctrl+click on \input{…}: that file. @param {MouseEvent} e @param {any} view */
+/** Given a regex match ending in `{key1,key2}`, return the key under `at`.
+ *  @param {RegExpMatchArray} m @param {number} at @returns {string} */
+function keyAtOffset(m, at) {
+  const full = m[0], list = m[1];
+  const listStart = (m.index || 0) + full.length - 1 - list.length;
+  const rel = Math.max(0, Math.min(list.length, at - listStart));
+  const parts = list.split(",");
+  let cursor = 0;
+  for (const part of parts) {
+    if (rel <= cursor + part.length) return part.trim();
+    cursor += part.length + 1;
+  }
+  return parts[0].trim();
+}
+
+/** Jump to a citation key in the paper's .bib files, or open References. @param {string} key */
+async function followCite(key) {
+  const paper = src.paper, gen = src.gen;
+  if (!paper || !key) return;
+  if (!src.files.length) {
+    try { await listFiles(); } catch { /* fall through */ }
+    if (paper !== src.paper || gen !== src.gen) return;
+  }
+  const bibs = src.files.filter((f) => /\.bib$/i.test(f.path));
+  const needle = new RegExp("^\\s*@\\w+\\s*\\{\\s*" + escapeRe(key) + "\\s*,", "im");
+  const lineOf = (/** @type {string} */ text, /** @type {RegExpMatchArray} */ hit) =>
+    text.slice(0, hit.index).split(/\r?\n/).length;
+  for (const bib of bibs) {
+    const open = src.tabs?.open.get(bib.path);
+    if (!open) continue;
+    const text = textOf(open);
+    const hit = text.match(needle);
+    if (hit) { await openSource(bib.path, lineOf(text, hit)); return; }
+  }
+  for (const bib of bibs) {
+    if (src.tabs?.open.has(bib.path)) continue;
+    try {
+      const r = await api("GET", "/api/file?paper=" + encodeURIComponent(paper) + "&path=" + encodeURIComponent(bib.path));
+      if (paper !== src.paper || gen !== src.gen) return;
+      const hit = typeof r.text === "string" ? r.text.match(needle) : null;
+      if (hit) { await openSource(bib.path, lineOf(r.text, hit)); return; }
+    } catch { /* try next bib file */ }
+  }
+  if (paper !== src.paper || gen !== src.gen) return;
+  if (sourceHooks.openRefs) sourceHooks.openRefs(key);
+  else flash("Couldn't find citation “" + key + "” in your references.", 3500);
+}
+
+/** Ctrl+click on \input{…}, \cite{…}, or \ref{…}. @param {MouseEvent} e @param {any} view */
 function followInput(e, view) {
   if (!(e.ctrlKey || e.metaKey) || e.button !== 0) return false;
   const pos = view.posAtCoords({ x: e.clientX, y: e.clientY });
@@ -538,9 +954,30 @@ function followInput(e, view) {
     if (at < m.index || at > m.index + m[0].length) continue;
     const name = m[1].trim().replace(/^\.\//, "");
     const hit = src.files.find((f) => f.path === name) || src.files.find((f) => f.path.replace(/\.\w+$/, "") === name);
-    if (!hit) { flash(name + " is not a file of this paper.", 3000); return true; }
+    if (!hit) { flash("Couldn't find “" + name + "” in this paper.", 3000); return true; }
     e.preventDefault();
     openSource(hit.path);
+    return true;
+  }
+  for (const m of line.text.matchAll(/\\(?:cite|citep|citet|parencite|autocite)\*?(?:\s*\[[^\]]*\])*\s*\{([^}]*)\}/g)) {
+    if (at < m.index || at > m.index + m[0].length) continue;
+    const key = keyAtOffset(m, at);
+    if (!key) return false;
+    e.preventDefault();
+    followCite(key);
+    return true;
+  }
+  for (const m of line.text.matchAll(/\\(?:ref|eqref|cref|Cref|autoref|pageref)\*?\s*\{([^}]*)\}/g)) {
+    if (at < m.index || at > m.index + m[0].length) continue;
+    const key = keyAtOffset(m, at);
+    if (!key) return false;
+    e.preventDefault();
+    const needle = new RegExp("\\\\label\\s*\\{\\s*" + escapeRe(key) + "\\s*\\}");
+    for (let i = 1; i <= view.state.doc.lines; i++) {
+      if (needle.test(view.state.doc.line(i).text)) { goLine(i); return true; }
+    }
+    if (sourceHooks.searchLabel) sourceHooks.searchLabel(key);
+    else flash("Couldn't find cross-reference “" + key + "” in this file.", 3000);
     return true;
   }
   return false;
@@ -597,7 +1034,7 @@ function fileMenu() {
     const hits = src.files.filter((f) => want.every((/** @type {string} */ w) => f.path.toLowerCase().includes(w)));
     ul.replaceChildren(...(hits.length ? hits.map((f) => h("button", { type: "button", role: "menuitem",
       class: src.cur && src.cur.path === f.path ? "on" : "", onclick: () => { menuClose(m); openSource(f.path); } },
-      h("span", {}, f.path), f.readOnly ? h("span", { class: "small" }, "read-only") : null))
+      h("span", {}, f.path), f.readOnly ? h("span", { class: "small" }, "View only") : null))
       : [h("div", { class: "small" }, src.files.length ? "No file matches." : "Loading…")]));
   };
   q.value = "";
@@ -642,6 +1079,7 @@ export function wireSource() {
     wasVisible = visible;
   });
   $("#cx-btn").onclick = compile;
+  $("#cx-warn-btn").onclick = toggleDiagPanel;
   $("#src-file").onclick = fileMenu;
   $("#src-pdf").onclick = toPdf;
   menuInit($("#src-menu"));
@@ -668,6 +1106,12 @@ export function wireSource() {
   });
   setInterval(follow, FOLLOW);
   viewerHooks.compile = compile;
+  viewerHooks.rootChanged = (rootFile) => {
+    const b = $("#cx-btn");
+    if (!cx.running) {
+      b.title = rootFile ? "Update PDF for " + rootFile + " (" + SAVE_KEY + ")" : "Update PDF (" + SAVE_KEY + ")";
+    }
+  };
   viewerHooks.source = async (at) => {
     const paper = src.paper, tabs = src.tabs, jump = ++src.jump;
     if (!paper) return;
@@ -678,6 +1122,6 @@ export function wireSource() {
       if (tabs !== src.tabs || jump <= src.closedJump) return;
       if (!src.files.some((f) => f.path === hit.file)) throw new Error(hit.file + " is not a file of this paper");
       await openSource(hit.file, hit.line, true, jump === src.jump);
-    } catch (e) { flash("No source line there: " + /** @type {Error} */ (e).message, 4000); }
+    } catch (e) { flash("No matching source line found: " + /** @type {Error} */ (e).message, 4000); }
   };
 }

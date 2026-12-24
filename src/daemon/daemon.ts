@@ -44,11 +44,11 @@ import {
 import {
   daemonLockPath,
   ensureDaemonDir,
-  readDaemonInfo,
   removeDaemonInfo,
   writeDaemonInfo,
   type DaemonInfo,
 } from './daemonFiles.js';
+import { findDaemon } from '../proxy/discovery.js';
 import {
   HEADER_CONNECTION,
   HEADER_SESSION,
@@ -244,9 +244,12 @@ export async function startDaemon(opts: DaemonOptions): Promise<RunningDaemon> {
   const workspace = config.workspaceRoot;
   await ensureDaemonDir(workspace);
   // A live daemon answers its own /health: refuse at once rather than wait out the lock.
-  const running = await answeringDaemon(workspace);
+  const running = await findDaemon(workspace);
   if (running) {
-    throw new DaemonAlreadyRunningError(workspace, `pid ${running.pid}, port ${running.port}`);
+    throw new DaemonAlreadyRunningError(
+      workspace,
+      `pid ${running.info.pid}, port ${running.info.port}`,
+    );
   }
 
   let release!: () => void;
@@ -709,7 +712,9 @@ async function serve(
     }
     res.writeHead(200, { 'content-type': 'text/plain', 'cache-control': 'no-store' });
     res.flushHeaders();
-    const keepAlive = setInterval(() => res.write('\n'), holdKeepAliveMs);
+    const keepAlive = setInterval(() => {
+      if (!res.writableEnded && !res.destroyed) res.write('\n');
+    }, holdKeepAliveMs);
     keepAlive.unref?.();
     res.on('close', () => {
       clearInterval(keepAlive);
@@ -735,9 +740,12 @@ async function serve(
       return sendRpcError(res, 400, 'Bad request: no valid session id, and not an initialize.');
     }
     const key = connectionKey(req, connection);
-    const s = connections.get(key) ?? (await connecting.get(key));
-    if (s && !owns(req, s)) return sendRpcError(res, 404, 'Session not found.', -32001);
     connectionSessionIds.delete(key);
+    const pending = connecting.get(key);
+    const s = connections.get(key) ?? (pending ? await pending : undefined);
+    if (s && !owns(req, s)) return sendRpcError(res, 404, 'Session not found.', -32001);
+    // A concurrent openModern may have populated connectionSessionIds while we awaited it.
+    if (pending) connectionSessionIds.delete(key);
     res.writeHead(200).end();
     // Not awaited: the answer must not wait for a compile to drain.
     if (s) void closeSession(s, 'ended by the client');
@@ -875,6 +883,67 @@ async function serve(
   };
 
   /**
+   * Admit a new session: enforce the local and per-device limits, parse per-connection headers,
+   * and record a replacement request when asked. Returns `undefined` when refused (already answered).
+   */
+  const admitSession = (
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+  ): ReturnType<typeof parseSessionHeaders> | undefined => {
+    if (sessionLimitRefusal(req, res)) return undefined;
+    let settings: ReturnType<typeof parseSessionHeaders>;
+    try {
+      // Distinct: Node joins a repeated custom header into one "a, b" string.
+      settings = parseSessionHeaders(req.headersDistinct, env);
+    } catch (err) {
+      if (err instanceof SessionHeaderError) {
+        sendRpcError(res, 400, err.message);
+        return undefined;
+      }
+      throw err;
+    }
+    if (settings.replaceWhenIdle && !replaceRequested) {
+      replaceRequested = true;
+      log('a newer build asked to replace this daemon; it stops once its last session closes');
+      for (const open of openSessions()) open.scope.ctx.config.restartPending = true;
+    }
+    return settings;
+  };
+
+  /** Load per-session guides and create a configured `SessionScope` for `sessionId`. */
+  const createConfiguredScope = async (
+    req: http.IncomingMessage,
+    settings: ReturnType<typeof parseSessionHeaders>,
+    sessionId: string,
+  ): Promise<{
+    guides: Awaited<ReturnType<typeof loadSessionGuides>>;
+    scope: SessionScope;
+  }> => {
+    const requested = settings.requestedSessionId;
+    const guides = await loadSessionGuides(env, config.extraWritingGuidePath);
+    const scope = createSessionContext(shared, {
+      sessionId,
+      ...(settings.defaultProject !== undefined
+        ? { defaultProject: settings.defaultProject, defaultProjectExplicit: true }
+        : {}),
+      ...(settings.credentialOverlay ? { credentialOverlay: settings.credentialOverlay } : {}),
+      ...(settings.companion === true ? { companion: true } : {}),
+    });
+    attachChat(req, scope, sessionId);
+    // The scope's config is its own copy: what this session was built with.
+    Object.assign(scope.ctx.config, {
+      extraWritingGuideLoaded: guides.extraWritingGuideLoaded,
+      ...(requested !== undefined && requested !== sessionId
+        ? { sessionIdRequested: requested }
+        : {}),
+      ...(settings.ignoredEnv.length > 0 ? { ignoredClientEnv: settings.ignoredEnv } : {}),
+      ...(replaceRequested ? { restartPending: true } : {}),
+      ...(settings.approvals !== undefined ? { approvals: settings.approvals } : {}),
+    });
+    return { guides, scope };
+  };
+
+  /**
    * Open the 2026 session of `connection`, as `openSession` does a 2025 one: the same headers,
    * the same scope, the same guides. It is served by `createMcpHandler`, which builds a server per
    * request from one factory — one handler per output shape, since the client (and with it whether
@@ -886,23 +955,9 @@ async function serve(
     res: http.ServerResponse,
     connection: string,
   ): Promise<Session | undefined> => {
-    if (sessionLimitRefusal(req, res)) return undefined;
-    let settings: ReturnType<typeof parseSessionHeaders>;
-    try {
-      settings = parseSessionHeaders(req.headersDistinct, env);
-    } catch (err) {
-      if (err instanceof SessionHeaderError) {
-        sendRpcError(res, 400, err.message);
-        return undefined;
-      }
-      throw err;
-    }
+    const settings = admitSession(req, res);
+    if (!settings) return undefined;
     const requested = settings.requestedSessionId;
-    if (settings.replaceWhenIdle && !replaceRequested) {
-      replaceRequested = true;
-      log('a newer build asked to replace this daemon; it stops once its last session closes');
-      for (const open of openSessions()) open.scope.ctx.config.restartPending = true;
-    }
     const { sessionId, reservation } = assignId(settings, connectionSessionIds.get(connection));
     reserveSession(req, reservation);
     clearTimeout(idleExitTimer);
@@ -910,30 +965,16 @@ async function serve(
     const settled = new Promise<void>((r) => (done = r));
     opening.add(settled);
     try {
-      const guides = await loadSessionGuides(env, config.extraWritingGuidePath);
-      const scope = createSessionContext(shared, {
-        sessionId,
-        ...(settings.defaultProject !== undefined
-          ? { defaultProject: settings.defaultProject, defaultProjectExplicit: true }
-          : {}),
-        ...(settings.credentialOverlay ? { credentialOverlay: settings.credentialOverlay } : {}),
-        ...(settings.companion === true ? { companion: true } : {}),
-      });
-      attachChat(req, scope, sessionId);
-      Object.assign(scope.ctx.config, {
-        extraWritingGuideLoaded: guides.extraWritingGuideLoaded,
-        ...(requested !== undefined && requested !== sessionId
-          ? { sessionIdRequested: requested }
-          : {}),
-        ...(settings.ignoredEnv.length > 0 ? { ignoredClientEnv: settings.ignoredEnv } : {}),
-        ...(replaceRequested ? { restartPending: true } : {}),
-        ...(settings.approvals !== undefined ? { approvals: settings.approvals } : {}),
-      });
+      const { guides, scope } = await createConfiguredScope(req, settings, sessionId);
       const handlers = new Map<boolean, ReturnType<typeof toNodeHandler>>();
       const mcpHandlers: Array<ReturnType<typeof createMcpHandler>> = [];
       const handlerFor = (strip: boolean): ReturnType<typeof toNodeHandler> => {
         let node = handlers.get(strip);
         if (!node) {
+          // Intentionally construct a fresh `McpServer` per request (no pooling):
+          // `@modelcontextprotocol/server` v2's `createMcpHandler` calls `assertNotServing`, writes
+          // per-request protocol version / modern-only handlers / client identity from the envelope,
+          // replaces `server.onclose`, and closes the instance after the exchange.
           const mcp = createMcpHandler(
             () =>
               createServer(
@@ -1009,21 +1050,9 @@ async function serve(
     res: http.ServerResponse,
     body: unknown,
   ): Promise<void> => {
-    if (sessionLimitRefusal(req, res)) return;
-    let settings: ReturnType<typeof parseSessionHeaders>;
-    try {
-      // Distinct: Node joins a repeated custom header into one "a, b" string.
-      settings = parseSessionHeaders(req.headersDistinct, env);
-    } catch (err) {
-      if (err instanceof SessionHeaderError) return sendRpcError(res, 400, err.message);
-      throw err;
-    }
+    const settings = admitSession(req, res);
+    if (!settings) return;
     const requested = settings.requestedSessionId;
-    if (settings.replaceWhenIdle && !replaceRequested) {
-      replaceRequested = true;
-      log('a newer build asked to replace this daemon; it stops once its last session closes');
-      for (const open of openSessions()) open.scope.ctx.config.restartPending = true;
-    }
     const { sessionId, reservation } = assignId(settings);
     reserveSession(req, reservation);
     clearTimeout(idleExitTimer);
@@ -1031,26 +1060,7 @@ async function serve(
     const settled = new Promise<void>((r) => (done = r));
     opening.add(settled);
     try {
-      const guides = await loadSessionGuides(env, config.extraWritingGuidePath);
-      const scope = createSessionContext(shared, {
-        sessionId,
-        ...(settings.defaultProject !== undefined
-          ? { defaultProject: settings.defaultProject, defaultProjectExplicit: true }
-          : {}),
-        ...(settings.credentialOverlay ? { credentialOverlay: settings.credentialOverlay } : {}),
-        ...(settings.companion === true ? { companion: true } : {}),
-      });
-      attachChat(req, scope, sessionId);
-      // The scope's config is its own copy: what this session was built with.
-      Object.assign(scope.ctx.config, {
-        extraWritingGuideLoaded: guides.extraWritingGuideLoaded,
-        ...(requested !== undefined && requested !== sessionId
-          ? { sessionIdRequested: requested }
-          : {}),
-        ...(settings.ignoredEnv.length > 0 ? { ignoredClientEnv: settings.ignoredEnv } : {}),
-        ...(replaceRequested ? { restartPending: true } : {}),
-        ...(settings.approvals !== undefined ? { approvals: settings.approvals } : {}),
-      });
+      const { guides, scope } = await createConfiguredScope(req, settings, sessionId);
       // Built for the client the `initialize` names: no `outputSchema` for one that chokes on it
       // (src/lib/outputSchemaCompat.ts).
       const server = createServer(
@@ -1099,8 +1109,13 @@ async function serve(
         await scope.close();
         return sendRpcError(res, 401, 'This phone is not paired with this daemon.');
       }
-      await server.connect(transport);
-      await transport.handleRequest(req, res, body);
+      try {
+        await server.connect(transport);
+        await transport.handleRequest(req, res, body);
+      } catch (err) {
+        await closeSession(s, 'initialize failed');
+        throw err;
+      }
       if (!deviceIsPaired(req)) {
         // Revocation may have happened while the initialize was in flight, before the session
         // reached the routing map and was visible to removeRemoteDevice.
@@ -1124,17 +1139,22 @@ async function serve(
     stopping ??= (async () => {
       clearTimeout(idleExitTimer);
       log(`stopping (${reason})`);
-      setTimeout(passStopDeadline, STOP_DRAIN_MS).unref?.();
-      // Stop new remote work and break its active streams before draining the sessions they own.
-      await remote?.close().catch(() => {});
-      remote = undefined;
-      remoteControl = undefined;
-      // An initialize under way finishes (and, seeing `stopping`, closes itself) before the rest.
-      await Promise.all([...opening]);
-      await Promise.all(openSessions().map((s) => closeSession(s, 'server stopping')));
-      // A DELETE/revocation may already have removed a session from the maps while its writes
-      // drain. It is no longer in openSessions(), but the lock must not be released before it ends.
-      await Promise.all([...closingSessions]);
+      const deadlineTimer = setTimeout(passStopDeadline, STOP_DRAIN_MS);
+      deadlineTimer.unref?.();
+      try {
+        // Stop new remote work and break its active streams before draining the sessions they own.
+        await remote?.close().catch(() => {});
+        remote = undefined;
+        remoteControl = undefined;
+        // An initialize under way finishes (and, seeing `stopping`, closes itself) before the rest.
+        await Promise.all([...opening]);
+        await Promise.all(openSessions().map((s) => closeSession(s, 'server stopping')));
+        // A DELETE/revocation may already have removed a session from the maps while its writes
+        // drain. It is no longer in openSessions(), but the lock must not be released before it ends.
+        await Promise.all([...closingSessions]);
+      } finally {
+        clearTimeout(deadlineTimer);
+      }
       await new Promise<void>((r) => {
         httpServer.close(() => r());
         httpServer.closeAllConnections();
@@ -1265,29 +1285,4 @@ function sendRpcError(
   code = -32000,
 ): void {
   sendJson(res, status, { jsonrpc: '2.0', error: { code, message }, id: null });
-}
-
-/**
- * The daemon `daemon.json` names, when it answers `/health` with the token there: a live daemon.
- * Anything else (no file, a dead pid, no answer, a wrong answer) is `undefined`.
- */
-async function answeringDaemon(workspaceRoot: string): Promise<DaemonInfo | undefined> {
-  const info = await readDaemonInfo(workspaceRoot);
-  if (!info) return undefined;
-  try {
-    process.kill(info.pid, 0);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== 'EPERM') return undefined;
-  }
-  try {
-    const res = await fetch(`http://127.0.0.1:${info.port}/health`, {
-      headers: { authorization: `Bearer ${info.token}` },
-      signal: AbortSignal.timeout(2000),
-    });
-    if (!res.ok) return undefined;
-    const body = (await res.json()) as { processNonce?: unknown };
-    return body.processNonce === info.processNonce ? info : undefined;
-  } catch {
-    return undefined;
-  }
 }

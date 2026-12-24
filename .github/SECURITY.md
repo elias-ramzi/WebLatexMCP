@@ -1,8 +1,9 @@
 # Security Policy
 
-`WebLatexMCP` runs locally over stdio and handles git credentials for the remotes you
-configure (Overleaf, GitHub, GitLab, or any git host). This document explains how it treats
-secrets and how to report a vulnerability.
+`WebLatexMCP` runs locally over stdio, a shared loopback HTTP daemon (`127.0.0.1` with a bearer
+token), and the optional local Web UI (with opt-in `--remote` HTTPS pairing for the iPhone app). It
+handles git credentials for the remotes you configure (Overleaf, GitHub, GitLab, or any git host).
+This document explains how it treats secrets and how to report a vulnerability.
 
 ## Reporting a vulnerability
 
@@ -46,4 +47,4 @@ URLs before posting them in a public issue.
 
 ## Supported versions
 
-This project is pre-1.0. Security fixes are applied to the latest release on `main`.
+Security fixes are applied to the latest release on `main`.

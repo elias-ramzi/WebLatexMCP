@@ -377,6 +377,16 @@ describe('migrateWorkspace', () => {
       await expectRefusal(from, to, /"fresh" cannot take that name/);
     });
 
+    it('does not treat null or array registry entries as git projects', async () => {
+      const from = await legacyWorkspace();
+      await writeJson(registryPath(from), { badnull: null, badarr: [] });
+      const to = await tempDir('wlm-mig-to-');
+      await mkdir(path.join(to, 'badnull'), { recursive: true });
+      await mkdir(path.join(to, 'badarr'), { recursive: true });
+      const report = await migrateWorkspace({ from, to });
+      expect(report.registered.sort()).toEqual(['badarr', 'badnull']);
+    });
+
     it('when the new workspace already has a directory of that name', async () => {
       const from = await legacyWorkspace();
       const to = await tempDir('wlm-mig-to-');

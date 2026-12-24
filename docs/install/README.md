@@ -5,7 +5,7 @@ The [README](../../README.md#install) has quick setup for Claude Code and Claude
 In a hurry, start at one of these:
 
 - 🖥️ [**Web UI**](../ui.md) — run `npx web-latex-mcp ui` for the 3-pane workspace (Chat + Live PDF +
-  LaTeX editor) with built-in skills for Claude, Gemini, Mistral, and Codex.
+  LaTeX editor) with built-in skills for Antigravity, Mistral Vibe, Codex, and Claude.
 - 🧩 [**Claude Desktop Extension (`.mcpb`)**](desktop-extension.md) — download `web-latex-mcp.mcpb`,
   drag it into Claude Desktop, and run `npx -y web-latex-mcp setup claude-desktop` to export the
   bundled skills as upload-ready `.zip` files.

@@ -13,7 +13,7 @@ A [reveal.js](https://revealjs.com) deck giving a high-level overview of WebLate
 Open `index.html` in a browser, or serve the folder (some browsers restrict `file://` pages):
 
 ```bash
-npx --yes serve slides
+npx --yes serve docs/slides
 ```
 
 Press **S** for speaker notes, **F** for full screen, **O** for the overview.
@@ -21,7 +21,7 @@ Press **S** for speaker notes, **F** for full screen, **O** for the overview.
 ## Export to PDF
 
 ```bash
-npm run slides:pdf                  # → slides/WebLatexMCP.pdf
+npm run slides:pdf                  # → docs/slides/WebLatexMCP.pdf
 npm run slides:pdf -- out/deck.pdf  # or a path of your choice
 ```
 

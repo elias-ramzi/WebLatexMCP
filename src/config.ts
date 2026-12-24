@@ -209,7 +209,7 @@ function parseCompilerChoice(raw: string | undefined): {
 }
 
 /**
- * Select the reference-lookup backend (DBLP / Crossref / OpenAlex) from
+ * Select the reference-lookup backend (Crossref / OpenAlex) from
  * `WEB_LATEX_MCP_REFERENCE_SOURCE` — and say whether that was a *choice*, nothing at all, or a
  * value this server cannot use.
  *
@@ -217,7 +217,7 @@ function parseCompilerChoice(raw: string | undefined): {
  * not transfer here. Note the difference is NOT that throwing is better scoped there — it is
  * not: `parseCompilerChoice` throws inside `loadConfig` too, so it costs every tool exactly the
  * same way. The difference is what is left afterwards. A LaTeX server that cannot compile has
- * little to offer; one that cannot search DBLP still has twenty-odd working tools. This setting
+ * little to offer; one that cannot search Crossref still has twenty-odd working tools. This setting
  * is scoped to `search_references` and nothing else, so throwing costs a user every tool in the
  * server — `read_file`, `compile`, `commit`, `push` — because `loadConfig` runs before the
  * transport exists and the process exits, which most MCP clients surface only as "MCP server
@@ -225,7 +225,7 @@ function parseCompilerChoice(raw: string | undefined): {
  * setting of comparable blast radius; this one takes it too.
  *
  * **But the alternative is not a silent fallback**, and that is the half a later "fix" will want
- * to take. Quietly reverting to the unpinned DBLP→Crossref→OpenAlex order would break "an
+ * to take. Quietly reverting to the unpinned Crossref→OpenAlex order would break "an
  * assertion, never an inference" outright: the user named a bibliography, and answering from a
  * *different* one is a different claim, not a degraded version of the same one. So the rejected
  * value is REMEMBERED and returned as `invalid`, `explicit` stays false (a rejected value is
@@ -243,7 +243,7 @@ function parseCompilerChoice(raw: string | undefined): {
  * One deliberate difference from `parseCompilerChoice`, worth not "fixing" later: an unset value
  * here returns `source: undefined`, never a default id. `parseCompilerChoice` can default to
  * `latexmk` because the *tool* substitutes a missing backend; here the *resolver* is what owns
- * fallback order across three backends (trying each in turn, e.g. on a DBLP anti-bot block), so
+ * fallback order across backends (trying each in turn when one cannot be reached), so
  * config must stay silent about which one wins rather than naming a winner the resolver would
  * then have to un-name.
  */
@@ -665,12 +665,12 @@ export function parseSessionId(raw: string | undefined): string {
   const value = raw?.trim();
   if (raw === undefined || !value) return `session-${randomBytes(4).toString('hex')}`;
   const safe = value.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^[-.]+|[-.]+$/g, '');
-  if (!safe) {
+  const id = safe.slice(0, 64).replace(/[-.]+$/g, '');
+  if (!id) {
     throw new Error(
       `WEB_LATEX_MCP_SESSION ${quoteId(raw)} has no usable characters; use letters, digits, ".", "_" or "-".`,
     );
   }
-  const id = safe.slice(0, 64);
   // Judged on the id actually used, case-folded: on a case-insensitive disk `Shelves/` IS
   // `shelves/`, and refusing on every platform keeps a config portable between them.
   if (RESERVED_SESSION_IDS.includes(id.toLowerCase())) {
@@ -697,6 +697,7 @@ const RESERVED_SESSION_IDS: readonly string[] = [
   'rewrite-mode.json',
   'compile-defaults.json',
   'citation-profile.json',
+  'sync-mode.json',
 ];
 
 /** Parse the default viewer target from env; undefined (the default) means the OS browser. */
@@ -733,7 +734,7 @@ function parseViewerPort(raw: string | undefined): number | undefined {
   const value = raw?.trim();
   if (!value) return undefined;
   const port = Number(value);
-  if (!Number.isInteger(port) || port < 0 || port > 65535) {
+  if (!/^[0-9]+$/.test(value) || !Number.isInteger(port) || port < 0 || port > 65535) {
     throw new Error(
       `WEB_LATEX_MCP_VIEWER_PORT ${quoteEnvValue(raw ?? '')} is invalid; expected a port 0-65535.`,
     );

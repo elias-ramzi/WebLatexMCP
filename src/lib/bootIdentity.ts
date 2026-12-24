@@ -220,3 +220,29 @@ export function withinLegacyPidGrace(
   }
   return Number.isFinite(ageMs) && ageMs < graceMs;
 }
+
+/**
+ * Whether `pid` is a live process. Meaningful only on this machine (one host, one pid namespace).
+ * EPERM means the process exists but belongs to another user — still alive.
+ */
+export function pidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+/**
+ * `currentBootStamp()`, degraded to `undefined` on failure instead of throwing (libuv returns an
+ * error when `/proc/uptime` and `CLOCK_BOOTTIME` are unavailable in some containers).
+ */
+export function readBootStamp(): string | undefined {
+  try {
+    return currentBootStamp();
+  } catch {
+    return undefined;
+  }
+}

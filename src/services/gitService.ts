@@ -675,10 +675,13 @@ export async function linkedAncestor(dir: string, rel: string): Promise<string |
     try {
       const st = await lstat(path.join(dir, ...segments.slice(0, i)));
       if (st.isSymbolicLink()) return prefix;
-    } catch {
-      // Ancestor does not exist — nothing below it can be a link either. (An unreadable one
-      // ends the walk too; the `writeFile` that follows fails on it just the same.)
-      return null;
+    } catch (err) {
+      // Ancestor does not exist (or an earlier component is not a directory) — nothing below it
+      // can be a link either. Any other error fails closed so callers do not treat an unjudged
+      // ancestor as safe.
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') return null;
+      throw err;
     }
   }
   return null;
@@ -919,16 +922,7 @@ export class GitService {
       throw new NothingToCommitError();
     }
     // Identity is supplied per-invocation with -c, so we never mutate the repo config.
-    const args = [
-      '-c',
-      `user.name=${this.identity.name}`,
-      '-c',
-      `user.email=${this.identity.email}`,
-      'commit',
-      '-m',
-      opts.message,
-    ];
-    if (opts.allowEmpty) args.push('--allow-empty');
+    const args = this.commitArgs(opts.message, opts.allowEmpty);
     if (onlyPaths === null) {
       await git.raw(args);
     } else {
@@ -1056,10 +1050,15 @@ export class GitService {
     // Gated on the repository being case-insensitive, not on `canonical`: on an unborn HEAD
     // (nothing tracked yet) there is no listing to resolve through, but two new spellings that
     // fold together are still one file on that filesystem and must still be refused.
+    const normalizeRel = (raw: string): string => {
+      const norm = path.posix.normalize(toPosix(raw));
+      return norm.startsWith('./') ? norm.slice(2) : norm;
+    };
+
     if (insensitive) {
       const bySpelling = new Map<string, string>();
       for (const file of opts.files) {
-        const posixPath = toPosix(file.path);
+        const posixPath = normalizeRel(file.path);
         const rel = canonical ? canonical.resolve(posixPath) : posixPath;
         const key = foldCase(rel);
         const other = bySpelling.get(key);
@@ -1071,13 +1070,13 @@ export class GitService {
           // once and settles both records (`settle` folds case here like every other by-name
           // comparison) — and still refuses if a live peer has recorded edits to it.
           const message = canonical?.has(rel)
-            ? `"${other}" and "${posixPath}" are two spellings of one file ("${rel}") on this ` +
+            ? `${quoteId(other)} and ${quoteId(posixPath)} are two spellings of one file (${quoteId(rel)}) on this ` +
               'case-insensitive repository, and this session recorded an edit under each — ' +
               'committing both would silently keep only one. Both names are the same file on ' +
               `disk, which already holds both edits: commit it with scope "paths" and paths ` +
-              `["${rel}"], which stages it once and settles both records. Do not discard either ` +
+              `[${quoteId(rel)}], which stages it once and settles both records. Do not discard either ` +
               'spelling — that restores the one file for every session, both edits included.'
-            : `"${other}" and "${posixPath}" are two spellings of one new file on this ` +
+            : `${quoteId(other)} and ${quoteId(posixPath)} are two spellings of one new file on this ` +
               'case-insensitive repository — neither is tracked yet, and committing both would ' +
               'create two tree entries for what this filesystem treats as one file. Commit it ' +
               'with scope "paths", naming the file as it is spelled on disk: that stages it ' +
@@ -1093,15 +1092,28 @@ export class GitService {
     // `update-index`, the same way the two-spellings check above runs before touching the index:
     // refusing from inside the staging loop left every earlier file of this call staged, and
     // `scope: "all"` commits the index as it stands, so those blobs would ride into it.
-    const plan: Array<{ rel: string; content: string | Buffer | null; mode: string }> = [];
+    const modePaths = opts.files
+      .filter((f) => f.content !== null)
+      .map((f) => {
+        const posixPath = normalizeRel(f.path);
+        return canonical ? canonical.resolve(posixPath) : posixPath;
+      });
+    const modes = await this.indexModes(git, modePaths);
+
+    // Deduplicate keeping last entry per normalized path so later writes/deletes win even after
+    // hashing writes ahead of staging removals.
+    const planByRel = new Map<
+      string,
+      { rel: string; content: string | Buffer | null; mode: string }
+    >();
     for (const file of opts.files) {
-      const posixPath = toPosix(file.path);
+      const posixPath = normalizeRel(file.path);
       const rel = canonical ? canonical.resolve(posixPath) : posixPath;
       if (file.content === null) {
-        plan.push({ rel, content: null, mode: '' });
+        planByRel.set(rel, { rel, content: null, mode: '' });
         continue;
       }
-      let mode = (await this.indexMode(git, rel)) ?? '100644';
+      let mode = modes.get(rel) ?? '100644';
       // The index mode reflects HEAD (the index was just reset above), not the working tree, so
       // a session that `delete_file`d a link and then `write_file`d a regular file over the same
       // name still finds 120000 here. Judge the working tree before refusing: if the path is
@@ -1120,42 +1132,64 @@ export class GitService {
           .catch((err: NodeJS.ErrnoException) => err.code !== 'ENOENT');
         if (stillLinked) {
           throw new Error(
-            `"${rel}" is still a symbolic link in the index and the working tree; a content ` +
+            `${quoteId(rel)} is still a symbolic link in the index and the working tree; a content ` +
               `commit cannot replace a link with file content. Delete the link first ` +
               `(delete_file), or commit the working tree with scope "all".`,
           );
         }
         mode = '100644';
       }
-      plan.push({ rel, content: file.content, mode });
+      planByRel.set(rel, { rel, content: file.content, mode });
     }
-    for (const { rel, content, mode } of plan) {
-      if (content === null) {
-        await git.raw(['update-index', '--force-remove', '--', rel]);
-        continue;
+    const plan = [...planByRel.values()];
+    const writes = plan.filter(
+      (p): p is { rel: string; content: string | Buffer; mode: string } => p.content !== null,
+    );
+    // Hash all writes BEFORE touching the index (draining every batch via allSettled so no
+    // child `git hash-object -w` survives unawaited after a rejection).
+    const HASH_CONCURRENCY = 8;
+    const hashed: Array<{ rel: string; mode: string; sha: string }> = [];
+    for (let i = 0; i < writes.length; i += HASH_CONCURRENCY) {
+      const batch = writes.slice(i, i + HASH_CONCURRENCY);
+      const results = await Promise.allSettled(
+        batch.map((w) => this.hashObject(dir, w.rel, w.content)),
+      );
+      const failed = results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+      if (failed) throw failed.reason;
+      for (let j = 0; j < batch.length; j++) {
+        hashed.push({
+          rel: batch[j]!.rel,
+          mode: batch[j]!.mode,
+          sha: (results[j] as PromiseFulfilledResult<string>).value,
+        });
       }
-      const sha = await this.hashObject(dir, rel, content);
+    }
+    const removals = plan.filter((p) => p.content === null).map((p) => p.rel);
+    for (const chunk of chunkPathspecs(removals)) {
+      await git.raw(['--literal-pathspecs', 'update-index', '--force-remove', '--', ...chunk]);
+    }
+    for (const { rel, mode, sha } of hashed) {
       await git.raw(['update-index', '--add', '--cacheinfo', `${mode},${sha},${rel}`]);
     }
 
-    const staged = (await git.diff(['--cached', '--no-renames', '--name-only']))
-      .split('\n')
+    const staged = (
+      await git.raw([
+        '-c',
+        'core.quotePath=false',
+        'diff',
+        '--cached',
+        '--no-renames',
+        '--name-only',
+        '-z',
+      ])
+    )
+      .split('\0')
       .filter(Boolean);
     if (staged.length === 0 && !opts.allowEmpty) {
       throw new NothingToCommitError();
     }
     const files = await this.numstat(git, ['--cached']);
-    const args = [
-      '-c',
-      `user.name=${this.identity.name}`,
-      '-c',
-      `user.email=${this.identity.email}`,
-      'commit',
-      '-m',
-      opts.message,
-    ];
-    if (opts.allowEmpty) args.push('--allow-empty');
-    await git.raw(args);
+    await git.raw(this.commitArgs(opts.message, opts.allowEmpty));
     const sha = (await git.revparse(['HEAD'])).trim();
     return { committed: true, sha, filesChanged: staged.length, files };
   }
@@ -1242,17 +1276,18 @@ export class GitService {
    * see {@link caseInsensitive}'s doc comment for what that does and does not track.
    */
   async isCaseInsensitive(dir: string): Promise<boolean> {
-    let cached = this.caseInsensitive.get(dir);
+    const resolved = path.resolve(dir);
+    let cached = this.caseInsensitive.get(resolved);
     if (!cached) {
       cached = (async () => {
         const ignorecase = await execCapture('git', ['config', '--type=bool', 'core.ignorecase'], {
-          cwd: dir,
+          cwd: resolved,
         });
         return ignorecase.code === 0 && ignorecase.stdout.trim() === 'true';
       })();
-      this.caseInsensitive.set(dir, cached);
+      this.caseInsensitive.set(resolved, cached);
       // A spawn failure is not an answer: forget it so the next call asks again.
-      cached.catch(() => this.caseInsensitive.delete(dir));
+      cached.catch(() => this.caseInsensitive.delete(resolved));
     }
     return cached;
   }
@@ -1345,10 +1380,11 @@ export class GitService {
     // `ShadowStore` asks once per entry per `status`, so the whole-tree listing is memoised by
     // the tree it describes: one `rev-parse` (a line of output) per call, the listing only when
     // the ref moved. One entry per dir — the ref this is asked about is HEAD in practice.
+    const resolved = path.resolve(dir);
     const sha = await this.revParseOrNull(git, `${ref}^{tree}`);
     if (sha === null) return rel;
-    const key = `${dir}\0${sha}`;
-    let names = this.canonicalByTree.get(dir);
+    const key = `${resolved}\0${sha}`;
+    let names = this.canonicalByTree.get(resolved);
     if (!names || names.key !== key) {
       let listing: string[];
       try {
@@ -1359,7 +1395,7 @@ export class GitService {
         return rel;
       }
       names = { key, names: canonicalNames(listing) };
-      this.canonicalByTree.set(dir, names);
+      this.canonicalByTree.set(resolved, names);
     }
     return names.names.resolve(rel);
   }
@@ -1522,7 +1558,11 @@ export class GitService {
         links.add(rel);
         continue;
       }
-      if ((await linkedAncestor(dir, rel)) !== null) links.add(rel);
+      try {
+        if ((await linkedAncestor(dir, rel)) !== null) links.add(rel);
+      } catch {
+        links.add(rel);
+      }
     }
     return [...links].sort();
   }
@@ -1608,12 +1648,26 @@ export class GitService {
     return res.stdout.trim();
   }
 
-  /** A tracked path's index mode, so staging preserves it (e.g. an executable). */
-  private async indexMode(git: SimpleGit, relPath: string): Promise<string | null> {
-    // `--literal-pathspecs`: a pathspec is a glob by default, so `a[1].tex` would also match `a1.tex`
-    // and a backslash in a name escapes instead of matching. The path here is a literal name.
-    const out = await git.raw(['--literal-pathspecs', 'ls-files', '-s', '--', relPath]);
-    return out.trim().split(/\s+/)[0] || null;
+  /** Tracked paths' index modes in batched `ls-files -s -z` calls (preserves e.g. executables). */
+  private async indexModes(
+    git: SimpleGit,
+    relPaths: readonly string[],
+  ): Promise<Map<string, string>> {
+    const out = new Map<string, string>();
+    const unique = [...new Set(relPaths)];
+    for (const chunk of chunkPathspecs(unique)) {
+      // `--literal-pathspecs` + `-z`: literal names (no globbing) and NUL-delimited (no C-quoting).
+      const raw = await git.raw(['--literal-pathspecs', 'ls-files', '-s', '-z', '--', ...chunk]);
+      for (const entry of raw.split('\0')) {
+        if (!entry) continue;
+        const tab = entry.indexOf('\t');
+        if (tab === -1) continue;
+        const mode = entry.slice(0, tab).trim().split(/\s+/)[0];
+        const rel = entry.slice(tab + 1);
+        if (mode && rel && !out.has(rel)) out.set(rel, mode);
+      }
+    }
+    return out;
   }
 
   /**
@@ -2205,13 +2259,13 @@ export class GitService {
             linked
               .map(
                 (rel) =>
-                  `"${rel}" is a symbolic link on at least one side of this conflict; a resolution ` +
+                  `${quoteId(rel)} is a symbolic link on at least one side of this conflict; a resolution ` +
                   'carries file content and cannot resolve a link.',
               )
               .concat(
                 underLink.map(
                   ({ rel, via }) =>
-                    `"${rel}" lies under "${via}", a symbolic link in the working tree; a ` +
+                    `${quoteId(rel)} lies under ${quoteId(via)}, a symbolic link in the working tree; a ` +
                     'resolution is written at the path it names and cannot be written through a ' +
                     'link.',
                 ),
@@ -2236,7 +2290,7 @@ export class GitService {
             `origin/${branch}`,
             step.unmerged,
           );
-          await this.abortRebaseIfInProgress(git);
+          await this.abortInProgress(git, 'rebase');
           report.guidance =
             `No resolution was supplied for: ${missing.join(', ')}. Every conflicted file must be ` +
             `included in "resolutions" (all conflicted paths: ${report.conflictPaths.join(', ')}). ` +
@@ -2250,7 +2304,7 @@ export class GitService {
         }
         step = await this.runRebaseStep(git, () => git.raw(['rebase', '--continue']));
       } catch (err) {
-        await this.abortRebaseIfInProgress(git);
+        await this.abortInProgress(git, 'rebase');
         throw err;
       }
     }
@@ -2324,6 +2378,30 @@ export class GitService {
     };
   }
 
+  private commitArgs(message: string, allowEmpty?: boolean): string[] {
+    const args = [
+      '-c',
+      `user.name=${this.identity.name}`,
+      '-c',
+      `user.email=${this.identity.email}`,
+      'commit',
+      '-m',
+      message,
+    ];
+    if (allowEmpty) args.push('--allow-empty');
+    return args;
+  }
+
+  private async assertValidBranchName(dir: string, name: string, label: string): Promise<void> {
+    if (!name || name.startsWith('-')) {
+      throw new Error(`Invalid ${label} name ${quoteId(name)}.`);
+    }
+    const res = await execCapture('git', ['check-ref-format', '--branch', name], { cwd: dir });
+    if (res.code !== 0) {
+      throw new Error(`Invalid ${label} name ${quoteId(name)}.`);
+    }
+  }
+
   /**
    * Branch-review mode, phase 1. Commit the working-tree changes onto a local feature branch
    * (kept local — never pushed) and return the full diff against `base` for human review.
@@ -2332,6 +2410,10 @@ export class GitService {
     dir: string,
     opts: { branch: string; message: string; paths?: string[]; base?: string },
   ): Promise<BranchPrepareResult> {
+    await this.assertValidBranchName(dir, opts.branch, 'branch');
+    if (opts.base !== undefined) {
+      await this.assertValidBranchName(dir, opts.base, 'base branch');
+    }
     const git = simpleGit(dir);
     const base = opts.base ?? (await this.currentBranch(git));
 
@@ -2354,7 +2436,7 @@ export class GitService {
       diff,
       files,
       summary:
-        `Committed ${committed.sha.slice(0, 8)} to local branch "${opts.branch}" ` +
+        `Committed ${committed.sha.slice(0, 8)} to local branch ${quoteId(opts.branch)} ` +
         `(${committed.filesChanged} file(s)). Review the diff vs ${base}, then approve to land it.`,
     };
   }
@@ -2370,15 +2452,25 @@ export class GitService {
     auth: AuthConfig,
     opts: { branch: string; base?: string },
   ): Promise<SafePushResult> {
+    await this.assertValidBranchName(dir, opts.branch, 'branch');
+    if (opts.base !== undefined) {
+      await this.assertValidBranchName(dir, opts.base, 'base branch');
+    }
     const git = simpleGit(dir);
     const base = opts.base ?? (await this.resolveDefaultBranch(git));
 
     await this.fetchOrigin(dir, gitUrl, auth);
 
     await git.raw(['checkout', opts.branch]);
-    const rebased = await this.tryRebase(dir, git, opts.branch, `origin/${base}`, () =>
-      git.raw(['rebase', `origin/${base}`]),
-    );
+    let rebased: RebaseOutcome;
+    try {
+      rebased = await this.tryRebase(dir, git, opts.branch, `origin/${base}`, () =>
+        git.raw(['rebase', `origin/${base}`]),
+      );
+    } catch (err) {
+      await git.raw(['checkout', base]).catch(() => {});
+      throw err;
+    }
     if (!rebased.ok) {
       // Leave the clone on the base branch with the feature branch intact.
       await git.raw(['checkout', base]);
@@ -2408,9 +2500,9 @@ export class GitService {
         remoteHead,
         rebasedOver,
         1,
-        `Local ${base} is already fast-forwarded onto "${opts.branch}" and is now ahead of and ` +
+        `Local ${base} is already fast-forwarded onto ${quoteId(opts.branch)} and is now ahead of and ` +
           `behind the remote; run push in direct mode (no mode/approve) to pull-rebase ${base} ` +
-          `onto the new remote tip and push — the feature branch "${opts.branch}" is intact.`,
+          `onto the new remote tip and push — the feature branch ${quoteId(opts.branch)} is intact.`,
       );
     }
     return {
@@ -2418,7 +2510,7 @@ export class GitService {
       pushed: true,
       remote: gitUrl,
       branch: base,
-      summary: `Landed branch "${opts.branch}": pushed ${ab.ahead} commit(s) to origin/${base}.`,
+      summary: `Landed branch ${quoteId(opts.branch)}: pushed ${ab.ahead} commit(s) to origin/${base}.`,
       pushedCommits: ab.ahead,
       pushedSha: (await git.revparse(['HEAD'])).trim(),
     };
@@ -3140,12 +3232,12 @@ export class GitService {
       try {
         unmerged = await this.unmergedPaths(git);
       } catch (listErr) {
-        await this.abortRebaseIfInProgress(git);
+        await this.abortInProgress(git, 'rebase');
         throw listErr;
       }
       if (unmerged.length === 0) {
         // Not a conflict (e.g. a network/auth failure). Don't leave a rebase half-applied.
-        await this.abortRebaseIfInProgress(git);
+        await this.abortInProgress(git, 'rebase');
         throw untrackedOverwriteFromError(err) ?? err;
       }
       // Mid-rebase the branch ref still points at our original tip, so the report is read from
@@ -3154,7 +3246,7 @@ export class GitService {
       try {
         report = await this.buildConflictReport(git, dir, oursRef, remoteRef, unmerged);
       } catch (reportErr) {
-        await this.abortRebaseIfInProgress(git);
+        await this.abortInProgress(git, 'rebase');
         throw reportErr;
       }
       await git.raw(['rebase', '--abort']);
@@ -3181,11 +3273,11 @@ export class GitService {
       try {
         unmerged = await this.unmergedPaths(git);
       } catch (unmergedErr) {
-        await this.abortRebaseIfInProgress(git);
+        await this.abortInProgress(git, 'rebase');
         throw unmergedErr;
       }
       if (unmerged.length === 0) {
-        await this.abortRebaseIfInProgress(git);
+        await this.abortInProgress(git, 'rebase');
         throw untrackedOverwriteFromError(err) ?? err;
       }
       return { ok: false, unmerged };
@@ -3193,9 +3285,10 @@ export class GitService {
   }
 
   private async unmergedPaths(git: SimpleGit): Promise<string[]> {
-    return (await git.raw(['-c', 'core.quotePath=false', 'diff', '--name-only', '--diff-filter=U']))
-      .split('\n')
-      .map((s) => s.trim())
+    return (
+      await git.raw(['-c', 'core.quotePath=false', 'diff', '--name-only', '--diff-filter=U', '-z'])
+    )
+      .split('\0')
       .filter(Boolean);
   }
 
@@ -3278,8 +3371,9 @@ export class GitService {
    * `old.tex => new.tex` entry a caller can't feed back into e.g. `read_file`; and
    * `core.quotePath` (on by default) C-quotes any non-ASCII path (`"r\303\251sum\303\251.tex"`)
    * rather than emitting UTF-8. `-c` must precede the subcommand for `git.raw`.
+   *
+   * `range` is one revision range, or several revision arguments (e.g. `x --not --remotes`).
    */
-  /** `range` is one revision range, or several revision arguments (e.g. `x --not --remotes`). */
   private async logCommits(
     git: SimpleGit,
     range: string | readonly string[],
@@ -3300,11 +3394,12 @@ export class GitService {
     }
   }
 
-  private async abortRebaseIfInProgress(git: SimpleGit): Promise<void> {
+  /** Abort a paused rebase or revert, tolerating "none in progress". */
+  private async abortInProgress(git: SimpleGit, op: 'rebase' | 'revert'): Promise<void> {
     try {
-      await git.raw(['rebase', '--abort']);
+      await git.raw([op, '--abort']);
     } catch {
-      // No rebase in progress — nothing to abort.
+      // No operation in progress — nothing to abort.
     }
   }
 
@@ -3669,10 +3764,10 @@ export class GitService {
         '--no-renames',
         '--name-only',
         '--format=',
+        '-z',
         sha,
       ]);
-      for (const line of out.split('\n')) {
-        const rel = line.trim();
+      for (const rel of out.split('\0')) {
         if (rel) touched.add(toPosix(rel));
       }
     }
@@ -3725,7 +3820,7 @@ export class GitService {
     // These are the preflight's own shas, but `git revert` has no `--` to separate revisions from
     // options, so a leading `-` would be read as one. Fail closed rather than trust the caller.
     for (const sha of commits) {
-      if (sha.startsWith('-')) throw new BadCommitError(`Invalid commit "${sha}".`);
+      if (sha.startsWith('-')) throw new BadCommitError(`Invalid commit ${quoteId(sha)}.`);
     }
     const git = simpleGit(dir);
     // Resolved BEFORE the revert runs, so a ref this clone cannot answer for is a refusal that
@@ -3789,13 +3884,13 @@ export class GitService {
       // which is exactly the failure `landedOrExplain` exists to describe rather than prevent.
       const files =
         touchedPaths.length > 0
-          ? await this.landedOrExplain(git, touchedPaths, () =>
+          ? await this.landedOrExplain(touchedPaths, () =>
               this.numstatBatched(git, ['--cached', 'HEAD'], touchedPaths),
             )
           : [];
       const mismatchedFiles =
         expectSha !== undefined && touchedPaths.length > 0
-          ? await this.landedOrExplain(git, touchedPaths, () =>
+          ? await this.landedOrExplain(touchedPaths, () =>
               this.numstatBatched(git, ['--cached', expectSha], touchedPaths),
             )
           : null;
@@ -3811,7 +3906,7 @@ export class GitService {
       // chunks compose into exactly the reset one call would have performed. A chunk that fails
       // leaves the earlier ones unstaged — `landedOrExplain` says so ("may still be staged").
       if (touchedPaths.length > 0) {
-        await this.landedOrExplain(git, touchedPaths, async () => {
+        await this.landedOrExplain(touchedPaths, async () => {
           for (const chunk of chunkPathspecs(touchedPaths)) {
             await git.raw(['--literal-pathspecs', 'reset', '-q', 'HEAD', '--', ...chunk]);
           }
@@ -3831,7 +3926,7 @@ export class GitService {
       // (After `revert --quit` there is nothing left to abort and this is a no-op: the reverted
       // change is already in the tree, and undoing it would need the whole-tree reset that is
       // forbidden here.)
-      await this.abortRevertIfInProgress(git);
+      await this.abortInProgress(git, 'revert');
       throw err;
     }
   }
@@ -3843,11 +3938,11 @@ export class GitService {
    * the sha itself, since the tool reports which commits it applied.
    */
   private async resolveCommitish(git: SimpleGit, ref: string): Promise<string> {
-    if (ref.startsWith('-')) throw new BadCommitError(`Invalid commit "${ref}".`);
+    if (ref.startsWith('-')) throw new BadCommitError(`Invalid commit ${quoteId(ref)}.`);
     const sha = await this.revParseOrNull(git, `${ref}^{commit}`);
     if (sha === null) {
       throw new BadCommitError(
-        `Unknown git commit "${ref}" — it does not resolve to a commit in this clone. ` +
+        `Unknown git commit ${quoteId(ref)} — it does not resolve to a commit in this clone. ` +
           'Use a commit sha or "HEAD~N" from `status`/`diff` (run project_sync first if the ' +
           'commit is only on the remote).',
       );
@@ -4090,15 +4185,22 @@ export class GitService {
     }
     for (const rel of touchedPaths) {
       if (links.has(rel)) continue;
+      let onDisk: boolean;
       try {
-        if ((await lstat(path.join(dir, rel))).isSymbolicLink()) {
-          links.add(rel);
-          continue;
-        }
-      } catch {
-        // Absent from the working tree — not a link there. The tree checks above still apply.
+        onDisk = (await lstat(path.join(dir, rel))).isSymbolicLink();
+      } catch (err) {
+        // Fail closed: only a verifiably absent path (ENOENT) clears this check.
+        onDisk = (err as NodeJS.ErrnoException).code !== 'ENOENT';
       }
-      if ((await linkedAncestor(dir, rel)) !== null) links.add(rel);
+      if (onDisk) {
+        links.add(rel);
+        continue;
+      }
+      try {
+        if ((await linkedAncestor(dir, rel)) !== null) links.add(rel);
+      } catch {
+        links.add(rel);
+      }
     }
     return [...links].sort();
   }
@@ -4142,11 +4244,7 @@ export class GitService {
    * promising either state. Everything else that can fail mid-step (a spawn failure, a
    * filesystem error, one pathological path longer than a whole command line) still lands here.
    */
-  private async landedOrExplain<T>(
-    git: SimpleGit,
-    touchedPaths: string[],
-    step: () => Promise<T>,
-  ): Promise<T> {
+  private async landedOrExplain<T>(touchedPaths: string[], step: () => Promise<T>): Promise<T> {
     try {
       return await step();
     } catch (err) {
@@ -4158,15 +4256,6 @@ export class GitService {
           'Do NOT simply retry, or the revert would be applied a second time.',
         { cause: err },
       );
-    }
-  }
-
-  /** Abort a paused revert, tolerating "no revert in progress". Mirrors `abortRebaseIfInProgress`. */
-  private async abortRevertIfInProgress(git: SimpleGit): Promise<void> {
-    try {
-      await git.raw(['revert', '--abort']);
-    } catch {
-      // No revert in progress — nothing to abort.
     }
   }
 }

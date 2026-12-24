@@ -1,4 +1,4 @@
-# Rebuilds slides/WebLatexMCP.pdf when a pull request changes the deck, and commits it to the PR's
+# Rebuilds docs/slides/WebLatexMCP.pdf when a pull request changes the deck, and commits it to the PR's
 # branch, so the committed PDF never falls behind the slides.
 #
 # Why the push needs its own token:

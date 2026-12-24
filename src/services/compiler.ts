@@ -1142,13 +1142,17 @@ export function buildPdfPath(projectDir: string, rootFile: string): string {
   return buildPdfPathIn(buildDir(projectDir), rootFile);
 }
 
+/** The base name of a root `.tex` file without its `.tex` extension (TeX's jobname). */
+function jobName(rootFile: string): string {
+  return path.basename(rootFile).replace(/\.tex$/, '');
+}
+
 /**
  * {@link buildPdfPath} inside a given build dir — the one an overlay compile writes to
  * (`CompileRequest.outDir`) rather than the project's own.
  */
 export function buildPdfPathIn(outDir: string, rootFile: string): string {
-  const rootBase = path.basename(rootFile).replace(/\.tex$/, '');
-  return path.join(outDir, `${rootBase}.pdf`);
+  return path.join(outDir, `${jobName(rootFile)}.pdf`);
 }
 
 /**
@@ -1162,8 +1166,7 @@ export function buildAuxPath(projectDir: string, rootFile: string): string {
 
 /** {@link buildAuxPath} inside a given build dir, as {@link buildPdfPathIn}. */
 export function buildAuxPathIn(outDir: string, rootFile: string): string {
-  const rootBase = path.basename(rootFile).replace(/\.tex$/, '');
-  return path.join(outDir, `${rootBase}.aux`);
+  return path.join(outDir, `${jobName(rootFile)}.aux`);
 }
 
 /**
@@ -1215,7 +1218,7 @@ export async function collectOutcome(
     detectMissingEngine?: boolean;
   } = {},
 ): Promise<CompileOutcome> {
-  const rootBase = path.basename(rootFile).replace(/\.tex$/, '');
+  const rootBase = jobName(rootFile);
   const logPath = path.join(buildDir, `${rootBase}.log`);
   const pdfPath = path.join(buildDir, `${rootBase}.pdf`);
 
@@ -1324,7 +1327,7 @@ async function removeRecordsTectonicDoesNotWrite(
   buildDir: string,
   rootFile: string,
 ): Promise<void> {
-  const job = path.basename(rootFile).replace(/\.tex$/, '');
+  const job = jobName(rootFile);
   for (const ext of TECTONIC_UNWRITTEN_RECORDS) {
     const p = path.join(buildDir, `${job}${ext}`);
     let st;

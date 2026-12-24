@@ -10,9 +10,9 @@ import {
 /**
  * A project's citation field profile (#255): which BibTeX fields its bibliography carries.
  *
- * `add_citation` appends an entry exactly as DBLP, Crossref or DataCite issue it, so one
- * bibliography mixes shapes (Crossref's `publisher`/`month`/`issn`, DBLP's `bibsource`/
- * `timestamp`/`biburl`). A profile names the fields to leave out — `drop`, for every entry — and,
+ * `add_citation` appends an entry exactly as Crossref or DataCite issue it, so one
+ * bibliography mixes shapes (Crossref's `publisher`/`month`/`issn`, DataCite's URL keys and
+ * fields). A profile names the fields to leave out — `drop`, for every entry — and,
  * per entry type, the only fields to keep — `keep`. `add_citation` applies it to the fetched
  * entry before appending, `check_citations` reports entries that carry a field it would remove,
  * and `apply_citation_profile` removes those fields from entries already in a `.bib` (gated by

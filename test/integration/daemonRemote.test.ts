@@ -203,8 +203,10 @@ describe('direct daemon MCP over the Tailscale listener', () => {
     expect(snapshot.structuredContent).toEqual({
       project: 'demo',
       status: 'off',
-      agent: 'claude',
-      mode: 'default',
+      agent: 'antigravity',
+      mode: 'auto',
+      model: 'gemini-4-neon',
+      effort: 'medium',
     });
     await expectNoUndeclaredKeys(client, 'chat_snapshot', snapshot.structuredContent);
 
@@ -268,8 +270,10 @@ describe('direct daemon MCP over the Tailscale listener', () => {
     expect(explicit.structuredContent).toMatchObject({
       project: 'demo',
       status: 'off',
-      agent: 'claude',
-      mode: 'default',
+      agent: 'antigravity',
+      mode: 'auto',
+      model: 'gemini-4-neon',
+      effort: 'medium',
     });
     await expectNoUndeclaredKeys(client, 'chat_snapshot', explicit.structuredContent);
   });

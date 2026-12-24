@@ -119,7 +119,7 @@ export function registerCredentialPortal(server: McpServer, ctx: AppContext): vo
         'on their machine and handed to git’s credential helper (usually the OS keychain) **without ' +
         'ever passing through the chat** ' +
         '(useful when the transcript is cloud-synced). Returns a 127.0.0.1 URL (and auto-opens the ' +
-        'browser). The token is POSTed straight to this local server and never returned to Claude. ' +
+        'browser). The token is POSTed straight to this local server and never returned to the agent. ' +
         'Give a `host` (e.g. git.overleaf.com) or a `project`. When the client can send the user ' +
         'to a URL itself (URL-mode elicitation), it shows them the page and this call returns ' +
         'the outcome once they submit: `stored`, `not-persisted` (no credential helper kept it), ' +

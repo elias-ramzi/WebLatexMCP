@@ -15,8 +15,17 @@ function deviceRow(d) {
 
 /** @param {any} d */
 async function removePhone(d) {
-  if (!(await uiConfirm("Remove " + d.name + "?\n\nIt is refused from now on, until you pair it again."))) return;
+  if (!(await uiConfirm("Disconnect " + d.name + "?\n\nThis phone will be disconnected until paired again.", { ok: "Disconnect", danger: true }))) return;
   try { await api("POST", "/api/remote", { op: "remove", id: d.id }); } catch (e) { flash(/** @type {Error} */ (e).message, 6000); }
+  refresh();
+}
+
+async function revokeAllPhones() {
+  if (!(await uiConfirm("Disconnect all phones?\n\nEvery phone will be disconnected until paired again.", { ok: "Disconnect all", danger: true }))) return;
+  try {
+    const r = await api("POST", "/api/remote", { op: "revoke-all" });
+    flash("Disconnected " + (r.removed || 0) + " phone" + (r.removed === 1 ? "" : "s") + ".", 3500);
+  } catch (e) { flash(/** @type {Error} */ (e).message, 6000); }
   refresh();
 }
 
@@ -29,15 +38,39 @@ async function refresh() {
   $("#phone-on").hidden = !r.on;
   if (!r.on) return;
   const devices = r.devices || [];
+  const prevSet = new Set(phone.known ? phone.known.split(" ") : []);
   const ids = devices.map((/** @type {any} */ d) => d.id).join(" ");
-  if (phone.pairing && ids !== phone.known) {  // the code was used: the phone is in the list below
+  if (phone.pairing && ids !== phone.known) {  // the code was used: find the newly paired phone
     endPairing();
-    flash(devices.length ? devices[devices.length - 1].name + " is paired." : "", 4000);
+    const added = devices.find((/** @type {any} */ d) => !prevSet.has(d.id)) || devices[devices.length - 1];
+    flash(added ? added.name + " is paired." : "", 4000);
   }
   phone.known = ids;
-  $("#phone-where").textContent = r.hosts.join(", ") + " · port " + r.port;
+  const where = $("#phone-where");
+  if (Array.isArray(r.hostDetails) && r.hostDetails.length) {
+    const kinds = { lan: "Same Wi-Fi", tailscale: "Private VPN (Tailscale)", bonjour: "Local network name" };
+    where.replaceChildren(
+      ...r.hostDetails.flatMap((/** @type {any} */ hd, /** @type {number} */ i) => [
+        ...(i ? [" "] : []),
+        h("span", { class: "host-chip host-" + hd.kind }, h("span", { class: "host-kind" }, kinds[hd.kind] || hd.kind), " ", hd.address),
+      ]),
+      " · port " + r.port,
+    );
+  } else {
+    where.textContent = (r.hosts || []).join(", ") + " · port " + r.port;
+  }
+  const prob = $("#phone-problems");
+  if (prob) {
+    const list = Array.isArray(r.problems) ? r.problems : [];
+    prob.hidden = !list.length;
+    prob.textContent = list.length ? "Connection warnings: " + list.join("; ") : "";
+    const tech = $("#phone-tech");
+    if (tech && list.length) /** @type {HTMLDetailsElement} */ (tech).open = true;
+  }
   $("#phone-list").replaceChildren(...devices.map(deviceRow));
   $("#phone-none").hidden = devices.length > 0;
+  const revAll = $("#phone-revoke-all");
+  if (revAll) revAll.hidden = devices.length < 2;
   if ($("#phone-dlg").open) phone.timer = setTimeout(refresh, phone.pairing ? 1500 : 10000);
 }
 
@@ -71,6 +104,8 @@ export function wirePhone() {
     refresh();
   };
   $("#phone-pair").onclick = pair;
+  const revAll = $("#phone-revoke-all");
+  if (revAll) revAll.onclick = revokeAllPhones;
   $("#phone-close").onclick = () => $("#phone-dlg").close();
   $("#phone-dlg").addEventListener("close", () => { clearTimeout(phone.timer); endPairing(); });
 }

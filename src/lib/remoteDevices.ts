@@ -446,6 +446,85 @@ export class RemoteDeviceStore {
     });
   }
 
+  /** Unpair every current or pending phone, including retrying an earlier partial revoke-all. */
+  async revokeAll(): Promise<number> {
+    const requested = new Set(this.pending);
+    let count = this.devices.length;
+    for (const device of this.devices) requested.add(device.id);
+
+    // Revoke synchronously, before any filesystem wait. Including pending ids is essential:
+    // list() is already empty after a failed attempt, but those ids must remain retryable.
+    this.devices = [];
+    this.pending = new Set([...this.pending, ...requested]);
+
+    return this.enqueue(async () => {
+      // A transition queued before this call may have added another device.
+      count += this.devices.length;
+      for (const device of this.devices) requested.add(device.id);
+      this.devices = [];
+      this.pending = new Set([...this.pending, ...requested]);
+
+      let journalError: unknown;
+      let hasJournalError = false;
+      try {
+        // Always write, including for an empty store: revoke-all must persist an empty reset.
+        await this.writeJournal(this.pending);
+      } catch (err) {
+        journalError = err;
+        hasJournalError = true;
+      }
+
+      let devicesError: unknown;
+      let hasDevicesError = false;
+      try {
+        // Attempt the principal-file removal even if the journal write failed.
+        await this.writeCurrent();
+      } catch (err) {
+        devicesError = err;
+        hasDevicesError = true;
+      }
+      if (hasDevicesError) {
+        if (hasJournalError) {
+          throw new AggregateError(
+            [journalError, devicesError],
+            'The phone revocations could not be saved; retry revoke all before restarting.',
+          );
+        }
+        throw devicesError;
+      }
+
+      const next = new Set(this.pending);
+      for (const id of requested) next.delete(id);
+      const clearsUnknown = next.size === 0 && this.devices.length === 0;
+      try {
+        await this.writeJournal(next, this.journalUnknown && !clearsUnknown);
+      } catch (err) {
+        // The principal removal is durable, but keep every requested id pending for retry.
+        if (hasJournalError) {
+          throw new AggregateError(
+            [journalError, err],
+            'The phones were removed, but the revocation journal could not be cleaned up; retry revoke all.',
+            { cause: err },
+          );
+        }
+        throw err;
+      }
+
+      // Preserve any revocation added while the journal cleanup was awaited.
+      const remaining = new Set(this.pending);
+      for (const id of requested) remaining.delete(id);
+      this.pending = remaining;
+
+      if (remaining.size === 0 && this.devices.length === 0) {
+        // A durable empty devices.json plus empty journal proves a complete reset.
+        this.journalFailed = false;
+        this.journalUnknown = false;
+        this.writeFailed = false;
+      }
+      return count;
+    });
+  }
+
   /** Every transition/write asked for so far has finished (or has failed). */
   settled(): Promise<void> {
     return this.queue;

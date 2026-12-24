@@ -4,11 +4,14 @@
 
 - **at the left, your papers**: every project registered in the workspace, in groups you make
   (folders) and with labels you give them;
-- **in the middle, the chat**: one conversation per paper, with the agent you pick (Claude, with
-  Claude Code's whole toolset, Mistral, Codex, or Gemini) plus the web-latex-mcp tools;
-- **at the right, the live PDF**: the server's own viewer, which reloads on each compile. You can
-  comment on it and Claude reads the comments, as in the browser viewer. The **LaTeX** panel beside it
-  edits the paper's files. Use **↓ Download PDF** in the viewer toolbar to save the current compiled file.
+- **in the middle, the chat**: one conversation per paper, with the agent you pick (**Antigravity**,
+  **Mistral Vibe**, **Codex**, or **Claude**) plus the web-latex-mcp tools. Replies render Markdown
+  and **KaTeX** math inline and in display blocks;
+- **at the right, the live PDF**: the server's own viewer, which reloads on each compile. It has a
+  merged header and viewer toolbar (**Table of contents**, **Find in PDF**, **Annotations**,
+  **Shared comments**, page jump, zoom/fit) plus a **⋯** menu (**Reload preview**, **Open in new
+  tab**). Hover the clickable **PDF** label in the header to download the compiled PDF. The
+  **LaTeX** panel beside it edits the paper's files.
 
 It runs on top of the [shared server](install/shared-server.md): the UI is a client of it, as a
 Claude Code session is.
@@ -88,6 +91,12 @@ Each paper's conversation runs through an **agent**, chosen per paper with the *
 (next to **model** and **mode**). The UI offers the agents it can run, and says why it cannot run
 one (the page still lists the papers and shows their PDFs):
 
+- **Antigravity** (default) drives the signed-in Google Antigravity CLI (`agy acp --stdio`) using
+  your Google AI Ultra / Pro / Workspace subscription (no Gemini API key needed for chat). It
+  connects to the shared server's `/mcp`, defaults to **Gemini Neon · Medium effort**, supports
+  model and reasoning effort selection, streams replies and tool calls, and resumes sessions across
+  UI restarts.
+
 - **Claude** runs through the
   [Claude Agent SDK](https://www.npmjs.com/package/@anthropic-ai/claude-agent-sdk), an **optional**
   dependency: npm installs it with web-latex-mcp unless optional packages are skipped. It uses your
@@ -97,10 +106,11 @@ one (the page still lists the papers and shows their PDFs):
   npm install @anthropic-ai/claude-agent-sdk   # next to web-latex-mcp
   ```
 
-- **Mistral** runs on Mistral's API, with `MISTRAL_API_KEY` set in the environment the UI runs in
-  (it is read there and sent only to Mistral), and no extra package. Its tools are the shared
-  server's only. The **effort** pill sets the API's `reasoning_effort` (low to max), for the
-  reasoning-capable models.
+- **Mistral Vibe** drives the real Mistral Vibe coding agent CLI (`vibe-acp`) over ACP on stdio
+  using your signed-in Mistral Vibe account (`vibe-acp --setup`) — no direct chat API key is read
+  or sent by the UI server. It runs in the paper's folder (or linked experiment repo), connects to
+  the shared server's `/mcp` over HTTP, supports model and thinking effort selection, streams
+  replies and tool calls, and resumes sessions across UI restarts.
 
 - **Codex** uses the [Codex CLI](https://learn.chatgpt.com/docs/app-server) on the machine running
   the UI. Install a recent Codex CLI, run `codex login` as the user running the UI, and restart
@@ -108,36 +118,62 @@ one (the page still lists the papers and shows their PDFs):
   connection. The model menu lists the models available through the signed-in Codex CLI, with
   **Default** using the model configured in Codex.
 
-- **Gemini** runs on Google's Gemini API, with `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) set in the
-  environment the UI runs in (it is read there and sent only to Google's Gemini API in the
-  `x-goog-api-key` header), and no extra package. Its tools are the shared server's only. The
-  model menu discovers the chat-capable Gemini models available to your key (falling back to a
-  built-in list), and the **effort** pill sets `thinkingConfig.thinkingLevel` (low, medium, high).
-
-All four connect to the shared server's `/mcp` with the paper as their default project. Each
-backend translates its conversation into chat messages and permission cards. The interface lives
-in `src/ui/agents.ts` and the registry in `src/ui/agents/registry.ts`.
+All four are real local coding agents connected to the shared server's `/mcp` with the paper as
+their default project (no direct chat REST API backends). Each backend translates its conversation
+into chat messages and permission cards. The interface lives in `src/ui/agents.ts` and the
+registry in `src/ui/agents/registry.ts`.
 
 Differences that matter:
 
+- **Antigravity** runs in the paper's folder (or linked experiment repo) via `agy acp --stdio`,
+  streams thoughts, tool calls, and replies, resumes sessions across UI restarts, and uses your
+  Antigravity subscription quota. Manual and Plan modes prompt via cards; Accept edits and Auto
+  allow workspace edits.
 - **Claude** is a full Claude Code session: it runs in the paper's folder, loads your Claude Code
   settings, `CLAUDE.md` files, hooks and permission rules, has its own tools (Bash, Read, Edit, web
   search…) beside the web-latex-mcp ones, and offers the skills, commands and agents — type `/` in
   the box for the list. It resumes its session across restarts of the UI. Its **model** pill also
   sets the **effort**.
-- **Mistral** has only the web-latex-mcp tools, no settings or hooks, and no effort levels; after a
-  restart of the UI its conversation is rebuilt from what the page shows, so it carries on from
-  there. Read-only tools (and everything in Auto mode) run without a card; the rest ask.
+- **Mistral Vibe** runs in the paper's folder (or linked experiment repo) via `vibe-acp`, loads your
+  Vibe configuration and tools beside the web-latex-mcp ones, streams thoughts and tool calls,
+  resumes sessions across UI restarts, and maps UI modes onto Vibe's `ask`, `accept-edits`, and
+  `auto-approve` policies.
 - **Codex** streams replies and tool results, resumes its thread across UI restarts, and lets you
   choose the reasoning effort. Codex confirmations and supported questions appear as cards.
   Manual mode starts native commands in a read-only sandbox and allows Codex to request approval.
   Accept edits grants native write access in the paper's folder. Auto uses the same workspace
   sandbox with escalation disabled. Plan mode asks Codex to propose a plan before making changes.
   The shared server's own tool safeguards still apply.
-- **Gemini** has only the web-latex-mcp tools, no settings or hooks, and supports reasoning effort
-  (low, medium, high); after a restart of the UI its conversation is rebuilt from what the page
-  shows, so it carries on from there. Read-only tools (file edits too in Accept edits, and
-  everything in Auto mode) run without a card; the rest ask.
+
+## Voice mode
+
+Click the waveform button beside **Send** (or press **Alt+V**) to open an Antigravity-style live
+voice card docked directly above the chat bar. The chat bar stays usable underneath for typing,
+`/` skills, agent/model/mode pills, and permission cards, while the live voice card shows your
+spoken words and the assistant's full-sentence replies in real time with a live call timer, mic
+and speaker mute toggles, provider/voice/speed selector, collapse toggle, and red **End** pill.
+
+Two voice providers are supported (switch between them and pick a voice from the provider pill in
+the voice panel):
+
+- **Gemini Live** (`GEMINI_API_KEY` or `GOOGLE_API_KEY`): real-time two-way WebRTC voice powered
+  by `gemini-live-1` (`v1beta` Live Interactions; override with `WEB_LATEX_MCP_GEMINI_LIVE_MODEL`). It
+  talks with you directly, delegates paper reading, LaTeX edits, compilation, and review tasks to
+  the paper's selected agent (Antigravity, Claude, Mistral Vibe, or Codex), speaks replies back as
+  they finish, and lets you approve or deny permission cards hands-free.
+- **Mistral Voxtral** (`MISTRAL_API_KEY`): hands-free voice loop using client-side voice activity
+  detection, Mistral Voxtral speech-to-text (`/v1/audio/transcriptions`, default `voxtral-mini-latest`,
+  override with `WEB_LATEX_MCP_MISTRAL_STT_MODEL`), the paper's selected working agent, and Mistral
+  Voxtral text-to-speech (`/v1/audio/speech`, default `voxtral-mini-tts-3-0`, override with
+  `WEB_LATEX_MCP_MISTRAL_TTS_MODEL`) with barge-in and spoken permission approval ("allow", "always
+  allow", "deny").
+
+All API keys can be entered safely in **Settings → API keys** (without opening a terminal) or set
+in the environment. Keys saved in the UI are encrypted with AES-256-GCM in an owner-only (`0600`)
+vault outside paper workspaces (`~/.web-latex-mcp/.secrets/`), are never written to `process.env`,
+never passed to Claude/Codex/Bash/TeX child processes, never returned to the browser, and blocked
+from paired phones. Changes take effect immediately without restarting the UI. You can also check
+voice provider readiness in **Settings → System check**.
 
 ## What the agent can do in it
 
@@ -169,27 +205,60 @@ The **Context** pill shows token usage after a reply. Open it for the counts and
 **Compact now** to summarize earlier messages in a Claude or Codex conversation.
 
 A message sent while the agent works reaches it at its next step. With the box empty, its button
-interrupts the agent instead (**Esc** does not, as in cc-servers). **Reset conversation…**, in the
-paper's menu (the **⌄** by its title, or its **⋯** in the side bar), starts afresh; the old
-conversation is set aside on disk, not deleted.
+interrupts the agent instead (**Esc** does not, as in cc-servers). **Reset conversation…**, in the paper's menu (the **⌄** by its title, or its **⋯** in the side
+bar), starts afresh; the old conversation is archived on disk, not deleted. **Past chats…** (in the
+same menu or Command Palette) lets you browse those archived conversations and **Restore** any of
+them (your current chat is archived first so nothing is lost).
+
+## Command Palette & keyboard shortcuts
+
+Press **Ctrl+K** (**Cmd+K** on macOS) to open the **Command Palette** and fuzzy-jump to any paper,
+action, panel layout, dialog, or theme. Press **?** (outside a text input) to open the centralized
+keyboard-shortcuts cheat sheet. Common shortcuts:
+
+- **Ctrl/Cmd+K** — Open quick jump (Command Palette)
+- **?** — Show keyboard shortcuts
+- **Ctrl/Cmd+S** — Save and update PDF (recompile)
+- **Ctrl/Cmd+Shift+F** — Find in paper (project-wide source search)
+- **Ctrl/Cmd+Shift+O** — Open document outline (LaTeX headings, environments, and labels)
+- **Ctrl/Cmd+Enter** — Show current line in PDF (from the LaTeX editor)
+- **Alt+S** — Toggle papers sidebar
+- **Alt+A** — Arrange workspace panels (**Layout**)
+- **Alt+V** — Toggle Voice mode
+- **Space** — Hold to talk (when Push-to-talk is on)
 
 ## Citation previews
 
 Hover over a linked citation in the PDF, or focus it with the keyboard, to preview its bibliography
 entry. Click the citation to jump to the full entry.
 
-## Comments on the PDF
+## Annotations and shared comments on the PDF
 
-Select text in the PDF or Markdown viewer, press **💬 Comment**, and write a note. The **↑** next
-to the comment count sends every open comment on the current document to the paper's selected
-agent. It saves any open note first. You can also send from the note popup or use **Send all** at
-the top of the comment list. **Save** or **Shift+Enter** saves the note for later. **Ctrl+Enter**
-(**Command+Enter** on macOS) saves it and sends the open comments to the agent. Anywhere else in
-the viewer, **Ctrl+Enter** is the **↑** button: it sends the open comments.
+The viewer separates two kinds of notes:
 
-The chat message includes the source location, selected text, and note for each comment. If the
-batch is too large for one chat message, the agent receives a request to read the open comments
-with `list_comments`. In a standalone viewer tab, **Copy prompt** puts a prompt on the clipboard.
+- **Annotate (`✦`)** — private, in-memory notes anchored to the exact `.tex` line for your AI
+  assistant. Use the **↑** button next to the annotation count (or **Send all**, or **Ctrl+Enter** /
+  **Command+Enter**) to send every open annotation on the current document to the paper's selected
+  agent, including source location, selected text, and note. (If the batch is too large for one chat
+  message, the agent is asked to read them with `list_comments`; in a standalone viewer tab, **Copy
+  prompt** copies a prompt to the clipboard.)
+- **Comment (`💬`)** — Git-backed **shared comments** for co-authors, stored inside the project at
+  `<project>/.weblatexmcp/comments/<thread-id>.json` (one file per thread, with archived/deleted
+  threads moved to `history/`). They appear by default as draggable UI-only pop-up cards on the PDF
+  (position persists) with a **Hide** toggle and pin count in the merged PDF toolbar — never baked
+  into the compiled PDF.
+
+### Merged PDF toolbar, Find, and Table of contents
+
+In the Web UI, the PDF host header and embedded viewer toolbar are merged into one compact bar:
+
+- Click the **PDF** label (hover reveals the download icon) to download the compiled file, or click
+  the root filename to switch the main `.tex` file.
+- Use **Table of contents** to jump through the PDF outline, and **Find in PDF** (**Ctrl/Cmd+F**) to
+  search rendered PDF text.
+- Open **⋯** for **Reload preview** and **Open in new tab**.
+- The PDF panel header no longer has maximize/close buttons — show, hide, or maximize the PDF from
+  **Layout** (**Alt+A**) or the Command Palette (**Ctrl/Cmd+K**).
 
 ## The LaTeX panel: edit the files yourself
 
@@ -207,7 +276,16 @@ The **LaTeX** panel opens the paper's files in an editor
 - **Double-click in the PDF** to open the source of that line. **Show in PDF** (Ctrl+Enter) goes the
   other way and marks the line. Both follow the last compile: after adding or removing lines,
   compile first, or the line can be off by as many.
-- **Select some text** and press the Claude button beside it to ask Claude about those lines.
+- **Project search & outline.** Toolbar buttons in the LaTeX panel (and **Ctrl/Cmd+Shift+F** /
+  **Ctrl/Cmd+Shift+O**) open **Find in paper** (project-wide search backed by `search_files`, with
+  regex, case sensitivity, and an exclude-comments option) and the active file's **Document outline**
+  (sections, figures, tables, algorithms, theorems/lemmas/propositions/definitions, and optional
+  `\label{}` toggle).
+- **Bibliography & citation health.** The book icon in the LaTeX toolbar opens the **References**
+  panel to browse/filter your `.bib` and insert `\cite{…}` at the cursor, run a **citation health**
+  check (missing, duplicate, uncited, incomplete entries), or search **Crossref**, **OpenAlex**, and
+  **arXiv** directly.
+- **Select some text** and press the agent button beside it to ask the agent about those lines.
 
 You and Claude can work on the same file at once:
 
@@ -220,7 +298,7 @@ You and Claude can work on the same file at once:
 - **One commit carries both.** What you type here counts as the changes of this paper's chat, so "commit
   and push" takes your edits with Claude's, whether Claude was running when you made them or not.
 
-Bibliographies are read-only here (ask Claude for a reference, so that it comes from DBLP or Crossref),
+Bibliographies are read-only here (ask Claude for a reference, so that it comes from Crossref or OpenAlex),
 and so is a file that is not UTF-8. The tab needs a shared server of this version or later: while an
 older one runs, it says so.
 
@@ -234,33 +312,60 @@ older one runs, it says so.
 - **⋯ → Remove paper…** takes a paper off the list (`unregister_project`). Nothing is deleted: its
   files stay on disk, and adding it again under the same name picks them up.
 - **⋯ → Labels** tags a paper. The label chips under the search box filter the list.
+- **⋯ → Paper settings…** opens a per-paper settings sheet for compile defaults (`compiler`,
+  `engine`, `timeoutSec`), rewrite-preservation mode (`off` / `prose` / `always`), git options
+  (`branch`, `tokenEnv`, `username`), and a shortcut to Auto-sync.
+- **Link code repo** opens an in-app folder explorer so you can browse local directories and link
+  (or unlink) an experiment repository beside the paper.
+- **⋯ → Past chats…** browses archived conversations and lets you **Restore** any of them.
 - Drag a paper, or a group's name, to reorder. **⋯ → Rename** gives a paper a title shown instead of
   its id; the id itself does not change. Clicking the title over the conversation renames it too.
 - Rest the pointer on a paper for its state, its id and its remote. **⋯ → Details** shows the rest.
-- A paper's dot shows its Claude's state: working, waiting for you, idle, or off.
+- A paper's dot shows its agent's state: working, waiting for you, idle, or off.
 
-**⟳ Pull**, in a git paper's header, fetches the latest version from its remote (Overleaf,
-GitHub…) through `project_sync` and recompiles the PDF. The UI saves any open source edits first.
-If local commits and the remote have diverged, Pull attempts a guarded rebase. If local work or a
-merge conflict blocks that operation, Pull sends a message to the paper's chat asking its agent
-to finish the pull while preserving local edits. Pull leaves the remote unchanged. A local folder
-has no Pull or Push button.
+### Sync dropdown, Interactive Sync Mode, and History
 
-**↑ Push** sends committed changes to the configured remote through the guarded push tool, which
-rebases onto the latest remote version first. The UI saves open source edits before the operation
-and refreshes the PDF when it completes. If uncommitted changes or conflicts block a push, the
-selected agent is asked to review the intended edits, commit them safely, and complete the push.
+The paper header consolidates remote sync and version control into the **Sync ▾** dropdown:
 
-Settings (the ⚙ at the bottom): the theme (the same nine as cc-servers), the font, the text size,
-**Credentials** (save Overleaf/GitHub tokens straight to the OS keychain), **System check** (TeX,
-git, and agent readiness), and **iPhone** pairing. Appearance settings are kept in the browser.
-**Alt+S** hides the side bar.
+- **Get updates** fetches the latest version from the remote (`project_sync`) and recompiles. If
+  local commits and the remote diverged, it tries a guarded rebase; if local work or conflicts block
+  it, it asks the paper's agent to finish safely.
+- **Send updates** sends committed changes via the guarded `push` tool (rebasing first). Uncommitted
+  changes or conflicts are handed to the agent to review and resolve.
+- **Auto-sync** (Interactive Sync Mode) polls the remote in the background while the paper is active
+  (`15s`, `30s`, `1m`, `2m`, or `5m`), with an optional auto-compile on clean updates and four
+  overlapping-edit policies:
+  - **`pause`** — pause and notify you on overlapping edits.
+  - **`ask`** — ask you what to keep before combining.
+  - **`propose`** — suggest a combined version for review.
+  - **`auto`** — combine obvious overlaps automatically.
+- **Sync details…** opens the full Auto-sync dialog with status, **Sync now**, and conflict-review
+  actions.
+- **History** opens the History / Git drawer showing edited files, inline diffs, ahead/behind counts,
+  peer/overlap indicators, saved versions (commits), and saved drafts (shelves) with one-click
+  restore.
 
-**Layout** (Alt+A) lets you choose which of Chat, PDF, and LaTeX are visible, their order, and how
-they are arranged: side by side, stacked, or with two panels sharing one side. Drag a divider to
-resize the panels, or double-click it to equalize their sizes. The arrangement is remembered in
-the browser. Jumps between the PDF and LaTeX reveal the destination panel. Use **×** in either
-panel’s header to close it and return to the remaining panels. **Default** restores Chat and PDF
+A local folder has no remote **Get updates** / **Send updates** / **Auto-sync** options, only
+**History**.
+
+### Footer, Feedback, and Settings
+
+The sidebar footer shows the compact status row (`dev` chip in dev mode, connection badge, and
+version) above **Feedback** and Settings (**⚙**). **Feedback** opens the Send feedback dialog to run
+`/session-feedback` or copy the command so you can file a scrubbed bug report from the current
+session.
+
+Settings (**⚙**): the theme (the same nine as cc-servers), the font, the text size,
+**Credentials** (save Overleaf/GitHub tokens straight to the OS keychain), **API keys** (encrypted
+voice provider keys), **System check** (TeX, git, and agent readiness), and **iPhone** pairing.
+Appearance settings are kept in the browser. **Alt+S** hides the side bar.
+
+**Layout** (**Alt+A**) lets you choose which of Chat, PDF, and LaTeX are visible, their order, and
+how they are arranged: side by side, stacked, or with two panels sharing one side. Drag a divider to
+resize the panels, or double-click it to equalize their sizes. The arrangement is remembered per
+paper in the browser. Jumps between the PDF and LaTeX reveal the destination panel. The **LaTeX**
+panel header includes maximize and **×** close buttons; use **Layout** (**Alt+A**) or the Command
+Palette (**Ctrl/Cmd+K**) to toggle or maximize the **PDF** panel. **Default** restores Chat and PDF
 side by side. **Overleaf** places LaTeX on the left and PDF on the right.
 
 ## Dev mode: improve the UI from the UI

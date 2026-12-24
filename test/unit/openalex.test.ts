@@ -292,7 +292,10 @@ describe('OpenAlexService.resolveDoi', () => {
     await expect(svc.resolveDoi('crossref:10.1109/CVPR.2016.90')).rejects.toThrow(
       /not an OpenAlex record key/,
     );
-    await expect(svc.resolveDoi('conf/cvpr/HeZRS16')).rejects.toThrow(/not an OpenAlex record key/);
+    await expect(svc.resolveDoi('10.1109/CVPR.2016.90')).rejects.toThrow(
+      /not an OpenAlex record key/,
+    );
+    await expect(svc.resolveDoi('conf/cvpr/HeZRS16')).rejects.toThrow(/not a valid reference key/);
   });
 
   it('rejects a path-traversal attempt without making a request', async () => {

@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/server';
 import type { AppContext } from '../context.js';
 import { errorResult } from '../lib/errors.js';
+import { quoteId } from '../lib/projectId.js';
 import { compileDefaultsSchema } from '../lib/compileDefaults.js';
 import type { CompileDefaults } from '../lib/compileDefaults.js';
 
@@ -61,7 +62,9 @@ export function registerSetCompileDefaults(server: McpServer, ctx: AppContext): 
         if (defaults === undefined && !clear) {
           const stored = await ctx.compileDefaults.get(id);
           return {
-            content: [{ type: 'text', text: `${id}: compile defaults: ${describe(stored)}` }],
+            content: [
+              { type: 'text', text: `${quoteId(id)}: compile defaults: ${describe(stored)}` },
+            ],
             structuredContent: { defaults: stored, previous: stored, changed: false },
           };
         }
@@ -78,7 +81,7 @@ export function registerSetCompileDefaults(server: McpServer, ctx: AppContext): 
               {
                 type: 'text',
                 text:
-                  `${id}: compile defaults set to: ${describe(now)}` +
+                  `${quoteId(id)}: compile defaults set to: ${describe(now)}` +
                   ` (was: ${describe(previous)}).`,
               },
             ],

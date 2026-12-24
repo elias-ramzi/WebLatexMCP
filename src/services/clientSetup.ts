@@ -3,6 +3,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadSkills } from '../lib/skills.js';
+import { toPosix } from '../lib/paths.js';
+import { quoteId } from '../lib/projectId.js';
 
 /**
  * One-command setup for desktop apps — Antigravity, Mistral Vibe, and Claude Desktop — so users
@@ -294,7 +296,7 @@ async function setupMistralVibe(
     await writeFile(configPath, `${existing}${sep}${block}`, 'utf8');
     filesWritten.push(configPath);
   } else {
-    notes.push(`Kept existing web-latex-mcp entry in ${configPath}.`);
+    notes.push(`Kept existing web-latex-mcp entry in ${quoteId(toPosix(configPath))}.`);
   }
 
   notes.push(

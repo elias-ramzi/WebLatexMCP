@@ -1662,7 +1662,8 @@ export class FileService {
     let currentBytes: Buffer | undefined;
     try {
       currentBytes = await readFile(abs);
-    } catch {
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
       currentBytes = undefined; // file does not exist yet
     }
     if (
@@ -1758,7 +1759,8 @@ export class FileService {
     let current: Buffer | undefined;
     try {
       current = await readFile(abs);
-    } catch {
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
       current = undefined; // file does not exist yet
     }
     if (
@@ -1790,12 +1792,6 @@ export class FileService {
     };
   }
 
-  /**
-   * Apply surgical edits. Each is either a string replacement (whose `oldString` must match
-   * uniquely unless `replaceAll` is set) or a line range (`startLine`/`endLine`, 1-based and
-   * inclusive — see `RangeEditOp`). All edits are applied in memory and only written if every
-   * edit succeeds (atomic) — so a failure leaves the file untouched.
-   */
   /**
    * The planning half of {@link applyEdits}: every guard a single-file edit runs — the link
    * check, the external-change check, UTF-8 exactness, and every edit-level refusal of
@@ -2069,7 +2065,13 @@ export class FileService {
     if (!info.isFile()) {
       throw new Error(`Not a file: "${relPath}"`);
     }
-    const currentBytes = await readFile(abs).catch(() => null);
+    let currentBytes: Buffer | null;
+    try {
+      currentBytes = await readFile(abs);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+      currentBytes = null;
+    }
     if (!opts.overrideExternalChanges && this.revisions.hasBaseline(abs)) {
       if (currentBytes !== null && this.isChangedOnDisk(abs, currentBytes)) {
         throw new ExternalChangeError(relPath);
@@ -2178,6 +2180,10 @@ export class FileService {
   ): Promise<void> {
     const entries = await readdir(dir, { withFileTypes: true });
     const followLinks = this.followsUserLinks(root);
+    if (followLinks && seen.size === 0) {
+      const realRoot = await realpath(dir).catch(() => null);
+      if (realRoot !== null) seen.add(realRoot);
+    }
     for (const entry of entries) {
       if (entry.name === '.git') continue;
       const full = path.join(dir, entry.name);

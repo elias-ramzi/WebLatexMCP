@@ -149,6 +149,75 @@ describe('remote device stores', () => {
     await Promise.all([store.settled(), fresh.settled()]);
   });
 
+  it('revokes all immediately and retries pending ids after a devices write failure', async () => {
+    const ws = await workspace();
+    const directory = await ensureDaemonRemoteDir(ws);
+    let failDevices = false;
+    const store = new RemoteDeviceStore({
+      directory: async () => directory,
+      strict: true,
+      write: async (target, content) => {
+        if (failDevices && target.endsWith('devices.json')) {
+          throw new Error('injected devices failure');
+        }
+        await writeFileAtomic(target, content);
+      },
+    });
+    await store.load();
+    const first = await store.pair(store.openCode().code, 'First');
+    const second = await store.pair(store.openCode().code, 'Second');
+
+    failDevices = true;
+    const revoking = store.revokeAll();
+    expect(store.authenticate(first.token)).toBeUndefined();
+    expect(store.authenticate(second.token)).toBeUndefined();
+    await expect(revoking).rejects.toThrow('injected devices failure');
+    expect(store.list()).toEqual([]);
+
+    // The visible list is empty, but the pending ids must still be retried.
+    failDevices = false;
+    await expect(store.revokeAll()).resolves.toBe(0);
+    const fresh = new RemoteDeviceStore({ directory: async () => directory, strict: true });
+    await fresh.load();
+    expect(fresh.list()).toEqual([]);
+    expect(fresh.authenticate(first.token)).toBeUndefined();
+    expect(fresh.authenticate(second.token)).toBeUndefined();
+    const repair = await store.pair(store.openCode().code, 'After retry');
+    expect(store.authenticate(repair.token)?.id).toBe(repair.device.id);
+    await Promise.all([store.settled(), fresh.settled()]);
+  });
+
+  it('retries revoke all after a journal write failure', async () => {
+    const ws = await workspace();
+    const directory = await ensureDaemonRemoteDir(ws);
+    let failJournal = false;
+    const store = new RemoteDeviceStore({
+      directory: async () => directory,
+      strict: true,
+      write: async (target, content) => {
+        if (failJournal && target.endsWith('revocations.json')) {
+          throw new Error('injected journal failure');
+        }
+        await writeFileAtomic(target, content);
+      },
+    });
+    await store.load();
+    const paired = await store.pair(store.openCode().code, 'Phone');
+
+    failJournal = true;
+    await expect(store.revokeAll()).rejects.toThrow(/journal/);
+    expect(store.authenticate(paired.token)).toBeUndefined();
+    expect(store.list()).toEqual([]);
+
+    failJournal = false;
+    await expect(store.revokeAll()).resolves.toBe(0);
+    const fresh = new RemoteDeviceStore({ directory: async () => directory, strict: true });
+    await fresh.load();
+    expect(fresh.list()).toEqual([]);
+    expect(fresh.authenticate(paired.token)).toBeUndefined();
+    await Promise.all([store.settled(), fresh.settled()]);
+  });
+
   it('revokes in memory while an earlier pairing write is still blocked', async () => {
     const ws = await workspace();
     const directory = await ensureDaemonRemoteDir(ws);

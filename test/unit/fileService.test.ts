@@ -825,16 +825,12 @@ describe.skipIf(process.platform === 'win32')(
         expect(await follow.list(cyc, { filter: 'all' })).toEqual([
           { path: 'main.tex', type: 'tex', sizeBytes: 5 },
           { path: 'sub/a.bib', type: 'bib', sizeBytes: 4 },
-          { path: 'sub/up/main.tex', type: 'tex', sizeBytes: 5 },
-          { path: 'sub/up/sub/a.bib', type: 'bib', sizeBytes: 4 },
         ]);
         expect(await follow.list(cyc, { filter: 'tex' })).toEqual([
           { path: 'main.tex', type: 'tex', sizeBytes: 5 },
-          { path: 'sub/up/main.tex', type: 'tex', sizeBytes: 5 },
         ]);
         expect(await follow.list(cyc, { filter: 'bib' })).toEqual([
           { path: 'sub/a.bib', type: 'bib', sizeBytes: 4 },
-          { path: 'sub/up/sub/a.bib', type: 'bib', sizeBytes: 4 },
         ]);
       } finally {
         await rm(cyc, { recursive: true, force: true });

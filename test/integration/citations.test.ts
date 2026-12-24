@@ -14,7 +14,8 @@ import { ViewerService } from '../../src/services/viewer.js';
 import { SyncTexService } from '../../src/services/synctex.js';
 import { CommentStore } from '../../src/services/commentStore.js';
 import { CredentialResolver } from '../../src/services/auth.js';
-import { DblpService, type FetchResponse } from '../../src/services/dblp.js';
+import { ArxivService } from '../../src/services/arxiv.js';
+import { CrossrefService, type FetchResponse } from '../../src/services/crossref.js';
 import { ReferenceResolver } from '../../src/services/referenceResolver.js';
 import { DoctorService } from '../../src/services/doctor.js';
 import { ProjectManager } from '../../src/services/projectManager.js';
@@ -29,8 +30,9 @@ import { UpdateService } from '../../src/services/updater.js';
 import type { AppContext } from '../../src/context.js';
 import type { ServerConfig } from '../../src/types.js';
 
+const DOI = '10.1109/CVPR.2016.90';
 const BIBTEX =
-  '@inproceedings{DBLP:conf/cvpr/HeZRS16,\n' +
+  '@inproceedings{He_2016,\n' +
   '  author = {Kaiming He and others},\n' +
   '  title = {Deep Residual Learning for Image Recognition},\n' +
   '  year = {2016}\n}';
@@ -96,16 +98,10 @@ describe('citation tools + .bib guard against a bare-repo stand-in', () => {
       synctex: new SyncTexService(),
       comments: new CommentStore(),
       credentials: new CredentialResolver({}),
-      // Only DBLP is stubbed: every key in this suite is a DBLP one, and the resolver routes by
-      // the key. The other two backends throw if consulted, so a routing regression that sent a
-      // dblp: key to Crossref would fail loudly here rather than quietly fetching nothing.
+      // Only Crossref is stubbed: every key in this suite is a Crossref DOI, and the resolver
+      // routes by the key.
       references: new ReferenceResolver({
-        dblp: new DblpService(() => Promise.resolve(ok(BIBTEX))),
-        crossref: {
-          search: () => Promise.reject(new Error('crossref must not be consulted in this suite')),
-          fetchBibtex: () =>
-            Promise.reject(new Error('crossref must not be consulted in this suite')),
-        },
+        crossref: new CrossrefService(() => Promise.resolve(ok(BIBTEX))),
         openalex: {
           search: () => Promise.reject(new Error('openalex must not be consulted in this suite')),
           resolveDoi: () =>
@@ -116,6 +112,7 @@ describe('citation tools + .bib guard against a bare-repo stand-in', () => {
             Promise.reject(new Error('datacite must not be consulted in this suite')),
         },
       }),
+      arxiv: new ArxivService(() => Promise.reject(new Error('arxiv must not be consulted'))),
       doctor: new DoctorService(),
       sessions: new SessionRegistry(workspace, config.sessionId),
       shelves: new ShelfStore(workspace, config.sessionId),
@@ -166,7 +163,7 @@ describe('citation tools + .bib guard against a bare-repo stand-in', () => {
     expect(await readFile(path.join(dir, 'refs.bib'), 'utf8')).toContain('ok2020');
   });
 
-  it('add_citation appends DBLP-fetched BibTeX and is idempotent', async () => {
+  it('add_citation appends Crossref-fetched BibTeX and is idempotent', async () => {
     const { client, dir } = await setup({
       'main.tex': 'x\n',
       'refs.bib': '@misc{seed, title={Seed}}\n',
@@ -174,12 +171,12 @@ describe('citation tools + .bib guard against a bare-repo stand-in', () => {
 
     const added = await client.callTool({
       name: 'add_citation',
-      arguments: { key: 'conf/cvpr/HeZRS16' },
+      arguments: { key: DOI },
     });
     expect(added.isError).toBeFalsy();
     const structured = added.structuredContent as { added: boolean; key: string; path: string };
     expect(structured.added).toBe(true);
-    expect(structured.key).toBe('DBLP:conf/cvpr/HeZRS16');
+    expect(structured.key).toBe('He_2016');
     expect(structured.path).toBe('refs.bib');
 
     const onDisk = await readFile(path.join(dir, 'refs.bib'), 'utf8');
@@ -189,7 +186,7 @@ describe('citation tools + .bib guard against a bare-repo stand-in', () => {
     // Adding the same key again is a no-op.
     const again = await client.callTool({
       name: 'add_citation',
-      arguments: { key: 'conf/cvpr/HeZRS16' },
+      arguments: { key: DOI },
     });
     const againStructured = again.structuredContent as { added: boolean; alreadyPresent: boolean };
     expect(againStructured.added).toBe(false);
@@ -204,7 +201,7 @@ describe('citation tools + .bib guard against a bare-repo stand-in', () => {
     // sniffing for a root file: a path that writes nothing must claim nothing.
     const { client, dir } = await setup({
       'main.tex': 'x\n',
-      'refs.bib': '@misc{DBLP:conf/cvpr/HeZRS16, title={Already here}}\n',
+      'refs.bib': '@misc{He_2016, title={Already here}}\n',
     });
 
     // The caller reads it, so the guard is armed on what it saw.
@@ -214,12 +211,12 @@ describe('citation tools + .bib guard against a bare-repo stand-in', () => {
     });
 
     // The user edits the bibliography by hand, in Overleaf.
-    const edited = '@misc{DBLP:conf/cvpr/HeZRS16, title={Edited by the user}}\n';
+    const edited = '@misc{He_2016, title={Edited by the user}}\n';
     await writeFile(path.join(dir, 'refs.bib'), edited, 'utf8');
 
     const noop = await client.callTool({
       name: 'add_citation',
-      arguments: { key: 'conf/cvpr/HeZRS16' },
+      arguments: { key: DOI },
     });
     expect((noop.structuredContent as { added: boolean }).added).toBe(false);
 
@@ -248,7 +245,7 @@ describe('citation tools + .bib guard against a bare-repo stand-in', () => {
 
     const added = await client.callTool({
       name: 'add_citation',
-      arguments: { key: 'conf/cvpr/HeZRS16' },
+      arguments: { key: DOI },
     });
     expect(added.isError).toBeFalsy();
     const onDisk = await readFile(path.join(dir, 'refs.bib'), 'utf8');
@@ -312,7 +309,7 @@ describe('citation tools + .bib guard against a bare-repo stand-in', () => {
     const { client } = await setup({ 'a.bib': '', 'b.bib': '' });
     const res = await client.callTool({
       name: 'add_citation',
-      arguments: { key: 'conf/cvpr/HeZRS16' },
+      arguments: { key: DOI },
     });
     expect(res.isError).toBe(true);
     expect(JSON.stringify(res.content)).toContain('Multiple .bib files');
@@ -339,7 +336,7 @@ describe('citation tools + .bib guard against a bare-repo stand-in', () => {
     // A new entry arrives without the dropped field; the old one is left as it was.
     const added = await client.callTool({
       name: 'add_citation',
-      arguments: { key: 'conf/cvpr/HeZRS16' },
+      arguments: { key: DOI },
     });
     expect(added.isError).toBeFalsy();
     expect((added.structuredContent as { profileRemoved?: string[] }).profileRemoved).toEqual([
