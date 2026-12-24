@@ -961,6 +961,10 @@ describe('ViewerService document view', () => {
     expect(html).toContain('.wlm-scard {');
     expect(html).toContain("hideBtn.textContent = 'Hide';");
     expect(html).toContain("const SHARED_HIDDEN_KEY = 'wlm-shared-hidden:' + ID;");
+    expect(html).toContain("const SHARED_POS_KEY = 'wlm-shared-pos:' + ID;");
+    expect(html).toContain('wlm-scard-grip');
+    expect(html).toContain('head.setPointerCapture(ev.pointerId)');
+    expect(html).toContain("head.title = 'Drag to move (double-click to reset position)'");
     expect(html).toContain("node.closest('.wlm-scard, .wlm-spin')");
     expect(html).toContain("e.target.closest('.wlm-spin, .wlm-scard')");
     expect(html).toContain('setSharedCollapsed(t, true);');

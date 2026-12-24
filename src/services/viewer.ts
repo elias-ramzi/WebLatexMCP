@@ -633,10 +633,15 @@ const COMMENT_CSS = `  button.wlm-send { display: none; }
     border-color: #6366f1;
     box-shadow: 0 6px 20px rgba(30, 27, 75, 0.36); }
   .wlm-scard.resolved { border-left-color: #64748b; opacity: 0.82; }
-  .wlm-scard-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 4px; }
+  .wlm-scard.dragging { z-index: 12; transition: none; box-shadow: 0 10px 28px rgba(0,0,0,.42); }
+  .wlm-scard-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 4px;
+    cursor: grab; user-select: none; touch-action: none; }
+  .wlm-scard.dragging .wlm-scard-head { cursor: grabbing; }
+  .wlm-scard-grip { flex: none; opacity: 0.45; color: var(--wlm-muted, #9aa); display: inline-flex; }
+  .wlm-scard-head:hover .wlm-scard-grip { opacity: 0.85; }
   .wlm-scard-title { font-size: 11px; font-weight: 600; color: light-dark(#3730a3, #a5b4fc);
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;
-    display: inline-flex; align-items: center; gap: 4px; }
+    display: inline-flex; align-items: center; gap: 4px; flex: 1; }
   .wlm-scard-hide { flex: none; border: 1px solid transparent; background: transparent;
     color: var(--wlm-muted, #9aa); font: 500 10.5px/1 system-ui, sans-serif;
     padding: 3px 6px; border-radius: 5px; cursor: pointer; }
@@ -1959,6 +1964,7 @@ function startEdit(item, c) {
 const sbase = () => '/p/' + encodeURIComponent(ID) + '/shared-comments';
 const SHARED_AUTHOR_KEY = 'wlm-shared-author';
 const SHARED_HIDDEN_KEY = 'wlm-shared-hidden:' + ID;
+const SHARED_POS_KEY = 'wlm-shared-pos:' + ID;
 function loadHiddenShared() {
   try {
     const raw = localStorage.getItem(SHARED_HIDDEN_KEY);
@@ -1967,10 +1973,46 @@ function loadHiddenShared() {
     return Array.isArray(arr) ? new Set(arr.filter((v) => typeof v === 'string')) : new Set();
   } catch { return new Set(); }
 }
+function loadSharedPos() {
+  const m = new Map();
+  try {
+    const raw = localStorage.getItem(SHARED_POS_KEY);
+    if (!raw) return m;
+    const obj = JSON.parse(raw);
+    if (!obj || typeof obj !== 'object') return m;
+    for (const [k, v] of Object.entries(obj)) {
+      if (v && typeof v === 'object' && Number.isFinite(v.fx) && Number.isFinite(v.fy)) {
+        m.set(k, { fx: v.fx, fy: v.fy });
+      }
+    }
+  } catch {}
+  return m;
+}
 const hiddenShared = loadHiddenShared();
+const sharedPos = loadSharedPos();
 const shownResolvedShared = new Set();
 function saveHiddenShared() {
   try { localStorage.setItem(SHARED_HIDDEN_KEY, JSON.stringify([...hiddenShared])); } catch {}
+}
+function saveSharedPos() {
+  try { localStorage.setItem(SHARED_POS_KEY, JSON.stringify(Object.fromEntries(sharedPos))); } catch {}
+}
+function forgetSharedUiState(tid) {
+  hiddenShared.delete(tid);
+  shownResolvedShared.delete(tid);
+  sharedPos.delete(tid);
+  saveHiddenShared();
+  saveSharedPos();
+}
+function clampSharedCardPos(left, top, cardW, pageDiv) {
+  const cr = container.getBoundingClientRect();
+  const pr = pageDiv.getBoundingClientRect();
+  const minLeft = Math.min(4, cr.left - pr.left + 4);
+  const maxLeft = Math.max(pageDiv.clientWidth - cardW - 4, cr.right - pr.left - cardW - 4);
+  return {
+    left: Math.max(minLeft, Math.min(maxLeft, left)),
+    top: Math.max(4, top),
+  };
 }
 function isSharedCollapsed(t) {
   return hiddenShared.has(t.id) || (t.resolved && !shownResolvedShared.has(t.id));
@@ -2176,9 +2218,7 @@ spopDel.addEventListener('click', async () => {
     const r = await fetch(sbase() + '/' + encodeURIComponent(t.id) + '/delete', { method: 'POST' });
     if (r.ok) {
       closeSpop();
-      hiddenShared.delete(t.id);
-      shownResolvedShared.delete(t.id);
-      saveHiddenShared();
+      forgetSharedUiState(t.id);
       flash('shared comment deleted');
       await refreshSharedComments();
     } else flash('delete failed');
@@ -2292,6 +2332,11 @@ function renderSharedHighlights() {
 
         const head = document.createElement('div');
         head.className = 'wlm-scard-head';
+        head.title = 'Drag to move (double-click to reset position)';
+        const grip = document.createElement('span');
+        grip.className = 'wlm-scard-grip';
+        grip.setAttribute('aria-hidden', 'true');
+        grip.innerHTML = '<svg width="8" height="12" viewBox="0 0 8 12" fill="currentColor"><circle cx="2" cy="2" r="1"/><circle cx="6" cy="2" r="1"/><circle cx="2" cy="6" r="1"/><circle cx="6" cy="6" r="1"/><circle cx="2" cy="10" r="1"/><circle cx="6" cy="10" r="1"/></svg>';
         const title = document.createElement('span');
         title.className = 'wlm-scard-title';
         title.textContent = t.author + ' · ' + formatShortDate(t.createdAt);
@@ -2311,7 +2356,62 @@ function renderSharedHighlights() {
           ev.stopPropagation();
           setSharedCollapsed(t, true);
         });
-        head.append(title, hideBtn);
+        head.append(grip, title, hideBtn);
+        head.addEventListener('pointerdown', (ev) => {
+          if (ev.button !== 0) return;
+          if (ev.target && ev.target.closest && ev.target.closest('button')) return;
+          ev.preventDefault();
+          ev.stopPropagation();
+          const startX = ev.clientX;
+          const startY = ev.clientY;
+          const startLeft = parseFloat(card.style.left) || 0;
+          const startTop = parseFloat(card.style.top) || 0;
+          const cardW = card.offsetWidth || 220;
+          let moved = false;
+          let lastLeft = startLeft;
+          let lastTop = startTop;
+          card.classList.add('dragging');
+          try { head.setPointerCapture(ev.pointerId); } catch {}
+          const onMove = (me) => {
+            if (me.pointerId !== ev.pointerId) return;
+            const dx = me.clientX - startX;
+            const dy = me.clientY - startY;
+            if (!moved && Math.hypot(dx, dy) < 3) return;
+            moved = true;
+            const clamped = clampSharedCardPos(startLeft + dx, startTop + dy, cardW, view.div);
+            lastLeft = clamped.left;
+            lastTop = clamped.top;
+            card.style.left = lastLeft + 'px';
+            card.style.top = lastTop + 'px';
+          };
+          const onEnd = (ue) => {
+            if (ue.pointerId !== ev.pointerId) return;
+            card.classList.remove('dragging');
+            head.removeEventListener('pointermove', onMove);
+            head.removeEventListener('pointerup', onEnd);
+            head.removeEventListener('pointercancel', onEnd);
+            try { head.releasePointerCapture(ev.pointerId); } catch {}
+            if (moved && view.div.clientWidth > 0 && view.div.clientHeight > 0) {
+              sharedPos.set(t.id, {
+                fx: lastLeft / view.div.clientWidth,
+                fy: lastTop / view.div.clientHeight,
+              });
+              saveSharedPos();
+            }
+          };
+          head.addEventListener('pointermove', onMove);
+          head.addEventListener('pointerup', onEnd);
+          head.addEventListener('pointercancel', onEnd);
+        });
+        head.addEventListener('dblclick', (ev) => {
+          if (ev.target && ev.target.closest && ev.target.closest('button')) return;
+          ev.stopPropagation();
+          if (sharedPos.delete(t.id)) {
+            saveSharedPos();
+            renderSharedHighlights();
+            flash('comment position reset');
+          }
+        });
         card.appendChild(head);
 
         const msgs = document.createElement('div');
@@ -2377,21 +2477,37 @@ function renderSharedHighlights() {
         view.div.appendChild(card);
 
         if (!cardsByPage.has(view.div)) cardsByPage.set(view.div, []);
-        cardsByPage.get(view.div).push({ card, pinY });
+        cardsByPage.get(view.div).push({ id: t.id, card, pinY });
       }
     }
     const cRight = container.getBoundingClientRect().right;
     for (const [pageDiv, entries] of cardsByPage) {
       const cardW = Math.min(220, Math.max(150, pageDiv.clientWidth - 20));
       const rightRoom = cRight - pageDiv.getBoundingClientRect().right;
-      const leftPx = rightRoom >= cardW + 24
+      const autoLeftPx = rightRoom >= cardW + 24
         ? (pageDiv.clientWidth + 12)
         : Math.max(8, pageDiv.clientWidth - cardW - 10);
-      entries.sort((a, b) => a.pinY - b.pinY);
-      let prevBottom = 0;
+      const autoEntries = [];
       for (const entry of entries) {
         entry.card.style.width = cardW + 'px';
-        entry.card.style.left = leftPx + 'px';
+        const custom = sharedPos.get(entry.id);
+        if (custom && pageDiv.clientWidth > 0 && pageDiv.clientHeight > 0) {
+          const clamped = clampSharedCardPos(
+            custom.fx * pageDiv.clientWidth,
+            custom.fy * pageDiv.clientHeight,
+            cardW,
+            pageDiv,
+          );
+          entry.card.style.left = clamped.left + 'px';
+          entry.card.style.top = clamped.top + 'px';
+        } else {
+          autoEntries.push(entry);
+        }
+      }
+      autoEntries.sort((a, b) => a.pinY - b.pinY);
+      let prevBottom = 0;
+      for (const entry of autoEntries) {
+        entry.card.style.left = autoLeftPx + 'px';
         const top = Math.max(prevBottom ? prevBottom + 8 : 8, entry.pinY - 12);
         entry.card.style.top = top + 'px';
         prevBottom = top + (entry.card.offsetHeight || 96);
@@ -2474,11 +2590,7 @@ function renderSharedPanel() {
       delBtn.disabled = true;
       try {
         const r = await fetch(sbase() + '/' + encodeURIComponent(t.id) + '/delete', { method: 'POST' });
-        if (r.ok) {
-          hiddenShared.delete(t.id);
-          shownResolvedShared.delete(t.id);
-          saveHiddenShared();
-        }
+        if (r.ok) forgetSharedUiState(t.id);
       } catch {}
       await refreshSharedComments();
     };
