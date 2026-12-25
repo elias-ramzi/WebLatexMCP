@@ -94,7 +94,7 @@ Prefer manual setup? See the [installation guides](docs/install/README.md).
 
 Everything runs locally on your machine with no cloud proxy. Overleaf and GitHub tokens are stored
 directly in your **OS keychain** via **Settings → Credentials** (or the local credential portal) —
-they never pass through chat or touch `.git/config`, and `.bib` edits are write-guarded. Every
+they never pass through chat or touch `.git/config`. Every
 bundled skill is statically audited in CI with [NVIDIA SkillSpector](https://github.com/NVIDIA/skillspector)
 (0 findings).
 
