@@ -33,7 +33,21 @@ struct DirectPaired: Decodable {
 
 struct DirectConnectionOps: Sendable {
     let callTool: @Sendable (String, [String: Value]) async throws -> (text: String, isError: Bool)
+    let callJSON: @Sendable (String, [String: Value]) async throws -> (data: Data, text: String, isError: Bool)
     let disconnect: @Sendable () async -> Void
+
+    init(
+        callTool: @escaping @Sendable (String, [String: Value]) async throws -> (text: String, isError: Bool),
+        callJSON: (@Sendable (String, [String: Value]) async throws -> (data: Data, text: String, isError: Bool))? = nil,
+        disconnect: @escaping @Sendable () async -> Void
+    ) {
+        self.callTool = callTool
+        self.callJSON = callJSON ?? { name, arguments in
+            let answer = try await callTool(name, arguments)
+            return (Data(answer.text.utf8), answer.text, answer.isError)
+        }
+        self.disconnect = disconnect
+    }
 }
 
 /// A monotonic id travels with each client, so an old completion can never retire or publish a
@@ -106,7 +120,11 @@ actor DirectMCPClient {
     private static let authStatusPattern = #"(?i)\b(?:http(?:\s+error)?|status(?:\s*code)?|error|code)\s*[:=]?\s*(?:401|403)\b"#
     private static let authPhrasePattern = #"(?i)\b(?:unauthorized|authentication\s+required|access\s+forbidden|invalid\s+(?:bearer\s+)?token|token\s+revoked)\b"#
 
+    private let endpoint: URL?
+    private let token: String?
+    private let sessionConfiguration: URLSessionConfiguration?
     private let makeOps: @Sendable () async throws -> DirectConnectionOps
+    private var httpSession: URLSession?
     private var connection: DirectConnection?
     private var pending: Task<DirectConnection, Error>?
     private var pendingID: Int?
@@ -118,13 +136,20 @@ actor DirectMCPClient {
     /// Ensures each connection id is disconnected at most once even if close and settle overlap.
     private var disconnectedIDs: Set<Int> = []
 
-    init(endpoint: URL, token: String) {
+    init(endpoint: URL, token: String, configuration: URLSessionConfiguration = .ephemeral) {
+        let baseConfig = (configuration.copy() as? URLSessionConfiguration) ?? .ephemeral
+        baseConfig.waitsForConnectivity = false
+        baseConfig.requestCachePolicy = .reloadIgnoringLocalCacheData
+        self.endpoint = endpoint
+        self.token = token
+        self.sessionConfiguration = baseConfig
         self.makeOps = {
-            let configuration = URLSessionConfiguration.ephemeral
-            configuration.waitsForConnectivity = false
+            let transportConfig = (baseConfig.copy() as? URLSessionConfiguration) ?? .ephemeral
+            transportConfig.waitsForConnectivity = false
+            transportConfig.requestCachePolicy = .reloadIgnoringLocalCacheData
             let transport = HTTPClientTransport(
                 endpoint: endpoint,
-                configuration: configuration,
+                configuration: transportConfig,
                 requestModifier: { request in
                     var modified = request
                     modified.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
@@ -136,27 +161,80 @@ actor DirectMCPClient {
                 return DirectConnectionOps(
                     callTool: { name, arguments in
                         let answer = try await client.callTool(name: name, arguments: arguments)
-                        let text = answer.content.map { item -> String in
-                            switch item {
-                            case .text(let text, _, _): return text
-                            default: return ""
-                            }
-                        }.filter { !$0.isEmpty }.joined(separator: "\n")
+                        let text = Self.extractText(from: answer.content)
                         return (text, answer.isError == true)
                     },
+                    callJSON: { name, arguments in
+                        let context: RequestContext<CallTool.Result> = try await client.callTool(
+                            name: name, arguments: arguments)
+                        let answer = try await context.value
+                        let text = Self.extractText(from: answer.content)
+                        let data: Data
+                        if let structured = answer.structuredContent, structured != .null {
+                            data = try JSONEncoder().encode(structured)
+                        } else {
+                            data = Data(text.utf8)
+                        }
+                        return (data, text, answer.isError == true)
+                    },
                     disconnect: {
+                        let sessionID = await transport.sessionID
                         await client.disconnect()
+                        if let sessionID {
+                            await Self.terminateRemoteSession(
+                                endpoint: endpoint,
+                                token: token,
+                                sessionID: sessionID,
+                                configuration: baseConfig
+                            )
+                        }
                     })
             } catch {
+                let sessionID = await transport.sessionID
                 await client.disconnect()
                 await transport.disconnect()
+                if let sessionID {
+                    await Self.terminateRemoteSession(
+                        endpoint: endpoint,
+                        token: token,
+                        sessionID: sessionID,
+                        configuration: baseConfig
+                    )
+                }
                 throw error
             }
         }
     }
 
-    init(makeOps: @escaping @Sendable () async throws -> DirectConnectionOps) {
+    init(
+        endpoint: URL,
+        token: String,
+        configuration: URLSessionConfiguration = .ephemeral,
+        makeOps: @escaping @Sendable () async throws -> DirectConnectionOps
+    ) {
+        let baseConfig = (configuration.copy() as? URLSessionConfiguration) ?? .ephemeral
+        baseConfig.waitsForConnectivity = false
+        baseConfig.requestCachePolicy = .reloadIgnoringLocalCacheData
+        self.endpoint = endpoint
+        self.token = token
+        self.sessionConfiguration = baseConfig
         self.makeOps = makeOps
+    }
+
+    init(makeOps: @escaping @Sendable () async throws -> DirectConnectionOps) {
+        self.endpoint = nil
+        self.token = nil
+        self.sessionConfiguration = nil
+        self.makeOps = makeOps
+    }
+
+    private static func extractText(from content: [Tool.Content]) -> String {
+        content.map { item -> String in
+            switch item {
+            case .text(let text, _, _): return text
+            default: return ""
+            }
+        }.filter { !$0.isEmpty }.joined(separator: "\n")
     }
 
     deinit {
@@ -202,9 +280,34 @@ actor DirectMCPClient {
         return error
     }
 
+    static func terminateRemoteSession(
+        endpoint: URL,
+        token: String,
+        sessionID: String,
+        configuration: URLSessionConfiguration = .ephemeral
+    ) async {
+        let session = makeSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        var request = URLRequest(url: endpoint, timeoutInterval: 5)
+        request.httpMethod = "DELETE"
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue(sessionID, forHTTPHeaderField: "MCP-Session-Id")
+        _ = try? await session.data(for: request)
+    }
+
+    private static func shouldInvalidate(on error: Error) -> Bool {
+        if error is EncodingError || error is DecodingError { return false }
+        let text = "\(error.localizedDescription) \(String(describing: error))"
+        if text.contains("Server error: 503") || text.contains("Too many requests") {
+            return false
+        }
+        return true
+    }
+
     private static func makeSession(configuration: URLSessionConfiguration) -> URLSession {
         let config = (configuration.copy() as? URLSessionConfiguration) ?? .ephemeral
         config.waitsForConnectivity = false
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
         return URLSession(configuration: config, delegate: RedirectRefusalDelegate(), delegateQueue: nil)
     }
 
@@ -456,10 +559,100 @@ actor DirectMCPClient {
             if error is CancellationError || (error as? URLError)?.code == .cancelled {
                 throw CancellationError()
             }
-            await invalidate(connection).value
+            if Self.shouldInvalidate(on: error) {
+                await invalidate(connection).value
+            }
             if Task.isCancelled { throw CancellationError() }
             throw Self.mapError(error)
         }
+    }
+
+    /// Call a tool and return its JSON payload without display truncation. Prefers
+    /// `structuredContent` when present, falling back to concatenated text content.
+    func callJSON(_ name: String, arguments: [String: Value] = [:]) async throws -> Data {
+        try Task.checkCancellation()
+        let connection: DirectConnection
+        do {
+            connection = try await connect()
+        } catch {
+            throw Self.mapError(error)
+        }
+        do {
+            let answer = try await connection.ops.callJSON(name, arguments)
+            try Task.checkCancellation()
+            if answer.isError {
+                let rawMessage = answer.text.isEmpty ? String(decoding: answer.data, as: UTF8.self) : answer.text
+                let message = Self.truncate(rawMessage)
+                throw DirectMCPError.tool(message.isEmpty ? name : message)
+            }
+            return answer.data
+        } catch let error as DirectMCPError {
+            throw error
+        } catch {
+            if error is CancellationError || (error as? URLError)?.code == .cancelled {
+                throw CancellationError()
+            }
+            if Self.shouldInvalidate(on: error) {
+                await invalidate(connection).value
+            }
+            if Task.isCancelled { throw CancellationError() }
+            throw Self.mapError(error)
+        }
+    }
+
+    /// Perform an authenticated GET against the same Tailscale origin (`scheme`, `host`, `port`)
+    /// as the MCP endpoint, refusing redirects and never passing tokens in query parameters.
+    func data(path: String, query: [URLQueryItem] = [], timeout: TimeInterval = 30) async throws -> (status: Int, data: Data) {
+        if closed { throw DirectMCPError.closed }
+        try Task.checkCancellation()
+        guard let endpoint, let token,
+              var parts = URLComponents(url: endpoint, resolvingAgainstBaseURL: false),
+              parts.scheme != nil, parts.host != nil
+        else {
+            throw DirectMCPError.invalidEndpoint
+        }
+        parts.user = nil
+        parts.password = nil
+        parts.percentEncodedPath = path.hasPrefix("/") ? path : "/\(path)"
+        if !query.isEmpty {
+            parts.queryItems = query
+            parts.percentEncodedQuery = parts.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        } else {
+            parts.query = nil
+        }
+        parts.fragment = nil
+        guard let url = parts.url else { throw DirectMCPError.invalidEndpoint }
+        var request = URLRequest(url: url, timeoutInterval: timeout)
+        request.httpMethod = "GET"
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        let session: URLSession
+        if let existing = httpSession {
+            session = existing
+        } else {
+            let created = Self.makeSession(configuration: sessionConfiguration ?? .ephemeral)
+            httpSession = created
+            session = created
+        }
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch {
+            if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled {
+                throw CancellationError()
+            }
+            if (error as? URLError)?.code == .userAuthenticationRequired {
+                throw DirectMCPError.unpaired
+            }
+            throw DirectMCPError.unreachable(endpoint.host ?? "The computer")
+        }
+        try Task.checkCancellation()
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if status == 401 || status == 403 { throw DirectMCPError.unpaired }
+        if (300..<400).contains(status) {
+            throw DirectMCPError.refused("The computer redirected the request (error \(status)); refusing to follow.")
+        }
+        return (status, data)
     }
 
     /// All close callers await the same cleanup. The loop also picks up invalidations that finish
@@ -478,6 +671,10 @@ actor DirectMCPClient {
     }
 
     private func performClose() async {
+        if let httpSession {
+            self.httpSession = nil
+            httpSession.invalidateAndCancel()
+        }
         while true {
             let previous = connection
             let pendingTask = pending

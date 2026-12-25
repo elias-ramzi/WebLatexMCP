@@ -19,7 +19,7 @@ struct PDFScreen: View {
                     .ignoresSafeArea(edges: .bottom)
             } else if pdf.missing {
                 ContentUnavailableView("No PDF yet", systemImage: "doc.richtext",
-                    description: Text("Ask Claude to compile the paper, or pull it: it shows up here."))
+                    description: Text("Ask the assistant to compile the paper, or pull it: it shows up here."))
             } else if let problem = pdf.problem {
                 ContentUnavailableView("The PDF cannot be loaded", systemImage: "wifi.exclamationmark",
                     description: Text(problem))
@@ -211,7 +211,7 @@ private struct NoteEditor: View {
                     TextField("What should change?", text: $note, axis: .vertical).lineLimit(3...10).focused($typing)
                 }
                 if let problem { Text(problem).foregroundStyle(.red) }
-                Button { save(andSend: true) } label: { Label("Save and send to Claude", systemImage: "paperplane") }
+                Button { save(andSend: true) } label: { Label("Save and send to chat", systemImage: "paperplane") }
                     .disabled(text.isEmpty || saving)
             }
             .navigationTitle({ if case .new = subject { "New comment" } else { "Comment" } }())
@@ -282,7 +282,7 @@ private struct CommentList: View {
                             Button("Send", systemImage: "paperplane") { send([c]) }.tint(.accentColor)
                         }
                         .contextMenu {
-                            Button("Send to Claude", systemImage: "paperplane") { send([c]) }
+                            Button("Send to chat", systemImage: "paperplane") { send([c]) }
                             Button("Edit", systemImage: "pencil") { editing = .old(c) }
                         }
                 }
@@ -300,7 +300,7 @@ private struct CommentList: View {
                         Button("Undo delete") { run { try await pdf.undoDelete(); canUndo = false } }
                     }
                     Spacer()
-                    Button("Send all to Claude") { send(pdf.comments) }.disabled(pdf.comments.isEmpty || busy)
+                    Button("Send all to chat") { send(pdf.comments) }.disabled(pdf.comments.isEmpty || busy)
                 }
             }
             .sheet(item: $editing) { subject in

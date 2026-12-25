@@ -417,7 +417,12 @@ describe('the Tailscale remote listener', () => {
 
   it('caps concurrent proxied requests per device', async () => {
     const holds: Array<() => void> = [];
-    const target = http.createServer((_req, res) => {
+    const target = http.createServer((req, res) => {
+      if (req.url === '/pdf/demo/version') {
+        res.writeHead(200, { 'content-type': 'text/plain' });
+        res.end('123');
+        return;
+      }
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       res.flushHeaders();
       holds.push(() => res.end());
@@ -446,7 +451,7 @@ describe('the Tailscale remote listener', () => {
     const active: http.ClientRequest[] = [];
     try {
       const opened: Array<Promise<void>> = [];
-      for (let i = 0; i < 8; i++) {
+      for (let i = 0; i < 4; i++) {
         opened.push(
           new Promise<void>((resolve, reject) => {
             const req = http.request(
@@ -470,8 +475,15 @@ describe('the Tailscale remote listener', () => {
         );
       }
       await Promise.all(opened);
-      const ninth = await request(status.port, { token });
-      expect(ninth.status).toBe(429);
+      const fifthStream = await request(status.port, { token });
+      expect(fifthStream.status).toBe(429);
+      // Regular RPC / PDF requests have their own cap and are not starved by open streams.
+      const pdfCheck = await request(status.port, {
+        method: 'GET',
+        path: '/pdf/demo/version',
+        token,
+      });
+      expect(pdfCheck.status).toBe(200);
     } finally {
       for (const release of holds) release();
       for (const req of active) req.destroy();

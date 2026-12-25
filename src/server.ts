@@ -46,6 +46,7 @@ import { registerListSkills } from './tools/listSkills.js';
 import { registerDoctor } from './tools/doctor.js';
 import { registerUpdateServer } from './tools/updateServer.js';
 import { registerChatSnapshot } from './tools/chatSnapshot.js';
+import { registerRemoteAppTools } from './tools/remoteAppTools.js';
 import { registerWritingGuide } from './resources/writingGuide.js';
 import { registerConcurrencyGuide } from './resources/concurrencyGuide.js';
 import { registerSkillPrompts } from './prompts/skills.js';
@@ -195,7 +196,10 @@ export function createServer(
 
   // Only an authenticated remote-device scope gets an assistant and this tool. Ordinary stdio,
   // loopback, discovery and nested agent sessions do not even advertise it.
-  if (ctx.remoteChat) registerChatSnapshot(server, ctx);
+  if (ctx.remoteChat) {
+    registerChatSnapshot(server, ctx);
+    if (ctx.remoteFull) registerRemoteAppTools(server, ctx);
+  }
 
   // Last: it wraps the `tools/call` handler the registrations above installed (src/lib/tasks.ts).
   installTasks(server, ctx, shape);

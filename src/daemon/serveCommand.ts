@@ -15,9 +15,10 @@ export const SERVE_USAGE =
   '  npx web-latex-mcp serve [--keep-alive] [--port <n>]\n' +
   '      run one shared server (Streamable HTTP on 127.0.0.1) for every session on the\n' +
   '      workspace; without --keep-alive it exits after 30 minutes with no open session\n' +
-  '  npx web-latex-mcp serve --tailscale [<tailscale-ipv4>] [--tailscale-port <n>]\n' +
+  '  npx web-latex-mcp serve --tailscale [<tailscale-ipv4>] [--tailscale-port <n>] [--tailscale-read-only]\n' +
   '      also serve direct MCP over Tailscale (port 7798 by default), with separate phone\n' +
-  '      pairing; this implies --keep-alive and never enables LAN or public access\n';
+  '      pairing; --tailscale-read-only restricts it to the read-only preview surface.\n' +
+  '      This implies --keep-alive and never enables LAN or public access\n';
 
 export interface ServeArgs {
   keepAlive: boolean;
@@ -25,6 +26,7 @@ export interface ServeArgs {
   /** `''` asks the local Tailscale CLI for the address. */
   tailscale?: string;
   tailscalePort?: number;
+  tailscaleReadOnly?: boolean;
 }
 
 /** Parse `serve`'s arguments; a string is the refusal. */
@@ -35,6 +37,7 @@ export function parseServeArgs(args: string[], env: NodeJS.ProcessEnv): ServeArg
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (arg === '--keep-alive') out.keepAlive = true;
+    else if (arg === '--tailscale-read-only') out.tailscaleReadOnly = true;
     else if (arg === '--tailscale') {
       const value = args[i + 1];
       out.tailscale = value !== undefined && !value.startsWith('-') ? (i++, value) : '';
@@ -60,6 +63,9 @@ export function parseServeArgs(args: string[], env: NodeJS.ProcessEnv): ServeArg
   }
   if (out.tailscalePort !== undefined && out.tailscale === undefined) {
     return '--tailscale-port goes with --tailscale.';
+  }
+  if (out.tailscaleReadOnly && out.tailscale === undefined) {
+    return '--tailscale-read-only goes with --tailscale.';
   }
   return out;
 }
@@ -103,6 +109,7 @@ export async function runServe(
             tailscale: {
               ...(parsed.tailscale ? { address: parsed.tailscale } : {}),
               ...(parsed.tailscalePort !== undefined ? { port: parsed.tailscalePort } : {}),
+              ...(parsed.tailscaleReadOnly ? { readOnly: true } : {}),
             },
           }
         : {}),

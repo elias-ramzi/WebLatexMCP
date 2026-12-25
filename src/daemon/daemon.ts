@@ -1,4 +1,6 @@
 import http from 'node:http';
+import { createReadStream } from 'node:fs';
+import { stat } from 'node:fs/promises';
 import { randomBytes, randomUUID } from 'node:crypto';
 import {
   NodeStreamableHTTPServerTransport as StreamableHTTPServerTransport,
@@ -26,17 +28,24 @@ import {
 } from '../lib/outputSchemaCompat.js';
 import { loadSessionGuides } from '../lib/sessionGuides.js';
 import { quoteId } from '../lib/projectId.js';
+import { locateViewerPdf } from '../lib/pdfLocate.js';
+import { resolveRootFile } from '../lib/rootFile.js';
 import { getServerVersion } from '../lib/version.js';
 import { currentBuildId } from '../lib/buildId.js';
 import type { CredentialResolver, CommitIdentity } from '../services/auth.js';
-import type { ProjectRegistryStore } from '../services/projectManager.js';
+import { FileService } from '../services/fileService.js';
+import { ProjectManager, type ProjectRegistryStore } from '../services/projectManager.js';
+import { DEV_CHAT } from '../ui/devMode.js';
+import type { ChatStreamEvent } from '../ui/chatEngine.js';
 import type { ServerConfig } from '../types.js';
 import { guardRequest } from './requestGuard.js';
 import { qrTerminal } from '../lib/qr.js';
-import { DIRECT_MCP_PREVIEW_TOOLS } from '../lib/toolAllowlist.js';
+import { DIRECT_MCP_PREVIEW_TOOLS, DIRECT_MCP_V2_TOOLS } from '../lib/toolAllowlist.js';
 import { attachRemoteChat } from './remoteChat.js';
 import {
   TailscaleRemote,
+  matchRemotePdfRoute,
+  remoteConnectionId,
   type TailscalePairing,
   type TailscaleRemoteOptions,
   type TailscaleRemoteStatus,
@@ -89,6 +98,7 @@ export const DEFAULT_STREAM_LOSS_MS = 60 * 1000;
  * every 15 s for the same reason.
  */
 export const DEFAULT_HOLD_KEEP_ALIVE_MS = 15_000;
+const SSE_KEEPALIVE_MS = 15_000;
 export const DEFAULT_MAX_BODY_BYTES = 4 * 1024 * 1024;
 /** How long a closing session waits for its running calls (a compile) before closing anyway. */
 export const DEFAULT_DRAIN_MS = 10 * 60 * 1000;
@@ -303,6 +313,7 @@ async function serve(
   const drainMs = opts.drainMs ?? DEFAULT_DRAIN_MS;
   const maxSessions = opts.maxSessions ?? DEFAULT_MAX_SESSIONS;
   const maxBodyBytes = opts.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
+  const remoteReadOnly = opts.tailscale?.readOnly === true;
   const token = randomBytes(32).toString('base64url');
   const shared: SharedServices = createSharedServices(
     { ...config, serverMode: 'daemon' },
@@ -310,6 +321,11 @@ async function serve(
     opts.identity,
     opts.registry,
   );
+  // Read-only view of configured/registered projects for direct remote PDF lookups and stream
+  // project validation without forcing a new session open.
+  const remoteProjectManager = new ProjectManager(config, opts.registry, shared.locks);
+  const remoteFiles = new FileService();
+  remoteFiles.setLinkPolicy((dir) => remoteProjectManager.followsUserLinks(dir));
 
   type RpcRefusal = { status: number; message: string; code?: number };
   type OpenModernResult = { session: Session } | { refusal: RpcRefusal };
@@ -328,6 +344,8 @@ async function serve(
    * edits survive, as a 2025 session's do across a daemon restart.
    */
   const connectionSessionIds = new Map<string, string>();
+  /** Active direct-remote SSE chat stream cleanups, grouped by authenticated device id. */
+  const remoteChatStreams = new Map<string, Set<() => void>>();
   /** Trusted device principals attached by the remote listener, never by the MCP payload. */
   const devicePrincipals = new WeakMap<http.IncomingMessage, string>();
   const principalOf = (req: http.IncomingMessage): string | undefined => devicePrincipals.get(req);
@@ -419,8 +437,16 @@ async function serve(
     const wait =
       s.hadStream && s.openStreams === 0 ? Math.min(streamLossMs, sessionIdleMs) : sessionIdleMs;
     s.idleTimer = setTimeout(() => {
-      if (s.openStreams > 0 || s.inflight > 0 || s.scope.ctx.projectManager.isBusy()) armIdle(s);
-      else void closeSession(s, 'idle');
+      if (
+        s.openStreams > 0 ||
+        s.inflight > 0 ||
+        s.scope.ctx.projectManager.isBusy() ||
+        s.scope.ctx.remoteChat?.active() === true
+      ) {
+        armIdle(s);
+      } else {
+        void closeSession(s, 'idle');
+      }
     }, wait);
     s.idleTimer.unref?.();
   };
@@ -478,17 +504,25 @@ async function serve(
       workspaceRoot: config.workspaceRoot,
       sessionId,
       endpoint: () => ({ url: `http://127.0.0.1:${port}/mcp`, token }),
+      full: !remoteReadOnly,
       log: (line) => log(line),
     });
   };
 
-  /** The preview's read-only tool surface, selected by the authenticated principal, not a header. */
+  /** Direct-MCP tool surface, selected by the authenticated principal and listener mode. */
   const shapeFor = (req: http.IncomingMessage): { toolAllowlist?: readonly string[] } =>
-    principalOf(req) === undefined ? {} : { toolAllowlist: DIRECT_MCP_PREVIEW_TOOLS };
+    principalOf(req) === undefined
+      ? {}
+      : { toolAllowlist: remoteReadOnly ? DIRECT_MCP_PREVIEW_TOOLS : DIRECT_MCP_V2_TOOLS };
 
-  /** Revocation also closes the daemon scopes; destroying a proxy stream alone is not enough. */
+  /** Revocation also closes the daemon scopes and any direct SSE chat streams. */
   const closeRemoteDeviceSessions = (id: string): void => {
     if (!/^[0-9a-f]{12}$/.test(id)) return;
+    const streams = remoteChatStreams.get(id);
+    if (streams) {
+      remoteChatStreams.delete(id);
+      for (const cleanup of [...streams]) cleanup();
+    }
     // Modern connection keys start with the authenticated device id. Do not let a revoked
     // connection reopen under its old session id if a request raced with revocation.
     for (const key of connectionSessionIds.keys()) {
@@ -566,14 +600,27 @@ async function serve(
     try {
       const device = deviceIdOf(req.headersDistinct);
       if (device !== undefined) {
-        // The remote proxy forwards only MCP. Keep that boundary true even if another caller
-        // manages to present the internal header to the loopback listener, and re-check the
-        // current pairing state rather than trusting a startup snapshot.
-        if (url.pathname !== '/mcp') return sendJson(res, 404, { error: 'Not found' });
+        // The remote proxy forwards only `/mcp` plus, unless read-only, direct PDF and chat-stream
+        // routes. Keep that boundary true even if another caller presents the internal header to
+        // the loopback listener, and re-check the current pairing state rather than trusting a
+        // startup snapshot.
+        const pdfRoute = !remoteReadOnly ? matchRemotePdfRoute(url.pathname) : null;
+        const isMcp = url.pathname === '/mcp';
+        const isChatStream =
+          !remoteReadOnly && req.method === 'GET' && url.pathname === '/chat/stream';
+        const isPdf =
+          pdfRoute !== null &&
+          ((pdfRoute.kind === 'version' && req.method === 'GET') ||
+            (pdfRoute.kind === 'pdf' && (req.method === 'GET' || req.method === 'HEAD')));
+        if (!isMcp && !isChatStream && !isPdf) {
+          return sendJson(res, 404, { error: 'Not found' });
+        }
         if (!remote?.devices.has(device)) {
           return sendJson(res, 401, { error: 'This phone is not paired with this daemon.' });
         }
         devicePrincipals.set(req, device);
+        if (isChatStream) return serveRemoteChatStream(req, res, url, device);
+        if (isPdf) return serveRemotePdf(req, res, pdfRoute.project, pdfRoute.kind);
       }
     } catch (err) {
       if (err instanceof SessionHeaderError) return sendRpcError(res, 400, err.message);
@@ -674,6 +721,323 @@ async function serve(
       return sendRpcError(res, 400, 'Bad request: no valid session id, and not an initialize.');
     }
     await openSession(req, res, body);
+  };
+
+  const findDeviceSession = (device: string): Session | undefined => {
+    for (const s of openSessions()) {
+      if (s.deviceId === device && !s.closing) return s;
+    }
+    return undefined;
+  };
+
+  const isRemoteProjectAllowed = (pm: ProjectManager, project: string): boolean => {
+    if (!project || project === DEV_CHAT || project.startsWith('.')) return false;
+    try {
+      pm.getProjectConfig(project);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const ensureDeviceSession = async (
+    req: http.IncomingMessage,
+    device: string,
+  ): Promise<OpenModernResult> => {
+    const existing = findDeviceSession(device);
+    if (existing) return { session: existing };
+    if (stopping) return { refusal: { status: 503, message: 'The server is shutting down.' } };
+    if (!deviceIsPaired(req)) {
+      return { refusal: { status: 401, message: 'This phone is not paired with this daemon.' } };
+    }
+    let connection: string;
+    try {
+      connection = connectionIdOf(req.headersDistinct) ?? remoteConnectionId(device);
+    } catch (err) {
+      if (err instanceof SessionHeaderError) {
+        return { refusal: { status: 400, message: err.message } };
+      }
+      throw err;
+    }
+    const key = connectionKey(req, connection);
+    const current = connections.get(key);
+    if (current && owns(req, current) && !current.closing) return { session: current };
+    let opened = connecting.get(key);
+    if (!opened) {
+      opened = openModern(req, key).finally(() => connecting.delete(key));
+      connecting.set(key, opened);
+    }
+    return opened;
+  };
+
+  const serveRemotePdf = async (
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+    project: string,
+    kind: 'pdf' | 'version',
+  ): Promise<void> => {
+    if (stopping) return sendJson(res, 503, { error: 'The server is shutting down.' });
+    if (!deviceIsPaired(req)) {
+      return sendJson(res, 401, { error: 'This phone is not paired with this daemon.' });
+    }
+    const device = principalOf(req)!;
+    const existing = findDeviceSession(device);
+    const pm = existing?.scope.ctx.projectManager ?? remoteProjectManager;
+    const files = existing?.scope.ctx.files ?? remoteFiles;
+    if (!isRemoteProjectAllowed(pm, project)) {
+      return sendJson(res, 404, { error: 'Unknown project.' });
+    }
+    let pdfPath: string | undefined;
+    try {
+      const { dir } = await pm.requireProjectDir(project);
+      const root = await resolveRootFile(files, dir, pm.registeredRootFile(project));
+      pdfPath = (await locateViewerPdf(config, project, dir, root.rootFile))?.pdf;
+    } catch {
+      pdfPath = undefined;
+    }
+    if (!deviceIsPaired(req)) {
+      return sendJson(res, 401, { error: 'This phone is not paired with this daemon.' });
+    }
+    if (!pdfPath) return sendJson(res, 404, { error: 'No PDF yet.' });
+    let st: Awaited<ReturnType<typeof stat>>;
+    try {
+      st = await stat(pdfPath);
+    } catch {
+      return sendJson(res, 404, { error: 'No PDF yet.' });
+    }
+    if (!deviceIsPaired(req)) {
+      return sendJson(res, 401, { error: 'This phone is not paired with this daemon.' });
+    }
+    if (res.destroyed) return;
+    if (kind === 'version') {
+      res.writeHead(200, {
+        'content-type': 'text/plain; charset=utf-8',
+        'cache-control': 'no-store',
+      });
+      res.end(String(st.mtimeMs));
+      return;
+    }
+    const etag = `"${st.mtimeMs}"`;
+    const baseHeaders: http.OutgoingHttpHeaders = {
+      'content-type': 'application/pdf',
+      'cache-control': 'no-store',
+      'accept-ranges': 'bytes',
+      etag,
+    };
+    const range = parseByteRange(req.headers.range, st.size);
+    if (range === 'invalid') {
+      res.writeHead(416, {
+        ...baseHeaders,
+        'content-range': `bytes */${st.size}`,
+      });
+      res.end();
+      return;
+    }
+    const status = range ? 206 : 200;
+    const contentLength = range ? range.end - range.start + 1 : st.size;
+    res.writeHead(status, {
+      ...baseHeaders,
+      'content-length': String(contentLength),
+      ...(range ? { 'content-range': `bytes ${range.start}-${range.end}/${st.size}` } : {}),
+    });
+    if (req.method === 'HEAD') {
+      res.end();
+      return;
+    }
+    const stream = range
+      ? createReadStream(pdfPath, { start: range.start, end: range.end })
+      : createReadStream(pdfPath);
+    stream.on('error', () => res.destroy());
+    res.on('close', () => {
+      if (!res.writableEnded) stream.destroy();
+    });
+    stream.pipe(res);
+  };
+
+  const serveRemoteChatStream = async (
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+    url: URL,
+    device: string,
+  ): Promise<void> => {
+    if (stopping) return sendJson(res, 503, { error: 'The server is shutting down.' });
+    if (!deviceIsPaired(req)) {
+      return sendJson(res, 401, { error: 'This phone is not paired with this daemon.' });
+    }
+    const project = url.searchParams.get('project') ?? '';
+    const existing = findDeviceSession(device);
+    if (
+      !isRemoteProjectAllowed(existing?.scope.ctx.projectManager ?? remoteProjectManager, project)
+    ) {
+      return sendJson(res, 404, { error: 'Unknown project.' });
+    }
+    const opened = await ensureDeviceSession(req, device);
+    if ('refusal' in opened) {
+      if (!res.headersSent) {
+        sendJson(res, opened.refusal.status, { error: opened.refusal.message });
+      }
+      return;
+    }
+    const s = opened.session;
+    if (!owns(req, s) || s.closing || !deviceIsPaired(req)) {
+      return sendJson(res, 401, { error: 'This phone is not paired with this daemon.' });
+    }
+    if (!isRemoteProjectAllowed(s.scope.ctx.projectManager, project)) {
+      return sendJson(res, 404, { error: 'Unknown project.' });
+    }
+    const chats = s.scope.ctx.remoteChat;
+    if (!chats) return sendJson(res, 503, { error: 'Remote chat is unavailable.' });
+    if (res.destroyed || req.aborted) return;
+
+    const rawOffset = Number(url.searchParams.get('offset') ?? 0);
+    const offset = Number.isInteger(rawOffset) && rawOffset >= 0 ? rawOffset : 0;
+    const epoch = url.searchParams.get('epoch') ?? undefined;
+
+    let closed = false;
+    let ready = false;
+    let itemsDirty = false;
+    let itemsInFlight = false;
+    let stateDirty = false;
+    let cursor = { offset, epoch };
+    let keepAlive: NodeJS.Timeout | undefined;
+    let unsub: (() => void) | undefined;
+
+    s.openStreams++;
+    s.hadStream = true;
+    armIdle(s);
+
+    const cleanup = (): void => {
+      if (closed) return;
+      closed = true;
+      if (keepAlive) clearInterval(keepAlive);
+      keepAlive = undefined;
+      unsub?.();
+      unsub = undefined;
+      const set = remoteChatStreams.get(device);
+      set?.delete(cleanup);
+      if (set?.size === 0) remoteChatStreams.delete(device);
+      s.openStreams = Math.max(0, s.openStreams - 1);
+      if (!s.closing) armIdle(s);
+      if (res.headersSent && !res.writableEnded) {
+        try {
+          res.end();
+        } catch {
+          // socket already gone
+        }
+      }
+    };
+
+    const writeEvent = (event: string, data: unknown): void => {
+      if (closed || res.writableEnded || res.destroyed) return;
+      try {
+        res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+      } catch {
+        cleanup();
+      }
+    };
+
+    const flushItems = async (): Promise<void> => {
+      if (itemsInFlight || closed) {
+        itemsDirty = true;
+        return;
+      }
+      itemsInFlight = true;
+      try {
+        do {
+          itemsDirty = false;
+          const next = await chats.store.read(project, cursor.offset, cursor.epoch);
+          if (closed) return;
+          cursor = { offset: next.next, epoch: next.epoch };
+          if (next.restart || next.items.length > 0) writeEvent('items', next);
+        } while (itemsDirty && !closed);
+      } catch (err) {
+        itemsDirty = true;
+        if (!closed) {
+          log(`chat stream items error (${quoteId(project)}): ${(err as Error).message}`);
+        }
+      } finally {
+        itemsInFlight = false;
+      }
+    };
+
+    const listener = (ev: ChatStreamEvent): void => {
+      if (closed) return;
+      if (!ready) {
+        if (ev.type === 'items') itemsDirty = true;
+        else if (ev.type === 'state') stateDirty = true;
+        return;
+      }
+      if (ev.type === 'live-delta') writeEvent('live-delta', { delta: ev.delta });
+      else if (ev.type === 'live-reset') writeEvent('live-reset', {});
+      else if (ev.type === 'thinking-delta') writeEvent('thinking-delta', { delta: ev.delta });
+      else if (ev.type === 'state') writeEvent('state', ev.snapshot);
+      else if (ev.type === 'items') void flushItems();
+    };
+
+    let deviceStreams = remoteChatStreams.get(device);
+    if (!deviceStreams) {
+      deviceStreams = new Set();
+      remoteChatStreams.set(device, deviceStreams);
+    }
+    deviceStreams.add(cleanup);
+    req.on('aborted', cleanup);
+    res.on('close', cleanup);
+    res.on('error', cleanup);
+    unsub = chats.subscribe(project, listener);
+
+    let read;
+    let snap;
+    try {
+      read = await chats.store.read(project, offset, epoch || undefined);
+      snap = await chats.snapshot(project);
+    } catch (err) {
+      cleanup();
+      throw err;
+    }
+    if (closed) {
+      cleanup();
+      return;
+    }
+    if (!deviceIsPaired(req)) {
+      cleanup();
+      return sendJson(res, 401, { error: 'This phone is not paired with this daemon.' });
+    }
+    if (stopping || s.closing) {
+      cleanup();
+      return sendJson(res, 503, { error: 'The server is shutting down.' });
+    }
+
+    res.writeHead(200, {
+      'content-type': 'text/event-stream; charset=utf-8',
+      'cache-control': 'no-cache',
+      'x-accel-buffering': 'no',
+      connection: 'keep-alive',
+      'x-content-type-options': 'nosniff',
+    });
+    res.flushHeaders?.();
+
+    // Sync live text right before flipping ready=true so no delta is duplicated or dropped.
+    snap.live = chats.live(project);
+    cursor = { offset: read.next, epoch: read.epoch };
+    writeEvent('snapshot', { ...read, ...snap });
+    if (closed) return;
+    ready = true;
+
+    keepAlive = setInterval(() => {
+      if (closed || res.writableEnded || res.destroyed || !deviceIsPaired(req)) {
+        cleanup();
+        return;
+      }
+      try {
+        res.write(': keepalive\n\n');
+      } catch {
+        cleanup();
+      }
+    }, SSE_KEEPALIVE_MS);
+    keepAlive.unref?.();
+
+    if (itemsDirty) void flushItems();
+    if (stateDirty) chats.notifyState(project);
   };
 
   /** The connection id a request names; answers the request itself (and is `null`) when bad. */
@@ -1162,6 +1526,10 @@ async function serve(
       deadlineTimer.unref?.();
       try {
         // Stop new remote work and break its active streams before draining the sessions they own.
+        for (const streams of remoteChatStreams.values()) {
+          for (const cleanup of [...streams]) cleanup();
+        }
+        remoteChatStreams.clear();
         await remote?.close().catch(() => {});
         remote = undefined;
         remoteControl = undefined;
@@ -1213,7 +1581,10 @@ async function serve(
         pairing: () => control.pairing(),
         removeDevice: removeRemoteDevice,
       };
-      log(`direct MCP is on ${status.url} (Tailscale only; do not forward this port)`);
+      log(
+        `direct MCP is on ${status.url} (Tailscale only; ` +
+          `${remoteReadOnly ? 'read-only preview' : 'full'}; do not forward this port)`,
+      );
       if (status.devices.length === 0) {
         const pairing = control.pairing();
         log(
@@ -1291,6 +1662,28 @@ function readBody(req: http.IncomingMessage, cap: number): Promise<string | 'too
     req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
     req.on('error', reject);
   });
+}
+
+function parseByteRange(
+  header: string | undefined,
+  size: number,
+): { start: number; end: number } | 'invalid' | null {
+  if (header === undefined) return null;
+  if (size <= 0) return 'invalid';
+  const match = /^bytes=(\d*)-(\d*)$/.exec(header.trim());
+  if (!match) return 'invalid';
+  const [, rawStart, rawEnd] = match;
+  if (!rawStart && !rawEnd) return 'invalid';
+  if (!rawStart) {
+    const suffix = Number(rawEnd);
+    if (!Number.isSafeInteger(suffix) || suffix <= 0) return 'invalid';
+    return { start: Math.max(0, size - suffix), end: size - 1 };
+  }
+  const start = Number(rawStart);
+  const end = rawEnd ? Number(rawEnd) : size - 1;
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end)) return 'invalid';
+  if (start < 0 || start >= size || end < start) return 'invalid';
+  return { start, end: Math.min(end, size - 1) };
 }
 
 function sendJson(res: http.ServerResponse, status: number, body: unknown): void {

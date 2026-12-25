@@ -24,11 +24,12 @@ import {
 /**
  * Opt-in direct MCP access over Tailscale's encrypted WireGuard transport.
  *
- * This first slice intentionally uses plain HTTP only on a Tailscale IPv4 address: WireGuard
+ * This listener intentionally uses plain HTTP only on a Tailscale IPv4 address: WireGuard
  * supplies encryption, and a stable Tailscale address avoids the self-signed-certificate pinning
  * that the public Swift MCP transport cannot currently accept. It must never be port-forwarded or
  * bound to a LAN/public interface. The loopback daemon remains the only holder of its bearer
- * token; this listener authenticates a separate device token and proxies only `/mcp`.
+ * token; this listener authenticates a separate device token and proxies only `/mcp` plus, unless
+ * `readOnly` is set, the authenticated PDF and chat-stream routes.
  */
 
 export const TAILSCALE_REMOTE_PORT = 7798;
@@ -42,6 +43,8 @@ export interface TailscaleRemoteOptions {
   /** Absent: 7798. Zero is a test seam for an ephemeral port. */
   port?: number;
   computer?: string;
+  /** Restrict the listener to the read-only preview (`/mcp` allowlist only). Defaults to `false`. */
+  readOnly?: boolean;
   /** Test seams. `allowLoopback` is never set by the CLI. */
   detect?: () => Promise<string>;
   allowLoopback?: boolean;
@@ -53,6 +56,7 @@ export interface TailscaleRemoteStatus {
   address: string;
   port: number;
   url: string;
+  readOnly?: boolean;
   devices: Device[];
 }
 
@@ -185,13 +189,45 @@ function connectionHeaders(value: string | string[] | undefined): Set<string> {
   );
 }
 
+/** Decode one URL path segment, refusing malformed percent-encoding and traversal characters. */
+function safeDecodeSegment(raw: string): string | null {
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+  if (!decoded || decoded === '.' || decoded === '..') return null;
+  if (decoded.includes('/') || decoded.includes('\\') || decoded.includes('\0')) return null;
+  return decoded;
+}
+
+/** Match `/pdf/<project>` or `/pdf/<project>/version` with one safely decoded path segment. */
+export function matchRemotePdfRoute(
+  pathname: string,
+): { project: string; kind: 'pdf' | 'version' } | null {
+  const version = /^\/pdf\/([^/]+)\/version$/.exec(pathname);
+  if (version?.[1]) {
+    const project = safeDecodeSegment(version[1]);
+    return project ? { project, kind: 'version' } : null;
+  }
+  const pdf = /^\/pdf\/([^/]+)$/.exec(pathname);
+  if (pdf?.[1]) {
+    const project = safeDecodeSegment(pdf[1]);
+    return project ? { project, kind: 'pdf' } : null;
+  }
+  return null;
+}
+
 const MAX_CONCURRENT_PAIRINGS = 8;
 const PAIR_BODY_TIMEOUT_MS = 10_000;
 const MAX_ACTIVE_PROXY_PER_DEVICE = 8;
+const MAX_ACTIVE_STREAMS_PER_DEVICE = 4;
 
 interface ActiveProxy {
   upstream: http.ClientRequest;
   res: http.ServerResponse;
+  stream: boolean;
 }
 
 export class TailscaleRemote {
@@ -262,6 +298,7 @@ export class TailscaleRemote {
       address: this.address,
       port: this.port,
       url: this.url,
+      readOnly: this.opts.readOnly === true,
       devices: this.devices.list(),
     };
   }
@@ -330,8 +367,17 @@ export class TailscaleRemote {
     if (req.method === 'GET' && url.pathname === '/health') {
       return sendJson(res, 200, { ok: true, device: { id: device.id, name: device.name } });
     }
-    if (url.pathname !== '/mcp') return refuse(res, 404, 'Not found.');
-    return this.proxy(req, res, device, `${url.pathname}${url.search}`);
+    const readOnly = this.opts.readOnly === true;
+    const isMcp = url.pathname === '/mcp';
+    const isChatStream = !readOnly && req.method === 'GET' && url.pathname === '/chat/stream';
+    const pdfRoute = !readOnly ? matchRemotePdfRoute(url.pathname) : null;
+    const isPdf =
+      pdfRoute !== null &&
+      ((pdfRoute.kind === 'version' && req.method === 'GET') ||
+        (pdfRoute.kind === 'pdf' && (req.method === 'GET' || req.method === 'HEAD')));
+    if (!isMcp && !isChatStream && !isPdf) return refuse(res, 404, 'Not found.');
+    const isStream = isChatStream || (isMcp && req.method === 'GET');
+    return this.proxy(req, res, device, `${url.pathname}${url.search}`, isStream);
   }
 
   private async pair(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
@@ -391,10 +437,24 @@ export class TailscaleRemote {
     res: http.ServerResponse,
     device: Device,
     path: string,
+    isStream: boolean,
   ): void {
     let entries = this.active.get(device.id);
-    if (entries && entries.size >= MAX_ACTIVE_PROXY_PER_DEVICE) {
-      return refuse(res, 429, 'Too many concurrent requests for this device.');
+    let activeCount = 0;
+    if (entries) {
+      for (const existing of entries) {
+        if (existing.stream === isStream) activeCount++;
+      }
+    }
+    const cap = isStream ? MAX_ACTIVE_STREAMS_PER_DEVICE : MAX_ACTIVE_PROXY_PER_DEVICE;
+    if (activeCount >= cap) {
+      return refuse(
+        res,
+        429,
+        isStream
+          ? 'Too many concurrent event streams for this device.'
+          : 'Too many concurrent requests for this device.',
+      );
     }
     const headers: http.OutgoingHttpHeaders = {};
     const nominated = connectionHeaders(req.headers.connection);
@@ -426,10 +486,12 @@ export class TailscaleRemote {
         );
         res.writeHead(answer.statusCode ?? 502, answerHeaders);
         if (answer.headers['content-type']?.includes('text/event-stream')) res.flushHeaders();
+        answer.on('error', () => res.destroy());
+        answer.on('aborted', () => res.destroy());
         answer.pipe(res);
       },
     );
-    const entry: ActiveProxy = { upstream, res };
+    const entry: ActiveProxy = { upstream, res, stream: isStream };
     if (!entries) {
       entries = new Set();
       this.active.set(device.id, entries);

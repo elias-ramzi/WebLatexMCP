@@ -26,11 +26,12 @@ struct AskCard: View {
 private struct PermissionCard: View {
     let ask: Ask
     let chat: ChatModel
+    @Environment(AppModel.self) private var model
     @State private var denying = false
     @State private var instead = ""
 
     var body: some View {
-        Text("Claude wants to \(ask.verb)").font(.headline)
+        Text("\(agentDisplayName(id: chat.page?.agent, in: model.state)) wants to \(ask.verb)").font(.headline)
         if let reason = ask.reason, !reason.isEmpty { Text(reason).font(.subheadline) }
         if let path = ask.blockedPath {
             Label(path, systemImage: "folder.badge.questionmark")
@@ -58,10 +59,11 @@ private struct PermissionCard: View {
 private struct PlanCard: View {
     let ask: Ask
     let chat: ChatModel
+    @Environment(AppModel.self) private var model
     @State private var note = ""
 
     var body: some View {
-        Text("Claude's plan").font(.headline)
+        Text("\(agentDisplayName(id: chat.page?.agent, in: model.state))'s plan").font(.headline)
         MarkdownText(text: ask.input["plan"]?.text ?? "")
         VStack(spacing: 8) {
             approve("Approve, accept edits", "acceptEdits", prominent: true)

@@ -68,11 +68,11 @@ struct PapersView: View {
         }
     }
 
-    private func unreachable(_ problem: ConnectionError) -> some View {
+    private func unreachable(_ problem: String) -> some View {
         ContentUnavailableView {
             Label("Not connected", systemImage: "wifi.exclamationmark")
         } description: {
-            Text(problem.localizedDescription)
+            Text(problem)
         } actions: {
             Button("Try again") { Task { await model.refresh() } }.buttonStyle(.borderedProminent)
             Button("Settings") { settings = true }
@@ -81,9 +81,9 @@ struct PapersView: View {
 }
 
 struct ProblemRow: View {
-    let problem: ConnectionError
+    let problem: String
     var body: some View {
-        Label(problem.localizedDescription, systemImage: "wifi.exclamationmark")
+        Label(problem, systemImage: "wifi.exclamationmark")
             .font(.subheadline).foregroundStyle(.orange)
     }
 }
@@ -138,7 +138,7 @@ struct StatusLabel: View {
         case .waiting: .orange
         case .working, .starting: .blue
         case .idle: .green
-        case .off, .unknown: .gray.opacity(0.5)
+        case .off, .unconfigured, .unknown: .gray.opacity(0.5)
         }
     }
 
@@ -148,6 +148,7 @@ struct StatusLabel: View {
         case .working: "Working"
         case .starting: "Starting"
         case .idle: "Idle"
+        case .unconfigured: "Not configured"
         case .off, .unknown: cloned ? "Not started" : "Not cloned yet: pull it first"
         }
     }
@@ -169,14 +170,9 @@ struct SettingsView: View {
                         if let direct = c.directURL {
                             LabeledContent("Direct MCP", value: direct)
                             LabeledContent("Device ID", value: c.deviceId)
-                            if let problem = model.direct?.problem {
-                                Label(problem, systemImage: "wifi.exclamationmark")
-                                    .font(.subheadline).foregroundStyle(.orange)
-                            }
-                        } else {
-                            if let version = model.state?.version { LabeledContent("web-latex-mcp", value: version) }
-                            if let problem = model.problem { ProblemRow(problem: problem) }
                         }
+                        if let version = model.state?.version { LabeledContent("web-latex-mcp", value: version) }
+                        if let problem = model.problem { ProblemRow(problem: problem) }
                     }
                     Section {
                         Button("Unpair this phone", role: .destructive) { asking = true }

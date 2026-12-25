@@ -5,7 +5,7 @@ import PDFKit
 @MainActor @Observable
 final class PDFModel {
     let paper: String
-    private let connection: Connection
+    private let backend: any RemoteBackend
     private(set) var document: PDFDocument?
     private(set) var comments: [Comment] = []
     /// No compile has made a PDF yet.
@@ -13,12 +13,10 @@ final class PDFModel {
     private(set) var problem: String?
     private var version: String?
 
-    init(paper: String, connection: Connection) {
+    init(paper: String, backend: any RemoteBackend) {
         self.paper = paper
-        self.connection = connection
+        self.backend = backend
     }
-
-    private var base: String { "/p/\(pathSegment(paper))" }
 
     /// Follow the PDF while it is on screen: a compile shows within two seconds.
     func follow() async {
@@ -30,52 +28,54 @@ final class PDFModel {
 
     func refresh() async {
         do {
-            let now = String(decoding: try await connection.data("\(base)/version"), as: UTF8.self)
+            guard let now = try await backend.pdfVersion(paper: paper) else {
+                if missing != (document == nil) { missing = document == nil }
+                if problem != nil { problem = nil }
+                return
+            }
             if now != version {
-                let data = try await connection.data("\(base)/pdf")
+                let data = try await backend.pdfData(paper: paper)
                 // Read while a compile was writing it: the version changes again when that ends.
                 guard let new = PDFDocument(data: data) else { return }
                 document = new
                 version = now
             }
             if missing { missing = false }
-            let list: [Comment] = try await connection.get("\(base)/comments")
+            let list = try await backend.comments(paper: paper)
             if list != comments { comments = list }
             if problem != nil { problem = nil }
-        } catch ConnectionError.refused(404, _) {
-            if missing != (document == nil) { missing = document == nil }
-            if problem != nil { problem = nil }
         } catch {
-            if !Task.isCancelled, problem != error.localizedDescription { problem = error.localizedDescription }
+            if !Task.isCancelled {
+                let message = backendErrorMessage(error, isDirectMCP: backend.isDirectMCP)
+                if problem != message { problem = message }
+            }
         }
     }
 
     func add(_ anchor: CommentAnchor, note: String) async throws -> Comment {
-        let added = try await connection.post("\(base)/comments", anchor.body(note: note), as: Comment.self)
+        let added = try await backend.addComment(paper: paper, anchor: anchor, note: note)
         await refresh()
         return added
     }
 
     func edit(_ c: Comment, note: String) async throws {
-        try await connection.post("\(base)/comments/\(pathSegment(c.id))/update", ["note": .string(note)])
+        try await backend.editComment(paper: paper, id: c.id, note: note)
         await refresh()
     }
 
     func delete(_ c: Comment) async throws {
-        try await connection.post("\(base)/comments/\(pathSegment(c.id))/delete", [:])
+        try await backend.deleteComment(paper: paper, id: c.id)
         await refresh()
     }
 
     func undoDelete() async throws {
-        try await connection.post("\(base)/comments/undo", [:])
+        try await backend.undoDeleteComment(paper: paper)
         await refresh()
     }
 
     /// Have the paper's Claude address them. The computer words the message, from the comments.
     func send(_ some: [Comment]) async throws {
-        try await connection.post("/api/comments/send", [
-            "paper": .string(paper), "ids": .array(some.map { .string($0.id) }),
-        ])
+        try await backend.sendComments(paper: paper, ids: some.map(\.id))
     }
 }
 

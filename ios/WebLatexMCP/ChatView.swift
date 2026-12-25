@@ -4,7 +4,13 @@ struct ChatView: View {
     let chat: ChatModel
     @Environment(AppModel.self) private var model
     @State private var draft = ""
+    @State private var dictation = SpeechRecorder()
+    @State private var voiceMode = false
     @FocusState private var typing: Bool
+
+    private var agentName: String {
+        agentDisplayName(id: chat.page?.agent, in: model.state)
+    }
 
     private static let end = "end"
 
@@ -24,7 +30,7 @@ struct ChatView: View {
                     } else if let error = chat.page?.error {
                         Label(error, systemImage: "exclamationmark.triangle").font(.subheadline).foregroundStyle(.red)
                     }
-                    StatusLine(page: chat.page)
+                    StatusLine(page: chat.page, agentName: agentName)
                     Color.clear.frame(height: 1).id(Self.end)
                 }
                 .padding()
@@ -38,6 +44,14 @@ struct ChatView: View {
         .alert("Not sent", isPresented: Binding(
             get: { chat.actionProblem != nil }, set: { if !$0 { chat.clearActionProblem() } }
         )) { Button("OK") {} } message: { Text(chat.actionProblem ?? "") }
+        .sheet(isPresented: $voiceMode) {
+            VoiceModeSheet(
+                chat: chat,
+                paperName: model.paper(chat.paper)?.name ?? chat.paper,
+                agentName: agentName
+            )
+        }
+        .onDisappear { dictation.stop() }
     }
 
     private var isEmpty: Bool {
@@ -56,7 +70,7 @@ struct ChatView: View {
     private var intro: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(model.paper(chat.paper)?.name ?? chat.paper).font(.title2.bold())
-            Text("Claude works on this paper on your computer, with the same tools as there. Try:")
+            Text("\(agentName) works on this paper on your computer, with the same tools as there. Try:")
                 .foregroundStyle(.secondary)
             ForEach([
                 "Compile and tell me what the warnings mean", "Tighten the abstract to 150 words", "/review-writing",
@@ -73,20 +87,55 @@ struct ChatView: View {
 
     private func composer(_ scroll: ScrollViewProxy) -> some View {
         VStack(alignment: .leading, spacing: 6) {
+            if let voiceErr = dictation.error {
+                Label(voiceErr, systemImage: "mic.slash").font(.caption).foregroundStyle(.orange)
+            }
             ForEach(Array((chat.page?.queued ?? []).enumerated()), id: \.offset) { _, text in
                 Label(text, systemImage: "clock").font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                    .accessibilityLabel("At Claude's next step: \(text)")
+                    .accessibilityLabel("At \(agentName)'s next step: \(text)")
             }
-            HStack(alignment: .bottom, spacing: 10) {
+            HStack(alignment: .bottom, spacing: 8) {
+                Button {
+                    Task {
+                        if dictation.isListening {
+                            dictation.stop()
+                        } else {
+                            await dictation.start(autoSubmit: false) { text in
+                                draft = text
+                            }
+                        }
+                    }
+                } label: {
+                    Image(systemName: dictation.isListening ? "mic.fill" : "mic")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(dictation.isListening ? Color.red : .secondary)
+                        .frame(width: 34, height: 34)
+                        .background(
+                            dictation.isListening ? Color.red.opacity(0.14) : Color(.secondarySystemBackground),
+                            in: .circle
+                        )
+                }
+                .accessibilityLabel(dictation.isListening ? "Stop dictation" : "Dictate message")
+
                 TextField(placeholder, text: $draft, axis: .vertical)
                     .lineLimit(1...6).focused($typing)
                     .padding(.horizontal, 14).padding(.vertical, 9)
                     .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 20))
+
                 if chat.status.isBusy, draft.isEmpty {
-                    round("stop.fill", "Stop Claude") { Task { await chat.interrupt() } }
+                    round("stop.fill", "Stop \(agentName)") { Task { await chat.interrupt() } }
+                } else if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    round("waveform", "Voice Mode") {
+                        dictation.stop()
+                        typing = false
+                        voiceMode = true
+                    }
                 } else {
-                    round("arrow.up", "Send") { send(scroll) }
-                        .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || chat.sending)
+                    round("arrow.up", "Send") {
+                        dictation.stop()
+                        send(scroll)
+                    }
+                    .disabled(chat.sending)
                 }
             }
         }
@@ -95,8 +144,9 @@ struct ChatView: View {
     }
 
     private var placeholder: String {
-        if chat.ask != nil { return "Answer Claude above first" }
-        return chat.status.isBusy ? "Claude reads it at its next step" : "Message Claude"
+        if dictation.isListening { return "Listening…" }
+        if chat.ask != nil { return "Answer \(agentName) above first" }
+        return chat.status.isBusy ? "\(agentName) reads it at its next step" : "Ask \(agentName)"
     }
 
     private func round(_ icon: String, _ label: String, _ action: @escaping () -> Void) -> some View {
@@ -119,9 +169,10 @@ struct ChatView: View {
     }
 }
 
-/// "1min 12s · Writing", under the conversation while Claude works.
+/// "1min 12s · Writing", under the conversation while the assistant works.
 private struct StatusLine: View {
     let page: ChatPage?
+    let agentName: String
 
     var body: some View {
         if let page, page.status.isBusy {
@@ -135,7 +186,7 @@ private struct StatusLine: View {
     }
 
     private func text(_ page: ChatPage, _ now: Date) -> String {
-        let what = page.status == .starting ? "Starting Claude" : page.live.isEmpty ? "Working" : "Writing"
+        let what = page.status == .starting ? "Starting \(agentName)" : page.live.isEmpty ? "Working" : "Writing"
         guard let since = page.busySince else { return what }
         let s = max(0, Int(now.timeIntervalSince1970 - since / 1000))
         let time = s >= 3600 ? "\(s / 3600)h \(s / 60 % 60)min" : s >= 60 ? "\(s / 60)min \(s % 60)s" : "\(s)s"

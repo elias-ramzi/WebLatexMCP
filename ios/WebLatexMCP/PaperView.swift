@@ -7,8 +7,8 @@ struct PaperView: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        if let connection = model.connection {
-            PaperScreen(paperID: paperID, connection: connection)
+        if let backend = model.backend {
+            PaperScreen(paperID: paperID, backend: backend)
         }
     }
 }
@@ -24,13 +24,14 @@ private struct PaperScreen: View {
     @State private var side = Side.chat
     @State private var resetting = false
 
-    init(paperID: String, connection: Connection) {
+    init(paperID: String, backend: any RemoteBackend) {
         self.paperID = paperID
-        _chat = State(initialValue: ChatModel(paper: paperID, connection: connection))
-        _pdf = State(initialValue: PDFModel(paper: paperID, connection: connection))
+        _chat = State(initialValue: ChatModel(paper: paperID, backend: backend))
+        _pdf = State(initialValue: PDFModel(paper: paperID, backend: backend))
     }
 
     private var paper: Paper? { model.paper(paperID) }
+    private var activeAgentName: String { agentDisplayName(id: chat.page?.agent, in: model.state) }
 
     var body: some View {
         ZStack {
@@ -54,14 +55,36 @@ private struct PaperScreen: View {
         }
         .confirmationDialog("Start a new conversation?", isPresented: $resetting, titleVisibility: .visible) {
             Button("New conversation", role: .destructive) { Task { await chat.reset() } }
-        } message: { Text("Claude forgets this one. The paper's files stay as they are.") }
+        } message: { Text("\(activeAgentName) forgets this one. The paper's files stay as they are.") }
     }
 
     private var menu: some View {
-        PaperMenu(
+        let agentsMap = model.state?.agents
+        let activeAgent = chat.page?.agent ?? agentsMap?.first(where: { $0.value.ok })?.key ?? ""
+        let agentOptions: [(String, String)] = (agentsMap ?? [:])
+            .sorted { $0.key < $1.key }
+            .map { ($0.key, $0.value.ok ? $0.value.label : "\($0.value.label) (unavailable)") }
+        let modelOptions: [(String, String)] = {
+            if let list = agentsMap?[activeAgent]?.models, !list.isEmpty {
+                return [("", "Default")] + list.map { ($0.id, $0.label) }
+            }
+            return [("", "Default"), ("fable", "Fable"), ("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku")]
+        }()
+        let effortOptions: [(String, String)] = {
+            if let list = agentsMap?[activeAgent]?.efforts {
+                return list.map { ($0, $0.prefix(1).uppercased() + $0.dropFirst()) }
+            }
+            return [("low", "Low"), ("medium", "Medium"), ("high", "High"), ("xhigh", "Extra"), ("max", "Max")]
+        }()
+        let currentModel = agentsMap?[activeAgent]?.models?.contains(where: { $0.id == chat.page?.model }) == true
+            ? (chat.page?.model ?? "")
+            : modelFamily(chat.page?.model)
+        return PaperMenu(
             name: paper?.name ?? paperID, canPull: paper?.isLocal == false,
             pulling: model.pulling.contains(paperID), mode: chat.page?.mode ?? "default",
-            model: modelFamily(chat.page?.model), effort: chat.page?.effort ?? "",
+            agent: activeAgent, agentOptions: agentOptions,
+            model: currentModel, modelOptions: modelOptions,
+            effort: chat.page?.effort ?? "", effortOptions: effortOptions,
             context: chat.page?.context.flatMap { $0.window > 0 ? $0.tokens * 100 / $0.window : nil },
             empty: chat.rows.isEmpty
         ) { action in
@@ -76,7 +99,7 @@ private struct PaperScreen: View {
 }
 
 /// The paper's menu. Equatable, over plain values: a menu that is drawn again closes its submenu
-/// under the finger, and the conversation changes twice a second while Claude works.
+/// under the finger, and the conversation changes twice a second while the assistant works.
 private struct PaperMenu: View, Equatable {
     enum Action { case pull, set(String, String), reset }
 
@@ -84,16 +107,24 @@ private struct PaperMenu: View, Equatable {
     let canPull: Bool
     let pulling: Bool
     let mode: String
+    let agent: String
+    let agentOptions: [(String, String)]
     let model: String
+    let modelOptions: [(String, String)]
     let effort: String
-    /// How full Claude's context is, in percent.
+    let effortOptions: [(String, String)]
+    /// How full the assistant's context is, in percent.
     let context: Int?
     let empty: Bool
     let act: (Action) -> Void
 
     nonisolated static func == (a: Self, b: Self) -> Bool {
         a.name == b.name && a.canPull == b.canPull && a.pulling == b.pulling && a.mode == b.mode
-            && a.model == b.model && a.effort == b.effort && a.context == b.context && a.empty == b.empty
+            && a.agent == b.agent && a.model == b.model && a.effort == b.effort
+            && a.context == b.context && a.empty == b.empty
+            && a.agentOptions.map(\.0) == b.agentOptions.map(\.0)
+            && a.modelOptions.map(\.0) == b.modelOptions.map(\.0)
+            && a.effortOptions.map(\.0) == b.effortOptions.map(\.0)
     }
 
     var body: some View {
@@ -103,15 +134,16 @@ private struct PaperMenu: View, Equatable {
                     Button("Pull", systemImage: "arrow.down.circle") { act(.pull) }.disabled(pulling)
                 }
             }
+            if agentOptions.count > 1 {
+                choice("Agent", "sparkles", key: "agent", now: agent, agentOptions)
+            }
             choice("Permissions", "hand.raised", key: "mode", now: mode, [
                 ("default", "Manual"), ("acceptEdits", "Accept edits"), ("plan", "Plan"), ("auto", "Auto"),
             ])
-            choice("Model", "cpu", key: "model", now: model, [
-                ("", "Default"), ("fable", "Fable"), ("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku"),
-            ])
-            choice("Effort", "gauge.with.dots.needle.50percent", key: "effort", now: effort, [
-                ("low", "Low"), ("medium", "Medium"), ("high", "High"), ("xhigh", "Extra"), ("max", "Max"),
-            ])
+            choice("Model", "cpu", key: "model", now: model, modelOptions)
+            if !effortOptions.isEmpty {
+                choice("Effort", "gauge.with.dots.needle.50percent", key: "effort", now: effort, effortOptions)
+            }
             Section(context.map { "Context: \($0)% used" } ?? "") {
                 Button("New conversation", systemImage: "square.and.pencil", role: .destructive) { act(.reset) }
                     .disabled(empty)

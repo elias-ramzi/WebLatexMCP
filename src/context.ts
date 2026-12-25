@@ -124,6 +124,11 @@ export interface AppContext {
    * loopback, discovery, and nested agent sessions, so they neither see nor construct chat tools.
    */
   remoteChat?: ChatManager;
+  /**
+   * True when the authenticated remote-device scope was attached in full v2 direct-MCP mode
+   * (`attachRemoteChat({ full: true })`), enabling the full remote app tool surface.
+   */
+  remoteFull?: boolean;
 }
 
 /**

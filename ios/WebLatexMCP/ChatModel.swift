@@ -12,7 +12,7 @@ final class ChatModel {
     }
 
     let paper: String
-    private let connection: Connection
+    private let backend: any RemoteBackend
     private(set) var rows: [Row] = []
     /// A tool call's result, by the call's id: shown with the call, not as a row of its own.
     private(set) var results: [String: (text: String, error: Bool)] = [:]
@@ -26,9 +26,9 @@ final class ChatModel {
     private var epoch: String?
     private var nudged = false
 
-    init(paper: String, connection: Connection) {
+    init(paper: String, backend: any RemoteBackend) {
         self.paper = paper
-        self.connection = connection
+        self.backend = backend
     }
 
     var ask: Ask? { page?.asks.first { !answered.contains($0.id) } }
@@ -50,13 +50,14 @@ final class ChatModel {
     }
 
     private func poll() async {
-        var query = ["paper": paper, "offset": String(offset)]
-        if let epoch { query["epoch"] = epoch }
         do {
-            take(try await connection.get("/api/chat", query))
+            take(try await backend.chat(paper: paper, offset: offset, epoch: epoch))
             if problem != nil { problem = nil }
         } catch {
-            if !Task.isCancelled, problem != error.localizedDescription { problem = error.localizedDescription }
+            if !Task.isCancelled {
+                let message = backendErrorMessage(error, isDirectMCP: backend.isDirectMCP)
+                if problem != message { problem = message }
+            }
         }
     }
 
@@ -86,31 +87,52 @@ final class ChatModel {
     }
 
     /// Returns whether the message was taken: the box keeps the text otherwise.
-    func send(_ text: String) async -> Bool {
-        await act(["text": .string(text)])
+    func send(_ text: String, viaVoice: Bool = false) async -> Bool {
+        await act(.send(text, viaVoice: viaVoice))
     }
 
-    func interrupt() async { _ = await act(["interrupt": true]) }
-    func reset() async { _ = await act(["reset": true]) }
-    func set(_ key: String, _ value: String) async { _ = await act([key: .string(value)]) }
+    func interrupt() async { _ = await act(.interrupt) }
+    func reset() async { _ = await act(.reset) }
+    func compact() async { _ = await act(.compact) }
+
+    func set(_ key: String, _ value: String) async {
+        let action: ChatAction
+        switch key {
+        case "mode": action = .setMode(value)
+        case "model": action = .setModel(value)
+        case "effort": action = .setEffort(value)
+        case "agent": action = .setAgent(value)
+        default:
+            actionProblem = "Unsupported chat setting: \(key)"
+            return
+        }
+        _ = await act(action)
+    }
 
     func answer(_ ask: Ask, _ body: [String: JSONValue]) async {
         var body = body
         body["id"] = .string(ask.id)
-        if await act(body, to: "/api/answer") { answered.insert(ask.id) }
+        sending = true
+        defer { sending = false; nudged = true }
+        do {
+            try await backend.answer(paper: paper, body: body)
+            answered.insert(ask.id)
+        } catch {
+            actionProblem = backendErrorMessage(error, isDirectMCP: backend.isDirectMCP)
+        }
     }
 
     private(set) var actionProblem: String?
     func clearActionProblem() { actionProblem = nil }
 
-    private func act(_ body: [String: JSONValue], to path: String = "/api/chat") async -> Bool {
+    private func act(_ action: ChatAction) async -> Bool {
         sending = true
         defer { sending = false; nudged = true }
         do {
-            try await connection.post(path, body.merging(["paper": .string(paper)]) { $1 })
+            try await backend.chatAction(paper: paper, action: action)
             return true
         } catch {
-            actionProblem = error.localizedDescription
+            actionProblem = backendErrorMessage(error, isDirectMCP: backend.isDirectMCP)
             return false
         }
     }

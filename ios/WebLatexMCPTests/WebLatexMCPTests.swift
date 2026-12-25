@@ -170,8 +170,9 @@ final class ModelTests: XCTestCase {
     func testARestartClearsTheOldConversation() throws {
         func page(_ json: String) throws -> ChatPage { try JSONDecoder().decode(ChatPage.self, from: Data(json.utf8)) }
         let connection = Connection(.init(name: "x", hosts: [], port: 1, fingerprint: "", token: nil))
-        defer { connection.close() }
-        let chat = ChatModel(paper: "p", connection: connection)
+        let backend = LegacyRESTBackend(connection)
+        defer { backend.close() }
+        let chat = ChatModel(paper: "p", backend: backend)
         let rest = #""status":"idle","live":"","asks":[],"mode":"default","queued":[]"#
         chat.take(try page(#"{"items":[{"k":"user","text":"1"},{"k":"text","text":"2"}],"next":2,"epoch":"a","# + rest + "}"))
         chat.take(try page(#"{"items":[{"k":"text","text":"3"}],"next":3,"epoch":"a","restart":false,"# + rest + "}"))

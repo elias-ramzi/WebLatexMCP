@@ -18,7 +18,7 @@ struct PairView: View {
                         Image("Logo").resizable().frame(width: 88, height: 88).clipShape(.rect(cornerRadius: 20))
                             .accessibilityHidden(true)
                         Text("WebLatexMCP").font(.largeTitle.bold())
-                        Text("Your papers and their Claude, from your phone. The work stays on your computer.")
+                        Text("Your papers and their assistant, from your phone. The work stays on your computer.")
                             .multilineTextAlignment(.center).foregroundStyle(.secondary)
                     }
                     .frame(maxWidth: .infinity)

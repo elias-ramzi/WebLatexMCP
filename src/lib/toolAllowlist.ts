@@ -3,6 +3,37 @@ import type { McpServer } from '@modelcontextprotocol/server';
 /** The deliberately small, read-only surface of the first direct-MCP iOS preview. */
 export const DIRECT_MCP_PREVIEW_TOOLS = ['server_info', 'list_projects', 'chat_snapshot'] as const;
 
+/**
+ * The full direct-MCP iOS app surface (parity with the v1 remote phone UI, excluding project
+ * registration, credential management, raw file edits, push/discard/revert, doctor, and viewer
+ * launch — the agent subprocess accesses LaTeX tools through its own loopback session behind
+ * permission cards).
+ */
+export const DIRECT_MCP_V2_TOOLS = [
+  ...DIRECT_MCP_PREVIEW_TOOLS,
+  'app_state',
+  'chat_agents',
+  'chat_read',
+  'chat_ask_full',
+  'chat_send',
+  'chat_interrupt',
+  'chat_reset',
+  'chat_compact',
+  'chat_queue_op',
+  'chat_configure',
+  'chat_answer',
+  'paper_sync',
+  'extract_text',
+  'list_comments',
+  'resolve_comments',
+  'comment_list',
+  'comment_add',
+  'comment_update',
+  'comment_delete',
+  'comment_undo',
+  'comments_send',
+] as const;
+
 type AnyRegisterTool = (
   name: string,
   config: unknown,

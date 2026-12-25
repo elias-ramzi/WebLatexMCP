@@ -7,12 +7,10 @@ import SwiftUI
 @MainActor @Observable
 final class AppModel {
     private(set) var computer: Computer?
-    private(set) var connection: Connection?
-    /// The separate direct-MCP preview, present only for a version-2 pairing.
-    private(set) var direct: DirectMCPModel?
+    private(set) var backend: (any RemoteBackend)?
     private(set) var state: AppState?
     /// Why the last refresh failed; `nil` once one works.
-    private(set) var problem: ConnectionError?
+    private(set) var problem: String?
     /// Papers being pulled.
     private(set) var pulling: Set<String> = []
     /// A pairing link, waiting for the person's word.
@@ -35,16 +33,16 @@ final class AppModel {
     }
 
     private func use(_ c: Computer?) {
-        let previous = direct
-        direct = nil
-        if let previous { Task { await previous.close() } }
-        connection?.close()
+        let previous = backend
+        backend = nil
+        previous?.close()
         computer = c
-        if let c, c.directURL != nil {
-            connection = nil
-            direct = DirectMCPModel(computer: c)
-        } else {
-            connection = c.map { Connection($0) }
+        if let c, let raw = c.directURL {
+            if let endpoint = URL(string: raw) {
+                backend = DirectMCPBackend(endpoint: endpoint, token: c.token)
+            }
+        } else if let c {
+            backend = LegacyRESTBackend(Connection(c))
         }
         state = nil
         problem = nil
@@ -102,16 +100,16 @@ final class AppModel {
     }
 
     func refresh() async {
-        guard let connection else { return }
+        guard let backend else { return }
         do {
-            let new: AppState = try await connection.get("/api/state")
-            guard connection === self.connection else { return }
+            let new = try await backend.state()
+            guard backend === self.backend else { return }
             // Only when it changed: see `ChatModel.take`.
             if state != new { state = new }
             if problem != nil { problem = nil }
         } catch {
-            guard !Task.isCancelled, connection === self.connection else { return }
-            let now = error as? ConnectionError ?? .refused(0, error.localizedDescription)
+            guard !Task.isCancelled, backend === self.backend else { return }
+            let now = backendErrorMessage(error, isDirectMCP: backend.isDirectMCP)
             if problem != now { problem = now }
         }
     }
@@ -120,17 +118,17 @@ final class AppModel {
 
     /// The paper's remote (Overleaf, GitHub…) into its clone, then a compile for the PDF.
     func pull(_ paper: Paper) async {
-        guard let connection, !pulling.contains(paper.id) else { return }
+        guard let backend, !pulling.contains(paper.id) else { return }
         pulling.insert(paper.id)
         defer { pulling.remove(paper.id) }
         do {
             // A clone, then a compile from nothing: minutes, for a long paper.
-            let r = try await connection.post(
-                "/api/sync", ["paper": .string(paper.id)], timeout: 900, as: SyncResult.self)
+            let r = try await backend.pull(paper: paper.id)
             let (text, ok) = r.message(for: paper.name)
             notice = Notice(text: text, ok: ok)
         } catch {
-            notice = Notice(text: "Pull failed: \(error.localizedDescription)", ok: false)
+            let message = backendErrorMessage(error, isDirectMCP: backend.isDirectMCP)
+            notice = Notice(text: "Pull failed: \(message)", ok: false)
         }
         await refresh()
     }

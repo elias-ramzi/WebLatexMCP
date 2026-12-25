@@ -102,6 +102,12 @@ bundled skill is statically audited in CI with [NVIDIA SkillSpector](https://git
 
 [Web UI](docs/ui.md) · [Installation](docs/install/README.md) · [Skills](docs/skills.md) · [Tools](docs/tools.md) · [Configuration](docs/configuration.md) · [Concurrency](docs/CONCURRENCY.md) · [Writing guide](docs/writing-guide.md)
 
+## iOS app (experimental)
+
+The companion iOS app in [`ios/`](ios) (see [`docs/iphone.md`](docs/iphone.md)) is **under active
+development and is not stable yet**. Expect rough edges, breaking changes between builds, and
+occasional reconnect or Voice Mode bugs while the direct-MCP v2 backend settles.
+
 ## Contributing & License
 
 Pull requests, bug reports, and ideas are welcome ([CONTRIBUTING.md](.github/CONTRIBUTING.md), or run

@@ -11,15 +11,17 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
 
 ### Added
 
-- **Direct-MCP iOS preview over Tailscale.** `web-latex-mcp serve --tailscale` adds an opt-in
-  daemon listener on a Tailscale IPv4 address (port 7798 by default), with separate phone pairing
-  and `daemon pair` / `devices` / `unpair` administration. Version-2 iOS pairings use the pinned
-  Swift MCP SDK for a read-only `server_info`, `list_projects`, and lazy `chat_snapshot` preview;
-  version-1 HTTPS/REST pairings and their papers, chat, permission, and PDF screens are preserved.
-  Revocation is journaled and retryable, remote discovery shares the session quota, shutdown drains
-  sessions already closing, and the restricted server omits non-tool MCP surfaces too. Chat sending,
-  provider provisioning, streaming transcripts, protocol-2026 hold/reconnect liveness, physical-device
-  Tailscale validation, and the full assistant migration remain future work.
+- **Direct-MCP iOS app over Tailscale (experimental).** `web-latex-mcp serve --tailscale` adds an
+  opt-in daemon listener on a Tailscale IPv4 address (port 7798 by default), with separate phone
+  pairing, `daemon pair` / `devices` / `unpair` administration, and an optional
+  `--tailscale-read-only` preview mode. By default, authenticated version-2 pairings expose the full
+  iOS experience (`DIRECT_MCP_V2_TOOLS` plus authenticated `/pdf/<project>`,
+  `/pdf/<project>/version`, and `/chat/stream` SSE routes) while keeping write/admin tools closed
+  and stripping daemon/git secrets via `buildRemoteAgentEnv` (also fixing `mistral.ts`'s implicit
+  `process.env` merge). The iOS app reuses its existing Papers/Chat/PDF/Comments UI behind a
+  `RemoteBackend` protocol, uses dynamic agent names and menus, adds native dictation and a
+  Voice Mode sheet with `viaVoice` support and spoken replies, and sends `DELETE /mcp` on
+  disconnect to avoid orphaned-session `503` limits. Version-1 HTTPS/REST pairings are preserved.
 
 - **Less-manual iOS build and pairing handoff.** `make -C ios update` auto-detects the signing team
   and paired iPhone, builds/installs/launches with `devicectl`, and keeps local signing config and

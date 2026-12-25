@@ -16,7 +16,8 @@ import { HEADER_CONNECTION, HEADER_DEVICE } from '../../src/daemon/sessionHeader
 import { expectNoUndeclaredKeys } from '../helpers/outputSchema.js';
 import { isScopeOpen } from '../../src/lib/openScopes.js';
 import { TASKS_EXTENSION } from '../../src/lib/tasks.js';
-import { DIRECT_MCP_PREVIEW_TOOLS } from '../../src/lib/toolAllowlist.js';
+import { buildPdfPath } from '../../src/services/compiler.js';
+import { DIRECT_MCP_PREVIEW_TOOLS, DIRECT_MCP_V2_TOOLS } from '../../src/lib/toolAllowlist.js';
 import { createServer } from '../../src/server.js';
 import type { AppContext } from '../../src/context.js';
 import { createAgentBackends } from '../../src/ui/agents/registry.js';
@@ -29,7 +30,7 @@ afterEach(async () => {
 });
 
 async function setup(
-  options: { noDefault?: boolean; maxSessions?: number } = {},
+  options: { noDefault?: boolean; maxSessions?: number; readOnly?: boolean } = {},
 ): Promise<{ daemon: RunningDaemon; workspace: string; remotePort: number }> {
   const workspace = await mkdtemp(path.join(os.tmpdir(), 'wlm-daemon-remote-it-'));
   cleanups.push(() => rm(workspace, RM_OPTS));
@@ -48,7 +49,13 @@ async function setup(
     registry: new ProjectRegistry(workspace),
     keepAlive: true,
     ...(options.maxSessions !== undefined ? { maxSessions: options.maxSessions } : {}),
-    tailscale: { address: '127.0.0.1', port: 0, allowLoopback: true, computer: 'Test Mac' },
+    tailscale: {
+      address: '127.0.0.1',
+      port: 0,
+      allowLoopback: true,
+      computer: 'Test Mac',
+      ...(options.readOnly ? { readOnly: true } : {}),
+    },
     log: () => {},
   });
   cleanups.push(() => daemon.stop('test over'));
@@ -261,7 +268,7 @@ function assertDefaultSnapshot(structuredContent: unknown, project: string): voi
 
 describe('direct daemon MCP over the Tailscale listener', () => {
   it('pairs through loopback control and serves only the read-only preview tools', async () => {
-    const { daemon, remotePort, workspace } = await setup();
+    const { daemon, remotePort, workspace } = await setup({ readOnly: true });
     const phone = await pairPhone(daemon, remotePort, 'Phone');
     const { client } = await connectPhone(daemon, phone.token);
 
@@ -659,7 +666,7 @@ describe('direct daemon MCP over the Tailscale listener', () => {
   });
 
   it('applies the same preview boundary and revocation to a modern protocol session', async () => {
-    const { daemon, remotePort, workspace } = await setup();
+    const { daemon, remotePort, workspace } = await setup({ readOnly: true });
     const phone = await pairPhone(daemon, remotePort, 'Modern phone');
     const { client } = await connectPhone(daemon, phone.token, true);
     expect(client.getProtocolEra()).toBe('modern');
@@ -745,5 +752,134 @@ describe('direct daemon MCP over the Tailscale listener', () => {
       body: discoverRequest('direct-after-revoke'),
     });
     expect(directRevoked.status).toBe(401);
+  });
+
+  it('serves the full v2 app tools, PDF routes, and chat SSE stream while keeping write/admin tools closed', async () => {
+    const { daemon, remotePort, workspace } = await setup();
+    const phone = await pairPhone(daemon, remotePort, 'Full v2 phone');
+    const { client } = await connectPhone(daemon, phone.token);
+
+    const { tools } = await client.listTools();
+    expect(tools.map((t) => t.name).sort()).toEqual([...DIRECT_MCP_V2_TOOLS].sort());
+    expect(tools.some((t) => t.name === 'write_file')).toBe(false);
+    expect(tools.some((t) => t.name === 'register_project')).toBe(false);
+    expect(tools.some((t) => t.name === 'push')).toBe(false);
+    expect(client.getInstructions()).toBeUndefined();
+
+    const state = await client.callTool({ name: 'app_state', arguments: {} });
+    expect(state.isError).toBeFalsy();
+    const stateJson = state.structuredContent as { papers: Array<{ id: string; path?: string }> };
+    expect(stateJson.papers.map((p) => p.id)).toEqual(['demo']);
+    expect(stateJson.papers[0]?.path).toBeUndefined();
+
+    const chatRead = await client.callTool({ name: 'chat_read', arguments: { project: 'demo' } });
+    expect(chatRead.isError).toBeFalsy();
+    expect(chatRead.structuredContent).toMatchObject({ items: [], next: 0, restart: false });
+
+    const devRead = await client.callTool({ name: 'chat_read', arguments: { project: '.dev' } });
+    expect(devRead.isError).toBe(true);
+
+    // Comment CRUD on PDF surface.
+    const added = await client.callTool({
+      name: 'comment_add',
+      arguments: { project: 'demo', page: 1, x: 10, y: 20, note: 'Tighten wording', quote: 'foo' },
+    });
+    expect(added.isError).toBeFalsy();
+    const commentId = (added.structuredContent as { id: string }).id;
+    expect(commentId).toBeTruthy();
+    const listed = await client.callTool({ name: 'comment_list', arguments: { project: 'demo' } });
+    expect((listed.structuredContent as { comments: Array<{ id: string }> }).comments).toHaveLength(
+      1,
+    );
+    const updated = await client.callTool({
+      name: 'comment_update',
+      arguments: { project: 'demo', id: commentId, note: 'Updated note' },
+    });
+    expect((updated.structuredContent as { note: string }).note).toBe('Updated note');
+    const deleted = await client.callTool({
+      name: 'comment_delete',
+      arguments: { project: 'demo', id: commentId },
+    });
+    expect((deleted.structuredContent as { deleted: boolean }).deleted).toBe(true);
+    const undone = await client.callTool({ name: 'comment_undo', arguments: { project: 'demo' } });
+    expect((undone.structuredContent as { restored: { id: string } | null }).restored?.id).toBe(
+      commentId,
+    );
+
+    // PDF version & traversal checks (uncompiled project returns 404).
+    const missingPdf = await raw(remotePort, {
+      method: 'GET',
+      path: '/pdf/demo/version',
+      token: phone.token,
+    });
+    expect(missingPdf.status).toBe(404);
+    const traversal = await raw(remotePort, {
+      method: 'GET',
+      path: '/pdf/%2e%2e/version',
+      token: phone.token,
+    });
+    expect(traversal.status).toBe(404);
+    const devPdf = await raw(remotePort, {
+      method: 'GET',
+      path: '/pdf/.dev/version',
+      token: phone.token,
+    });
+    expect(devPdf.status).toBe(404);
+
+    // Write a build-dir PDF and verify version, GET, and Range 206.
+    const projectDir = path.join(workspace, 'demo');
+    await writeFile(
+      path.join(projectDir, 'main.tex'),
+      '\\documentclass{article}\\begin{document}hi\\end{document}',
+    );
+    const pdfPath = buildPdfPath(projectDir, 'main.tex');
+    await mkdir(path.dirname(pdfPath), { recursive: true });
+    await writeFile(pdfPath, '%PDF-1.4\nhello world');
+    cleanups.push(() => rm(path.dirname(pdfPath), RM_OPTS));
+    const ver = await raw(remotePort, {
+      method: 'GET',
+      path: '/pdf/demo/version',
+      token: phone.token,
+    });
+    expect(ver.status).toBe(200);
+    const fullPdf = await raw(remotePort, {
+      method: 'GET',
+      path: '/pdf/demo',
+      token: phone.token,
+    });
+    expect(fullPdf.status).toBe(200);
+    expect(fullPdf.body).toBe('%PDF-1.4\nhello world');
+    const partialPdf = await raw(remotePort, {
+      method: 'GET',
+      path: '/pdf/demo',
+      token: phone.token,
+      headers: { range: 'bytes=0-7' },
+    });
+    expect(partialPdf.status).toBe(206);
+    expect(partialPdf.body).toBe('%PDF-1.4');
+
+    // SSE chat stream delivers initial snapshot event.
+    const sseFirstChunk = await new Promise<string>((resolve, reject) => {
+      const req = http.request(
+        {
+          host: '127.0.0.1',
+          port: remotePort,
+          method: 'GET',
+          path: '/chat/stream?project=demo&offset=0',
+          headers: { authorization: `Bearer ${phone.token}`, accept: 'text/event-stream' },
+        },
+        (res) => {
+          expect(res.statusCode).toBe(200);
+          res.once('data', (chunk: Buffer) => {
+            req.destroy();
+            resolve(chunk.toString('utf8'));
+          });
+          res.once('error', reject);
+        },
+      );
+      req.once('error', reject);
+      req.end();
+    });
+    expect(sseFirstChunk).toContain('event: snapshot');
   });
 });

@@ -7,11 +7,49 @@ import Foundation
 struct AppState: Decodable, Equatable {
     struct Group: Decodable, Identifiable, Equatable { var id: String; var name: String }
     struct SDK: Decodable, Equatable { var ok: Bool; var error: String? }
+    struct AgentModel: Decodable, Equatable { var id: String; var label: String; var desc: String? }
+    struct AgentState: Decodable, Equatable {
+        var ok: Bool
+        var label: String
+        var models: [AgentModel]?
+        var efforts: [String]?
+        var error: String?
+    }
     var version: String
     var computer: String?
     var papers: [Paper]
     var groups: [Group]
+    var agents: [String: AgentState]?
     var sdk: SDK
+
+    enum CodingKeys: String, CodingKey {
+        case version, computer, papers, groups, agents, sdk
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        version = try c.decode(String.self, forKey: .version)
+        computer = try c.decodeIfPresent(String.self, forKey: .computer)
+        papers = try c.decode([Paper].self, forKey: .papers)
+        groups = try c.decode([Group].self, forKey: .groups)
+        agents = try? c.decodeIfPresent([String: AgentState].self, forKey: .agents)
+        sdk = try c.decode(SDK.self, forKey: .sdk)
+    }
+}
+
+/// Human-friendly display name for the active agent (never hardcoded to Claude on multi-agent servers).
+func agentDisplayName(id: String?, in state: AppState?) -> String {
+    if let id, let info = state?.agents?[id], !info.label.isEmpty {
+        return info.label
+    }
+    if let id, !id.isEmpty {
+        return id.prefix(1).uppercased() + id.dropFirst()
+    }
+    if let agents = state?.agents, !agents.isEmpty {
+        if let first = agents.values.first(where: { $0.ok }), !first.label.isEmpty { return first.label }
+        if let first = agents.values.first, !first.label.isEmpty { return first.label }
+    }
+    return state?.agents == nil ? "Claude" : "Assistant"
 }
 
 struct Paper: Decodable, Identifiable, Hashable {
@@ -28,7 +66,7 @@ struct Paper: Decodable, Identifiable, Hashable {
 }
 
 enum ChatStatus: String, Decodable {
-    case off, starting, idle, working, waiting
+    case off, starting, idle, working, waiting, unconfigured
     case unknown
     init(from decoder: Decoder) throws {
         self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unknown
@@ -50,6 +88,7 @@ struct ChatPage: Decodable, Equatable {
     var asks: [Ask]
     var busySince: Double?
     var mode: String
+    var agent: String?
     var model: String?
     var effort: String?
     var context: Context?
@@ -57,7 +96,7 @@ struct ChatPage: Decodable, Equatable {
     var error: String?
 
     enum CodingKeys: String, CodingKey {
-        case items, next, epoch, restart, status, live, asks, busySince, mode, model, effort, context, queued, error
+        case items, next, epoch, restart, status, live, asks, busySince, mode, agent, model, effort, context, queued, error
     }
 
     init(from decoder: Decoder) throws {
@@ -72,6 +111,7 @@ struct ChatPage: Decodable, Equatable {
         asks = try c.decodeIfPresent([Ask].self, forKey: .asks) ?? []
         busySince = try c.decodeIfPresent(Double.self, forKey: .busySince)
         mode = try c.decodeIfPresent(String.self, forKey: .mode) ?? "default"
+        agent = try c.decodeIfPresent(String.self, forKey: .agent)
         model = try c.decodeIfPresent(String.self, forKey: .model)
         effort = try c.decodeIfPresent(String.self, forKey: .effort)
         context = try c.decodeIfPresent(Context.self, forKey: .context)
@@ -206,7 +246,7 @@ struct SyncResult: Decodable {
                 ? "Rebased local commits onto the latest version" : "Pulled the latest version"
             switch compiled {
             case true?: return ("\(what); the PDF is recompiled.", true)
-            case false?: return ("\(what). The compile failed: \(compileText ?? "ask Claude to look.")", false)
+            case false?: return ("\(what). The compile failed: \(compileText ?? "ask the assistant to look.")", false)
             case nil: return ("\(what).", true)
             }
         default: return (text ?? action, false)

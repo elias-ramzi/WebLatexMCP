@@ -70,7 +70,7 @@ export function vibeMode(uiMode: string): string {
 function defaultLaunch(ctx: AgentStartContext): ChildProcessWithoutNullStreams {
   return spawn('vibe-acp', [], {
     cwd: ctx.cwd,
-    env: { ...process.env, ...ctx.env },
+    env: ctx.env,
     stdio: ['pipe', 'pipe', 'pipe'],
   });
 }
