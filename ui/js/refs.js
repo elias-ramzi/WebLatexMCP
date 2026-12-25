@@ -27,6 +27,12 @@ function insertCite(/** @type {string} */ key) {
   else void toClipboard(cite).then(() => flash("Copied citation", 1500), () => uiShowCopy("Citation", cite));
 }
 
+/** @param {string} text */
+function setRefsCount(text) {
+  const el = $("#refs-count");
+  if (el) el.textContent = text;
+}
+
 function renderTabs() {
   const dlg = $("#refs-dlg");
   if (!dlg) return;
@@ -40,15 +46,20 @@ function renderTabs() {
   $("#refs-filter-bar").hidden = rf.tab !== "bib";
   if (rf.tab === "bib") renderBibList();
   else if (rf.tab === "health") renderHealth();
+  else setRefsCount("");
 }
 
 function renderBibList() {
   const body = $("#refs-body"), q = (/** @type {HTMLInputElement} */ ($("#refs-filter"))?.value || "").trim().toLowerCase();
   const list = rf.refs.filter((r) => !q || (r.key + " " + (r.title || "") + " " + formatAuthors(r, 20) + " " + (r.year || "")).toLowerCase().includes(q));
   if (!list.length) {
+    setRefsCount(rf.refs.length ? "0 matching references" : "0 references");
     body.replaceChildren(h("div", { class: "small" }, rf.refs.length ? "No matching references." : "No references in your bibliography yet."));
     return;
   }
+  const shown = list.length > 200 ? " (showing 200)" : "";
+  const label = q ? (list.length === 1 ? "matching reference" : "matching references") : (list.length === 1 ? "reference" : "references");
+  setRefsCount(list.length + " " + label + shown);
   body.replaceChildren(h("div", { class: "ref-list" }, ...list.slice(0, 200).map((r) => {
     const meta = [formatAuthors(r), r.year, r.venue].filter(Boolean).join(" · ");
     const secondary = [r.key, r.type].filter(Boolean).join(" · ");
@@ -56,23 +67,30 @@ function renderBibList() {
       h("div", { class: "ref-main" },
         h("div", { class: "ref-title", title: secondary || "" }, r.title || r.key),
         meta ? h("div", { class: "small" }, meta) : null,
-        secondary ? h("div", { class: "small", style: "color:var(--muted)" }, secondary) : null,
+        secondary ? h("div", { class: "small ref-row-meta" }, secondary) : null,
       ),
-      h("button", { type: "button", class: "ghost small", title: "Insert citation at cursor",
-        onclick: () => insertCite(r.key) }, "Cite"),
+      h("div", { class: "ref-row-acts" },
+        h("button", { type: "button", class: "ghost small", title: "Insert citation at cursor",
+          onclick: () => insertCite(r.key) }, "Cite"),
+      ),
     );
   })));
 }
 
 function renderHealth() {
   const body = $("#refs-body"), hl = rf.health;
-  if (!hl) { body.replaceChildren(h("div", { class: "small" }, "Run a citation check to scan your paper.")); return; }
+  if (!hl) {
+    setRefsCount("");
+    body.replaceChildren(h("div", { class: "small" }, "Run a citation check to scan your paper."));
+    return;
+  }
   if (hl.raw && !hl.missing?.length && !hl.unused?.length && !hl.duplicates?.length && !hl.incomplete?.length) {
+    setRefsCount("Citation report ready");
     body.replaceChildren(
       h("div", { class: "small" }, "Citation report ready."),
-      h("details", { class: "adv-section", style: "margin-top:8px" },
-        h("summary", { style: "cursor:pointer" }, "Show raw report"),
-        h("pre", { class: "git-raw", style: "margin-top:6px" }, hl.raw.slice(0, 6000)),
+      h("details", { class: "adv-section" },
+        h("summary", {}, "Show raw report"),
+        h("pre", { class: "git-raw" }, hl.raw.slice(0, 6000)),
       ),
     );
     return;
@@ -97,6 +115,8 @@ function renderHealth() {
       ),
     )));
   }
+  const total = (hl.missing?.length || 0) + (hl.duplicates?.length || 0) + (hl.unused?.length || 0) + (hl.incomplete?.length || 0);
+  setRefsCount(total ? total + (total === 1 ? " item to review" : " items to review") : "All citations look healthy");
   if (!parts.length) parts.push(h("div", { class: "git-pill ok" }, "All citations look healthy!"));
   body.replaceChildren(...parts);
 }
@@ -107,14 +127,17 @@ async function runSearch() {
   const q = input.value.trim();
   if (!q || !rf.paper) return;
   const body = $("#refs-body");
+  setRefsCount("Searching…");
   body.replaceChildren(h("div", { class: "small" }, "Searching academic databases…"));
   try {
     const r = await api("POST", "/api/references/search", { paper: rf.paper, query: q, source: src });
     const items = Array.isArray(r.results) ? r.results : [];
     if (!items.length) {
+      setRefsCount("0 results");
       body.replaceChildren(h("div", { class: "small" }, r.text || "No results found."));
       return;
     }
+    setRefsCount(items.length === 1 ? "1 result" : items.length + " results");
     body.replaceChildren(h("div", { class: "ref-list" }, ...items.map((/** @type {any} */ it) => {
       const addKey = (typeof it.key === "string" && it.key.trim())
         || (typeof it.doi === "string" && it.doi.trim())
@@ -165,10 +188,11 @@ async function runSearch() {
             it.year, it.venue, it.doi ? "DOI: " + it.doi : it.arxivId ? "arXiv: " + it.arxivId : "",
           ].filter(Boolean).join(" · ")),
         ),
-        actionBtn,
+        actionBtn ? h("div", { class: "ref-row-acts" }, actionBtn) : null,
       );
     })));
   } catch (e) {
+    setRefsCount("");
     body.replaceChildren(h("div", { class: "dlg-err" }, /** @type {Error} */ (e).message));
   }
 }
@@ -184,6 +208,7 @@ async function loadRefs() {
     rf.health = r.health || null;
     renderTabs();
   } catch (e) {
+    setRefsCount("");
     body.replaceChildren(h("div", { class: "dlg-err" }, /** @type {Error} */ (e).message));
   }
 }

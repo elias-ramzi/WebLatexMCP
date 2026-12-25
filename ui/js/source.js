@@ -594,11 +594,11 @@ export async function compile() {
       cx.timer = setTimeout(() => { if (!cx.running) b.textContent = "Recompile"; }, 2500);
     }
     const root = viewerHooks.rootFile();
-    const noteCount = Number.isFinite(r.warnings) ? r.warnings : 0;
+    const warnCount = Number.isFinite(r.warnings) ? r.warnings : 0;
     const dur = r.durationSec ? ", " + r.durationSec.toFixed(1) + " s" : "";
     b.title = (r.success
       ? (root ? root + " — " : "") + "Updated " + (r.pages ? r.pages + (r.pages === 1 ? " page" : " pages") : "PDF") +
-        " (" + noteCount + (noteCount === 1 ? " note" : " notes") + dur + ")"
+        " (" + warnCount + (warnCount === 1 ? " warning" : " warnings") + dur + ")"
       : "Couldn't update PDF" + (root ? " (" + root + ")" : "")) + " · " + SAVE_KEY;
   } catch (e) {
     flash("Couldn't update PDF: " + /** @type {Error} */ (e).message, 10000);
@@ -617,9 +617,9 @@ function buildFixPrompt(r) {
   const warns = Array.isArray(r.warningItems) ? r.warningItems : [];
   const parts = [];
   if (!r.success || errs.length) {
-    parts.push("The PDF couldn't update. Please fix the issue and update it again.");
+    parts.push("The PDF couldn't update. Please fix the error and update it again.");
   } else {
-    parts.push("The PDF updated with a few issues. Please review and fix them, then update the PDF again.");
+    parts.push("The PDF updated with warnings. Please review and fix them, then update the PDF again.");
   }
   if (missing.length) parts.push("Missing packages: " + missing.join(", "));
   if (errs.length) {
@@ -676,16 +676,16 @@ function results(r, opts) {
       : !r.success
         ? "Needs fix"
         : missing.length && warnCount
-          ? missing.length + " missing " + (missing.length === 1 ? "package" : "packages") + " · " + warnCount + (warnCount === 1 ? " issue" : " issues")
+          ? missing.length + " missing " + (missing.length === 1 ? "package" : "packages") + " · " + warnCount + (warnCount === 1 ? " warning" : " warnings")
           : missing.length
             ? missing.length + " missing " + (missing.length === 1 ? "package" : "packages")
-            : warnCount + (warnCount === 1 ? " issue" : " issues");
+            : warnCount + (warnCount === 1 ? " warning" : " warnings");
   const tipParts = [];
-  if (errCount) tipParts.push(errCount + (errCount === 1 ? " issue" : " issues"));
+  if (errCount) tipParts.push(errCount + (errCount === 1 ? " error" : " errors"));
   else if (!r.success) tipParts.push("needs fix");
   if (missing.length) tipParts.push(missing.length + " missing " + (missing.length === 1 ? "package" : "packages"));
-  if (warnCount) tipParts.push(warnCount + (warnCount === 1 ? " note" : " notes"));
-  const tip = tipParts.join(", ") + " — click to view issues";
+  if (warnCount) tipParts.push(warnCount + (warnCount === 1 ? " warning" : " warnings"));
+  const tip = tipParts.join(", ") + " — click to view diagnostics";
   warnBtn.title = tip;
   warnBtn.setAttribute("aria-label", tip);
 
@@ -696,16 +696,16 @@ function results(r, opts) {
 
   const title = !r.success
     ? "Couldn't update the PDF" + (errCount
-      ? ": " + errCount + (errCount === 1 ? " issue" : " issues") + " to fix" +
-        (warnCount ? ", " + warnCount + (warnCount === 1 ? " note" : " notes") : "")
+      ? ": " + errCount + (errCount === 1 ? " error" : " errors") + " to fix" +
+        (warnCount ? ", " + warnCount + (warnCount === 1 ? " warning" : " warnings") : "")
       : " (no details found)")
     : errCount
-      ? "PDF updated, with " + errCount + (errCount === 1 ? " issue" : " issues") + " to fix" +
-        (warnCount ? ", " + warnCount + (warnCount === 1 ? " note" : " notes") : "")
+      ? "PDF updated, with " + errCount + (errCount === 1 ? " error" : " errors") + " to fix" +
+        (warnCount ? ", " + warnCount + (warnCount === 1 ? " warning" : " warnings") : "")
       : missing.length
         ? "PDF updated, with " + missing.length + " missing formatting package" + (missing.length === 1 ? "" : "s") +
-          (warnCount ? ", " + warnCount + (warnCount === 1 ? " note" : " notes") : "")
-        : "PDF updated (" + warnCount + (warnCount === 1 ? " minor note" : " minor notes") + ")";
+          (warnCount ? ", " + warnCount + (warnCount === 1 ? " warning" : " warnings") : "")
+        : "PDF updated (" + warnCount + (warnCount === 1 ? " warning" : " warnings") + ")";
 
   /** @type {Map<string, any[]>} */
   const byKind = new Map();
@@ -732,8 +732,8 @@ function results(r, opts) {
       h("b", {}, title),
       warnCount ? h("button", { type: "button", class: "ghost", "aria-expanded": String(cx.warningsOpen),
         onclick: () => { cx.warningsOpen = !cx.warningsOpen; results(r, { open: true }); } },
-      cx.warningsOpen ? "Hide notes" : "Notes (" + warnCount + ")") : null,
-      h("button", { type: "button", class: "ghost", title: "Ask the assistant to fix these issues",
+      cx.warningsOpen ? "Hide warnings" : "Warnings (" + warnCount + ")") : null,
+      h("button", { type: "button", class: "ghost", title: "Ask the assistant to fix these errors and warnings",
         onclick: askFix }, "Ask assistant to fix"),
       h("button", { type: "button", class: "ghost", "aria-label": "Hide",
         onclick: () => { out.hidden = true; warnBtn.setAttribute("aria-expanded", "false"); } }, "✕")),
@@ -1037,23 +1037,29 @@ function fileMenu() {
       h("span", {}, f.path), f.readOnly ? h("span", { class: "small" }, "View only") : null))
       : [h("div", { class: "small" }, src.files.length ? "No file matches." : "Loading…")]));
   };
+  const focusable = () => [...ul.querySelectorAll("button")];
   q.value = "";
   q.oninput = draw;
   q.onkeydown = (/** @type {KeyboardEvent} */ e) => {
-    if (e.key === "Enter" || e.key === "ArrowDown") {
-      e.preventDefault();
-      const first = ul.querySelector("button");
-      if (first) { if (e.key === "Enter") first.click(); else first.focus(); }
-    }
+    const items = focusable();
+    if (e.key === "Enter" && items.length) { e.preventDefault(); items[0].click(); }
+    else if (e.key === "ArrowDown" && items.length) { e.preventDefault(); items[0].focus(); }
+    else if (e.key === "End" && items.length) { e.preventDefault(); items[items.length - 1].focus(); }
   };
   ul.onkeydown = (/** @type {KeyboardEvent} */ e) => {
-    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
-    e.preventDefault();
-    const at = document.activeElement, next = at && (e.key === "ArrowDown" ? at.nextElementSibling : at.previousElementSibling);
-    if (next) /** @type {HTMLElement} */ (next).focus(); else if (e.key === "ArrowUp") q.focus();
+    const items = focusable();
+    const i = items.indexOf(/** @type {HTMLButtonElement} */ (document.activeElement));
+    if (i < 0) return;
+    if (e.key === "ArrowDown") { e.preventDefault(); items[(i + 1) % items.length].focus(); }
+    else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      if (i === 0) q.focus(); else items[i - 1].focus();
+    } else if (e.key === "Home") { e.preventDefault(); items[0].focus(); }
+    else if (e.key === "End") { e.preventDefault(); items[items.length - 1].focus(); }
   };
   draw();
   menuOpen(m, $("#src-file"), "--src-file");
+  $("#src-file").setAttribute("aria-expanded", "true");
   q.focus();
   listFiles().then((r) => { draw(); if (r.note) ul.append(h("div", { class: "small" }, r.note)); },
     (e) => ul.replaceChildren(h("div", { class: "small" }, e.message)));
@@ -1080,9 +1086,14 @@ export function wireSource() {
   });
   $("#cx-btn").onclick = compile;
   $("#cx-warn-btn").onclick = toggleDiagPanel;
-  $("#src-file").onclick = fileMenu;
+  const srcFileBtn = $("#src-file"), srcMenu = $("#src-menu");
+  srcFileBtn.setAttribute("aria-expanded", "false");
+  srcFileBtn.onclick = fileMenu;
   $("#src-pdf").onclick = toPdf;
-  menuInit($("#src-menu"));
+  menuInit(srcMenu, () => { srcFileBtn.setAttribute("aria-expanded", "false"); });
+  srcMenu.addEventListener("toggle", (/** @type {any} */ e) => {
+    srcFileBtn.setAttribute("aria-expanded", e.newState === "open" ? "true" : "false");
+  });
   menuInit($("#src-say"));
   const ask = $("#src-ask");
   ask.innerHTML = ICONS.send;

@@ -78,6 +78,7 @@ function endPairing() {
   phone.pairing = false;
   $("#phone-code").hidden = true;
   $("#phone-qr").removeAttribute("src");
+  $("#phone-until").textContent = "";
   $("#phone-pair").hidden = false;
 }
 
@@ -96,6 +97,15 @@ async function pair() {
 }
 
 export function wirePhone() {
+  for (const sel of ["#phone-until", "#phone-none", "#phone-problems"]) {
+    const el = $(sel);
+    if (el && !el.hasAttribute("aria-live")) {
+      el.setAttribute("role", "status");
+      el.setAttribute("aria-live", "polite");
+    }
+  }
+  const phoneErr = $("#phone-err");
+  if (phoneErr && !phoneErr.hasAttribute("role")) phoneErr.setAttribute("role", "alert");
   $("#set-phone").onclick = () => {
     menuClose($("#set-pop"));
     endPairing();

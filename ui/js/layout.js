@@ -355,16 +355,40 @@ export function wireLayout() {
       render();
     }
   });
-  menuInit(pop, () => btn.setAttribute("aria-expanded", "false"));
+  let closedByPointer = false;
+  let returnFocus = false;
+  menuInit(pop, () => {
+    btn.setAttribute("aria-expanded", "false");
+    const restore = !closedByPointer && (returnFocus || pop.contains(document.activeElement));
+    closedByPointer = false;
+    returnFocus = false;
+    if (restore && !btn.hidden && btn.isConnected) btn.focus({ preventScroll: true });
+  });
+  pop.addEventListener("keydown", (/** @type {KeyboardEvent} */ e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      closedByPointer = false;
+      returnFocus = true;
+      menuClose(pop);
+      if (!btn.hidden && btn.isConnected) btn.focus({ preventScroll: true });
+    }
+  });
   // Native light dismissal is document-local; a press inside the embedded PDF does not
   // bubble to this page. Close on outside presses and on focus moving into that frame.
   document.addEventListener("pointerdown", (e) => {
     const target = /** @type {Node} */ (e.target);
-    if (!pop.hidden && !pop.contains(target) && !btn.contains(target)) menuClose(pop);
+    if (!pop.hidden && !pop.contains(target) && !btn.contains(target)) {
+      closedByPointer = true;
+      menuClose(pop);
+    }
   }, true);
   window.addEventListener("blur", () => {
     if (!pop.hidden) setTimeout(() => {
-      if (!pop.hidden && document.activeElement === $("#tx-frame")) menuClose(pop);
+      if (!pop.hidden && document.activeElement === $("#tx-frame")) {
+        closedByPointer = true;
+        menuClose(pop);
+      }
     }, 0);
   });
   let wasOpen = false;
@@ -372,7 +396,14 @@ export function wireLayout() {
   btn.onclick = (/** @type {MouseEvent} */ e) => {
     const close = !pop.hidden || (wasOpen && e.detail > 0);
     wasOpen = false;
-    if (close) { menuClose(pop); return; }
+    if (close) {
+      closedByPointer = false;
+      returnFocus = e.detail === 0;
+      menuClose(pop);
+      return;
+    }
+    closedByPointer = false;
+    returnFocus = false;
     renderMenu();
     btn.focus({ preventScroll: true });
     const r = btn.getBoundingClientRect();

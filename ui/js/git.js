@@ -16,13 +16,20 @@ const SCOPE_LABELS = new Map([
 /** @type {Map<string, string>} */
 const OP_FLASH = new Map([
   ["commit", "Saved version."],
-  ["shelve", "Draft set aside."],
+  ["shelve", "Draft saved."],
   ["unshelve", "Draft restored."],
   ["discard", "Changes undone."],
 ]);
 
 /** @type {{ paper: string | null, data: any, loading: boolean, diffPath: string | null, diffText: string }} */
 const g = { paper: null, data: null, loading: false, diffPath: null, diffText: "" };
+
+/** @param {string} msg */
+function setGitErr(msg) {
+  const el = $("#git-err");
+  if (el) { el.textContent = msg; el.hidden = !msg; }
+  else if (msg) flash(msg, 6000);
+}
 
 /** @param {string} paper */
 export async function refreshGitBadge(paper) {
@@ -98,6 +105,7 @@ function renderDiff(/** @type {string} */ text) {
 
 async function showDiff(/** @type {string} */ filePath = "") {
   if (!g.paper) return;
+  setGitErr("");
   try {
     const r = await api("GET", "/api/git?paper=" + encodeURIComponent(g.paper) + "&diff=1" +
       (filePath ? "&path=" + encodeURIComponent(filePath) : ""));
@@ -105,12 +113,13 @@ async function showDiff(/** @type {string} */ filePath = "") {
     g.diffText = r.diff || "(No differences to show)";
     renderDiff(g.diffText);
   } catch (e) {
-    flash(/** @type {Error} */ (e).message, 6000);
+    setGitErr(/** @type {Error} */ (e).message);
   }
 }
 
 async function gitAction(/** @type {string} */ op, /** @type {Record<string, any>} */ extra = {}) {
   if (!g.paper) return;
+  setGitErr("");
   try {
     const r = await api("POST", "/api/git", { paper: g.paper, op, ...extra });
     flash(OP_FLASH.get(op) || r.text || "Done.", 4000);
@@ -118,7 +127,7 @@ async function gitAction(/** @type {string} */ op, /** @type {Record<string, any
     await loadGitDrawer();
     if (typeof /** @type {any} */ (window).wlmRefresh === "function") /** @type {any} */ (window).wlmRefresh();
   } catch (e) {
-    flash(/** @type {Error} */ (e).message, 8000);
+    setGitErr(/** @type {Error} */ (e).message);
   }
 }
 
@@ -126,6 +135,7 @@ async function loadGitDrawer() {
   const dlg = $("#git-dlg"), body = $("#git-body");
   if (!dlg || !body || !S.paper || S.paper === ".dev") return;
   g.paper = S.paper;
+  setGitErr("");
   body.replaceChildren(h("div", { class: "small" }, "Checking your changes…"));
   renderDiff("");
   try {
@@ -154,7 +164,7 @@ async function loadGitDrawer() {
           f.stat ? h("span", { class: "git-stat small" }, f.stat) : null,
           h("button", { type: "button", class: "ghost small", onclick: () => showDiff(f.path) }, "Changes"),
           h("button", { type: "button", class: "ghost small danger", onclick: async () => {
-            if (await uiConfirm("Undo your changes to " + f.path + " and restore the last saved version?")) gitAction("discard", { paths: [f.path] });
+            if (await uiConfirm("Undo your changes to " + f.path + " and restore the last saved version?", { ok: "Undo", danger: true })) gitAction("discard", { paths: [f.path] });
           } }, "Undo changes"),
         ),
       )));
@@ -195,13 +205,16 @@ async function loadGitDrawer() {
     }
     body.replaceChildren(...sections);
   } catch (e) {
-    body.replaceChildren(h("div", { class: "dlg-err" }, /** @type {Error} */ (e).message));
+    const msg = /** @type {Error} */ (e).message;
+    if ($("#git-err")) { body.replaceChildren(); setGitErr(msg); }
+    else body.replaceChildren(h("div", { class: "dlg-err" }, msg));
   }
 }
 
 export function openGitDrawer() {
   const dlg = $("#git-dlg");
   if (!dlg || !S.paper || S.paper === ".dev") return;
+  setGitErr("");
   if (!dlg.open) dlg.showModal();
   loadGitDrawer();
 }
@@ -220,7 +233,7 @@ export function wireGit() {
     if (msg && msg.trim()) gitAction("commit", { message: msg.trim() });
   };
   $("#git-shelve").onclick = async () => {
-    const label = await uiPrompt("Save draft aside (optional name)", "", { ok: "Save draft", placeholder: "intro-draft" });
+    const label = await uiPrompt("Save draft (optional name)", "", { ok: "Save draft", placeholder: "intro-draft" });
     if (label !== null) gitAction("shelve", label.trim() ? { label: label.trim() } : {});
   };
 }

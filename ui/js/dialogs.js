@@ -6,7 +6,8 @@ import { CHECK_SVG } from "./md.js";
 
 // A text's first paragraph is its heading, the rest under it. Each returns a promise: true/false for a
 // question, the text typed (null when cancelled) for a prompt
-const DLG_VERBS = ["Remove", "Delete", "Disconnect", "Reset", "Ship", "Rename"];
+const DLG_VERBS = ["Remove", "Delete", "Disconnect", "Reset", "Undo", "Discard", "Restore", "Create", "Ship", "Rename"];
+const DANGER_VERBS = ["Delete", "Remove", "Disconnect", "Reset", "Undo", "Discard"];
 const isMac = /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent);
 /** @param {any} o @returns {Promise<any>} */
 export function uiDialog(o) {
@@ -52,9 +53,9 @@ export function uiDialog(o) {
 }
 /** @param {string} text @param {any} [o] @returns {Promise<boolean>} */
 export function uiConfirm(text, o) {
-  const verb = String(text).split(/\s/)[0];
+  const verb = String(text).trim().split(/\s/)[0].replace(/[?!.,…:]+$/, "");
   return uiDialog(Object.assign({ text, ok: DLG_VERBS.includes(verb) ? verb : "OK",
-    danger: ["Delete", "Remove"].includes(verb) }, o));
+    danger: DANGER_VERBS.includes(verb) }, o));
 }
 /** @param {string} text @param {string} [value] @param {any} [o] @returns {Promise<string | null>} */
 export function uiPrompt(text, value, o) { return uiDialog(Object.assign({ text, input: value || "" }, o)); }
@@ -156,5 +157,29 @@ document.addEventListener("mouseout", (e) => {
   tipHide();  // out of the page
   tip.el = null;
   tipGiveBack(null);
+}, true);
+document.addEventListener("focusin", (e) => {
+  const at = /** @type {Element} */ (e.target);
+  if (!at || !at.closest) return;
+  tipGiveBack(at);
+  const el = at.closest("[title], [data-tipt]");
+  if (!el || el.matches("iframe, svg *")) return;
+  let focusVisible = true;
+  try { focusVisible = at.matches(":focus-visible"); } catch { focusVisible = true; }
+  if (!focusVisible) return;
+  tipHold(at);
+  if (el === tip.el) return;
+  tipHide();
+  tip.el = el;
+  tip.timer = setTimeout(tipShow, Date.now() - tip.last < 500 ? 0 : 450);
+}, true);
+document.addEventListener("focusout", (e) => {
+  const next = /** @type {Element | null} */ (e.relatedTarget);
+  if (next && tip.el && tip.el.contains(next)) return;
+  if (tip.el && !tip.el.matches?.(":hover")) {
+    tipHide();
+    tip.el = null;
+    tipGiveBack(next);
+  }
 }, true);
 ["mousedown", "keydown", "wheel", "blur"].forEach((t) => addEventListener(t, () => tipHide(), true));

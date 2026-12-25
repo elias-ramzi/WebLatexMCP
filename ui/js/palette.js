@@ -62,7 +62,14 @@ function renderList() {
     .slice(0, 60)
     .map((x) => x.c);
   if (activeIdx >= filtered.length) activeIdx = Math.max(0, filtered.length - 1);
+  const countEl = $("#pal-count");
+  if (countEl) {
+    countEl.textContent = filtered.length
+      ? filtered.length + (filtered.length === 1 ? " result" : " results")
+      : "No matching results";
+  }
   if (!filtered.length) {
+    input.removeAttribute("aria-activedescendant");
     list.replaceChildren(h("div", { class: "pal-empty" }, "No matching papers or actions."));
     return;
   }
@@ -72,10 +79,11 @@ function renderList() {
   filtered.forEach((c, i) => {
     if (!q && c.group !== lastGroup) {
       lastGroup = c.group;
-      els.push(h("div", { class: "pal-group" }, c.group));
+      els.push(h("div", { class: "pal-group", role: "presentation" }, c.group));
     }
     const row = h("button", {
       type: "button",
+      id: "pal-opt-" + i,
       class: "pal-item" + (i === activeIdx ? " on" : ""),
       role: "option",
       "aria-selected": String(i === activeIdx),
@@ -88,6 +96,7 @@ function renderList() {
     els.push(row);
   });
   list.replaceChildren(...els);
+  input.setAttribute("aria-activedescendant", "pal-opt-" + activeIdx);
   const activeEl = list.querySelector(".pal-item.on");
   if (activeEl) activeEl.scrollIntoView({ block: "nearest" });
 }
@@ -98,6 +107,14 @@ function highlight() {
     el.classList.toggle("on", i === activeIdx);
     el.setAttribute("aria-selected", String(i === activeIdx));
   });
+  const input = /** @type {HTMLInputElement | null} */ ($("#pal-input"));
+  if (input) {
+    if (rows.length && activeIdx >= 0 && activeIdx < rows.length) {
+      input.setAttribute("aria-activedescendant", "pal-opt-" + activeIdx);
+    } else {
+      input.removeAttribute("aria-activedescendant");
+    }
+  }
 }
 
 function runAt(/** @type {number} */ i) {
@@ -116,6 +133,7 @@ export function openPalette(/** @type {string} */ initial = "") {
   activeIdx = 0;
   renderList();
   dlg.showModal();
+  input.setAttribute("aria-expanded", "true");
   input.focus();
   input.select();
 }
@@ -123,6 +141,9 @@ export function openPalette(/** @type {string} */ initial = "") {
 export function closePalette() {
   const dlg = $("#pal-dlg");
   if (dlg && dlg.open) dlg.close();
+  const input = /** @type {HTMLInputElement | null} */ ($("#pal-input"));
+  input?.setAttribute("aria-expanded", "false");
+  input?.removeAttribute("aria-activedescendant");
 }
 
 export function openShortcuts() {
@@ -142,6 +163,14 @@ export function openShortcuts() {
 export function wirePalette() {
   const dlg = $("#pal-dlg"), input = /** @type {HTMLInputElement | null} */ ($("#pal-input"));
   if (!dlg || !input) return;
+  input.setAttribute("role", "combobox");
+  input.setAttribute("aria-autocomplete", "list");
+  input.setAttribute("aria-controls", "pal-list");
+  input.setAttribute("aria-expanded", "false");
+  dlg.addEventListener("close", () => {
+    input.setAttribute("aria-expanded", "false");
+    input.removeAttribute("aria-activedescendant");
+  });
   input.addEventListener("input", () => { activeIdx = 0; renderList(); });
   input.addEventListener("keydown", (e) => {
     if (e.key === "ArrowDown") { e.preventDefault(); activeIdx = Math.min(filtered.length - 1, activeIdx + 1); highlight(); $("#pal-list").querySelector(".pal-item.on")?.scrollIntoView({ block: "nearest" }); }

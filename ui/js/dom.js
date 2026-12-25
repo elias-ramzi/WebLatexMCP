@@ -253,6 +253,66 @@ export function menuClose(el) {
   menuUnanchor(el);
 }
 
+const DEFAULT_MENU_SEL = "button:not([disabled]):not([hidden]), [role^='menuitem']:not([disabled]):not([hidden])";
+
+/** @param {any} el @param {string} selector @returns {HTMLElement[]} */
+function menuItems(el, selector) {
+  if (!el) return [];
+  return /** @type {HTMLElement[]} */ ([...el.querySelectorAll(selector)]).filter((item) => {
+    if (item.hidden || item.hasAttribute("disabled") || item.getAttribute("aria-disabled") === "true") return false;
+    if (item.closest("[hidden]")) return false;
+    return item.offsetParent !== null || !item.hidden;
+  });
+}
+
+/**
+ * Focus the first visible enabled item inside a menu or popover.
+ * @param {any} el
+ * @param {string} [selector]
+ * @returns {boolean}
+ */
+export function focusFirstMenuItem(el, selector = DEFAULT_MENU_SEL) {
+  const first = menuItems(el, selector)[0];
+  if (!first) return false;
+  first.focus();
+  return true;
+}
+
+/**
+ * Return a roving-focus keydown handler for menus and popovers (ArrowDown, ArrowUp, Home, End, Escape).
+ * @param {any} el
+ * @param {{ selector?: string, onClose?: () => void, loop?: boolean }} [opts]
+ * @returns {(e: KeyboardEvent) => void}
+ */
+export function menuKeys(el, { selector = DEFAULT_MENU_SEL, onClose, loop = true } = {}) {
+  return (e) => {
+    if (e.key === "Escape") {
+      if (onClose) {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+      return;
+    }
+    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
+    const t = /** @type {HTMLElement | null} */ (e.target);
+    if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable) && (e.key === "Home" || e.key === "End")) {
+      return;
+    }
+    const items = menuItems(el, selector);
+    if (!items.length) return;
+    const cur = items.indexOf(/** @type {HTMLElement} */ (document.activeElement));
+    let next = cur;
+    if (e.key === "Home") next = 0;
+    else if (e.key === "End") next = items.length - 1;
+    else if (e.key === "ArrowDown") next = cur < 0 ? 0 : cur + 1 < items.length ? cur + 1 : loop ? 0 : items.length - 1;
+    else if (e.key === "ArrowUp") next = cur < 0 ? items.length - 1 : cur - 1 >= 0 ? cur - 1 : loop ? items.length - 1 : 0;
+    e.preventDefault();
+    e.stopPropagation();
+    items[next].focus();
+  };
+}
+
 /** A scroll the page makes itself: smooth, unless less motion is asked for. @returns {ScrollBehavior} */
 export function smooth() { return matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth"; }
 

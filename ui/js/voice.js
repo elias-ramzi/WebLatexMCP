@@ -10,7 +10,7 @@
 //   - Mistral Voxtral (`mistral`): hands-free voice loop (client VAD + optional live interim
 //     captions -> Voxtral STT -> working agent -> Voxtral TTS with synchronized word reveal)
 //     with barge-in and spoken permission approval.
-import { $, h, api, flash, ICONS, TOKEN, sideStore, menuInit, menuOpen, menuClose, ANCHORED, S } from "./dom.js";
+import { $, h, api, flash, ICONS, TOKEN, sideStore, menuInit, menuOpen, menuClose, menuKeys, focusFirstMenuItem, ANCHORED, S } from "./dom.js";
 import { chat, chatSay, interrupt, answerAsk } from "./chat.js";
 import { openApiKeys } from "./settings.js";
 
@@ -521,6 +521,7 @@ function renderVoice() {
       : voice.phase === "working"
         ? "Stop " + agent
         : "Stop speaking";
+  syncVoiceToolbarTabIndex();
 
   renderTranscript();
 
@@ -1759,9 +1760,12 @@ function openVoicePop() {
     closeVoicePop();
     return;
   }
+  pop.setAttribute("role", "dialog");
+  pop.setAttribute("aria-label", "Voice settings");
   const providers = voiceProviders();
   /** @type {any[]} */
-  const kids = [h("div", { class: "ph" }, "Voice service")];
+  const kids = [h("div", { class: "ph v-pop-head" }, "Voice service")];
+  const providerGroup = h("div", { role: "radiogroup", "aria-label": "Voice service" });
   for (const id of /** @type {VoiceProvider[]} */ (["gemini", "mistral"])) {
     const info = providers[id];
     const ok = info ? info.ok : false;
@@ -1770,13 +1774,13 @@ function openVoicePop() {
         ? "Real-time conversation"
         : "Reads replies aloud"
       : (info && info.error) || "Not configured";
-    kids.push(
+    providerGroup.append(
       h(
         "button",
         {
           type: "button",
           class: "row",
-          role: "menuitemradio",
+          role: "radio",
           "aria-checked": String(voice.provider === id),
           onclick: (/** @type {Event} */ e) => {
             e.stopPropagation();
@@ -1785,25 +1789,27 @@ function openVoicePop() {
             void startVoice(id);
           },
         },
-        h("span", { class: "what" }, providerLabel(id), h("span", { class: "d" }, desc)),
+        h("span", { class: "what" }, providerLabel(id), h("span", { class: "d v-pop-note" }, desc)),
         h("span", { class: "ck" }, voice.provider === id ? "✓" : ""),
       ),
     );
   }
+  kids.push(providerGroup);
 
   const curInfo = providers[voice.provider];
   const voices = (curInfo && Array.isArray(curInfo.voices) && curInfo.voices) || [];
   if (voices.length) {
     const curVoice = savedVoiceName(voice.provider);
-    kids.push(h("hr", {}), h("div", { class: "ph" }, "Voice"));
+    kids.push(h("hr", { class: "v-pop-sep" }), h("div", { class: "ph v-pop-head" }, "Voice"));
+    const voiceGroup = h("div", { role: "radiogroup", "aria-label": "Voice" });
     for (const v of voices) {
-      kids.push(
+      voiceGroup.append(
         h(
           "button",
           {
             type: "button",
             class: "row",
-            role: "menuitemradio",
+            role: "radio",
             "aria-checked": String(curVoice === v.id),
             onclick: (/** @type {Event} */ e) => {
               e.stopPropagation();
@@ -1818,18 +1824,20 @@ function openVoicePop() {
         ),
       );
     }
+    kids.push(voiceGroup);
   }
 
   const curLang = savedVoiceLanguage();
-  kids.push(h("hr", {}), h("div", { class: "ph" }, "Language"));
+  kids.push(h("hr", { class: "v-pop-sep" }), h("div", { class: "ph v-pop-head" }, "Language"));
+  const langGroup = h("div", { role: "radiogroup", "aria-label": "Language" });
   for (const lang of VOICE_LANGUAGES) {
-    kids.push(
+    langGroup.append(
       h(
         "button",
         {
           type: "button",
           class: "row",
-          role: "menuitemradio",
+          role: "radio",
           "aria-checked": String(curLang === lang.id),
           onclick: (/** @type {Event} */ e) => {
             e.stopPropagation();
@@ -1844,18 +1852,20 @@ function openVoicePop() {
       ),
     );
   }
+  kids.push(langGroup);
 
   const curRate = savedVoiceRate();
-  kids.push(h("hr", {}), h("div", { class: "ph" }, "Playback speed"));
+  kids.push(h("hr", { class: "v-pop-sep" }), h("div", { class: "ph v-pop-head" }, "Playback speed"));
+  const rateGroup = h("div", { role: "radiogroup", "aria-label": "Playback speed" });
   for (const rate of [0.8, 1, 1.25, 1.5]) {
     const label = rate === 1 ? "1× (Normal)" : rate + "×";
-    kids.push(
+    rateGroup.append(
       h(
         "button",
         {
           type: "button",
           class: "row",
-          role: "menuitemradio",
+          role: "radio",
           "aria-checked": String(curRate === rate),
           onclick: (/** @type {Event} */ e) => {
             e.stopPropagation();
@@ -1871,33 +1881,22 @@ function openVoicePop() {
       ),
     );
   }
+  kids.push(rateGroup);
 
   const curPtt = savedPushToTalk();
   const curSens = savedVadSensitivity();
-  const segStyle =
-    "display:flex;gap:2px;padding:3px;border-radius:10px;background:var(--soft);" +
-    "border:1px solid var(--line);margin:2px 6px 6px;";
-  const segBtnStyle = (/** @type {boolean} */ on) =>
-    "flex:1;border:1px solid " +
-    (on ? "var(--line)" : "transparent") +
-    ";background:" +
-    (on ? "var(--card)" : "transparent") +
-    ";padding:5px 6px;border-radius:8px;font-size:.8125rem;color:" +
-    (on ? "var(--fg)" : "var(--muted)") +
-    ";cursor:pointer;text-align:center;";
   kids.push(
-    h("hr", {}),
-    h("div", { class: "ph" }, "Input"),
+    h("hr", { class: "v-pop-sep" }),
+    h("div", { class: "ph v-pop-head" }, "Input"),
     h(
       "div",
-      { class: "seg", role: "group", "aria-label": "Input mode", style: segStyle },
+      { class: "seg v-seg-row", role: "group", "aria-label": "Input mode" },
       h(
         "button",
         {
           type: "button",
           class: curPtt ? "" : "on",
           "aria-pressed": String(!curPtt),
-          style: segBtnStyle(!curPtt),
           onclick: (/** @type {Event} */ e) => {
             e.stopPropagation();
             sideStore("voice-ptt", false);
@@ -1915,7 +1914,6 @@ function openVoicePop() {
           type: "button",
           class: curPtt ? "on" : "",
           "aria-pressed": String(curPtt),
-          style: segBtnStyle(curPtt),
           onclick: (/** @type {Event} */ e) => {
             e.stopPropagation();
             sideStore("voice-ptt", true);
@@ -1928,10 +1926,10 @@ function openVoicePop() {
         "Push-to-talk",
       ),
     ),
-    h("div", { class: "ph" }, "Mic sensitivity"),
+    h("div", { class: "ph v-pop-head" }, "Mic sensitivity"),
     h(
       "div",
-      { class: "seg", role: "group", "aria-label": "Mic sensitivity", style: segStyle },
+      { class: "seg v-seg-row", role: "group", "aria-label": "Mic sensitivity" },
       ...VAD_SENSITIVITIES.map((s) =>
         h(
           "button",
@@ -1939,7 +1937,6 @@ function openVoicePop() {
             type: "button",
             class: curSens === s.id ? "on" : "",
             "aria-pressed": String(curSens === s.id),
-            style: segBtnStyle(curSens === s.id),
             onclick: (/** @type {Event} */ e) => {
               e.stopPropagation();
               sideStore("voice-vad-sens", s.id);
@@ -1962,6 +1959,24 @@ function openVoicePop() {
   menuOpen(pop, trigger, "--v-prov");
   voice.popOpen = true;
   trigger.setAttribute("aria-expanded", "true");
+  focusFirstMenuItem(pop, "button:not([disabled]):not([hidden])");
+}
+
+/** Keep roving `tabIndex` in sync for `.v-controls` buttons when `#v-stop.hidden` flips. */
+function syncVoiceToolbarTabIndex() {
+  const bar = $("#c-voice .v-controls");
+  if (!bar || "focusGroup" in HTMLElement.prototype) return;
+  const all = /** @type {HTMLButtonElement[]} */ ([...bar.querySelectorAll("button")]);
+  const visible = all.filter((b) => !b.hidden);
+  all.forEach((b) => { if (b.hidden) b.tabIndex = -1; });
+  if (!visible.length) return;
+  const focused = /** @type {HTMLButtonElement | null} */ (document.activeElement);
+  if (focused && visible.includes(focused)) {
+    visible.forEach((b) => { b.tabIndex = b === focused ? 0 : -1; });
+    return;
+  }
+  let keep = visible.find((b) => b.tabIndex === 0) || visible[0];
+  visible.forEach((b) => { b.tabIndex = b === keep ? 0 : -1; });
 }
 
 /** Roving-tabindex fallback for `.v-controls` toolbar only when native `focusgroup` is absent. */
@@ -1970,11 +1985,7 @@ function wireToolbarFallback() {
   if (!bar || "focusGroup" in HTMLElement.prototype) return;
   const visibleButtons = () =>
     /** @type {HTMLButtonElement[]} */ ([...bar.querySelectorAll("button")]).filter((b) => !b.hidden);
-  const init = () => {
-    const items = visibleButtons();
-    items.forEach((b, i) => { b.tabIndex = i === 0 ? 0 : -1; });
-  };
-  init();
+  syncVoiceToolbarTabIndex();
   bar.addEventListener("focusin", (/** @type {FocusEvent} */ ev) => {
     const items = visibleButtons();
     const target = /** @type {HTMLButtonElement} */ (ev.target);
@@ -2018,10 +2029,23 @@ export function wireVoice() {
     e.stopPropagation();
     openVoicePop();
   };
-  menuInit($("#v-pop"), () => {
-    voice.popOpen = false;
-    $("#v-prov")?.setAttribute("aria-expanded", "false");
-  });
+  const vPop = $("#v-pop");
+  if (vPop) {
+    vPop.setAttribute("role", "dialog");
+    vPop.setAttribute("aria-label", "Voice settings");
+    menuInit(vPop, () => {
+      voice.popOpen = false;
+      $("#v-prov")?.setAttribute("aria-expanded", "false");
+    });
+    vPop.addEventListener("keydown", menuKeys(vPop, {
+      selector: "button:not([disabled]):not([hidden])",
+      onClose: () => {
+        closeVoicePop();
+        $("#v-prov")?.focus();
+      },
+      loop: true,
+    }));
+  }
   $("#c-voice").addEventListener("keydown", (/** @type {KeyboardEvent} */ e) => {
     if (e.key === "Escape" && !voice.popOpen && voice.active) {
       e.preventDefault();

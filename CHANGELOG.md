@@ -29,6 +29,10 @@ This log starts with the changes made after 0.2.0; for anything earlier, see the
   and offers it through devicectl's child-environment channel to the existing confirmation screen;
   it never puts the link in argv, silently pairs, or starts a daemon.
 
+### Changed
+
+- **Apple Design UI & accessibility overhaul** (`ui/app.css`, `ui/index.html`, `ui/js/*.js`, `src/services/viewer.ts`): refined the Editorial Ink & Paper tokens to maintain >=4.5:1 contrast across all 8 themes; brought standalone and embedded PDF viewer parity and contrast fixes; enforced an 11px `rem` font-size floor; added `prefers-reduced-transparency`, `prefers-contrast`, and `prefers-reduced-motion` support alongside a unified `:focus-visible` style; fixed ARIA combobox, dialog, and disclosure semantics; added keyboard roving menu navigation via shared `menuKeys`/`focusFirstMenuItem` helpers; enlarged hit targets to >=28px on desktop and >=44px on coarse pointers; added touch reveal for paper menus; added inline dialog error slots; switched destructive `uiConfirm()` prompts to explicit action verbs with danger defaults; and aligned UI copy on consistent sentence case.
+
 ## [1.0.0] - 2026-12-24
 
 ### Added

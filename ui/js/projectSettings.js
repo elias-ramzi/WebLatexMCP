@@ -82,6 +82,8 @@ async function saveProjectSettings(/** @type {Event} */ e) {
 export async function openChatArchives(paper, label) {
   const dlg = $("#arch-dlg"), body = $("#arch-body");
   if (!dlg || !body) return;
+  const errEl = $("#arch-err");
+  if (errEl) { errEl.textContent = ""; errEl.hidden = true; }
   $("#arch-title").textContent = "Past chats · " + (label || paper);
   body.replaceChildren(h("div", { class: "small" }, "Loading past chats…"));
   dlg.showModal();
@@ -101,7 +103,9 @@ export async function openChatArchives(paper, label) {
         h("button", {
           type: "button", class: "ghost small",
           onclick: async () => {
-            if (!(await uiConfirm("Restore this chat?\n\nYour current chat will be saved in Past chats."))) return;
+            const curErr = $("#arch-err");
+            if (curErr) { curErr.textContent = ""; curErr.hidden = true; }
+            if (!(await uiConfirm("Restore this chat?\n\nYour current chat will be saved in Past chats.", { ok: "Restore", danger: true }))) return;
             try {
               await api("POST", "/api/chat/restore", { paper, stamp: a.stamp });
               flash("Chat restored.", 3000);
@@ -110,14 +114,29 @@ export async function openChatArchives(paper, label) {
                 /** @type {any} */ (window).wlmReopenChat(paper);
               }
             } catch (err) {
-              flash(/** @type {Error} */ (err).message, 6000);
+              const msg = /** @type {Error} */ (err).message;
+              const archErr = $("#arch-err");
+              if (archErr) {
+                archErr.textContent = msg;
+                archErr.hidden = false;
+              } else {
+                flash(msg, 6000);
+              }
             }
           },
         }, "Restore"),
       ),
     )));
   } catch (e) {
-    body.replaceChildren(h("div", { class: "dlg-err" }, /** @type {Error} */ (e).message));
+    const msg = /** @type {Error} */ (e).message;
+    const archErr = $("#arch-err");
+    if (archErr) {
+      body.replaceChildren();
+      archErr.textContent = msg;
+      archErr.hidden = false;
+    } else {
+      body.replaceChildren(h("div", { class: "dlg-err" }, msg));
+    }
   }
 }
 

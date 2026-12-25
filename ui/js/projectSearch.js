@@ -67,6 +67,12 @@ export function openProjectSearch() {
   input.select();
 }
 
+/** @param {string} text */
+function setPsCount(text) {
+  const el = $("#ps-count");
+  if (el) el.textContent = text;
+}
+
 async function runProjectSearch() {
   const paper = S.paper;
   if (!paper || paper === ".dev") return;
@@ -75,12 +81,18 @@ async function runProjectSearch() {
   const caseSensitive = /** @type {HTMLInputElement} */ ($("#ps-case")).checked;
   const excludeComments = /** @type {HTMLInputElement} */ ($("#ps-nocom")).checked;
   const body = $("#ps-results");
-  if (!query) { body.replaceChildren(h("div", { class: "small" }, "Type a word or phrase to find.")); return; }
+  if (!query) {
+    setPsCount("");
+    body.replaceChildren(h("div", { class: "small" }, "Type a word or phrase to find."));
+    return;
+  }
+  setPsCount("Searching…");
   body.replaceChildren(h("div", { class: "small" }, "Searching your paper…"));
   try {
     const r = await api("POST", "/api/search", { paper, query, regex, caseSensitive, excludeComments });
     const hits = Array.isArray(r.matches) ? r.matches : [];
     if (!hits.length) {
+      setPsCount("0 matches" + (r.commentMatches ? " (" + r.commentMatches + " in comments)" : ""));
       body.replaceChildren(h("div", { class: "small" },
         "No matches found" + (r.commentMatches ? " (" + r.commentMatches + " in commented-out notes)." : ".")));
       return;
@@ -92,6 +104,8 @@ async function runProjectSearch() {
       if (!grouped.has(k)) grouped.set(k, []);
       grouped.get(k)?.push(m);
     }
+    setPsCount(hits.length + (hits.length === 1 ? " match" : " matches") +
+      " in " + grouped.size + (grouped.size === 1 ? " file" : " files"));
     /** @type {HTMLElement[]} */
     const els = [];
     if (r.commentMatches) {
@@ -112,6 +126,7 @@ async function runProjectSearch() {
     }
     body.replaceChildren(...els);
   } catch (e) {
+    setPsCount("");
     body.replaceChildren(h("div", { class: "dlg-err" }, /** @type {Error} */ (e).message));
   }
 }
@@ -130,7 +145,7 @@ export function openOutline() {
     /** @type {HTMLElement[]} */
     const els = [];
     if (hasLabels) {
-      els.push(h("label", { class: "small", style: "display:inline-flex;align-items:center;gap:6px;margin-bottom:4px;cursor:pointer;color:var(--muted)" },
+      els.push(h("label", { class: "small ps-hit-head" },
         h("input", {
           type: "checkbox",
           checked: showLabels,
@@ -155,7 +170,7 @@ export function openOutline() {
             type: "button", class: "ghost ol-jump",
             onclick: () => { dlg.close(); searchHooks.openFile?.(active.path, it.line); },
           },
-          h("span", { class: "ol-kind", style: "min-width:36px;font-size:.75rem" }, badge),
+          h("span", { class: "ol-kind ps-hit-body" }, badge),
           h("span", { class: "ol-lbl" }, it.label),
           h("span", { class: "ps-ln" }, String(it.line))),
           searchHooks.showPdf ? h("button", {

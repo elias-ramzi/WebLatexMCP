@@ -267,7 +267,7 @@ registerPalette([
   { id: "max-chat", group: "Workspace", label: "Maximize / restore Chat", when: hasPaper, run: () => maximizePane("chat") },
   { id: "max-pdf", group: "Workspace", label: "Maximize / restore PDF", when: hasPaper, run: () => maximizePane("pdf") },
   { id: "max-latex", group: "Workspace", label: "Maximize / restore LaTeX", when: hasPaper, run: () => maximizePane("latex") },
-  { id: "voice", group: "Workspace", label: "Toggle Voice mode", shortcut: "Alt+V", when: hasPaper, run: () => $("#c-voice-btn")?.click() },
+  { id: "voice", group: "Workspace", label: "Toggle voice mode", shortcut: "Alt+V", when: hasPaper, run: () => $("#c-voice-btn")?.click() },
   { id: "keys", group: "Settings", label: "Voice service keys…", run: openApiKeys },
   { id: "creds", group: "Settings", label: "Overleaf & GitHub accounts…", run: openCreds },
   { id: "doctor", group: "Settings", label: "Setup check…", run: openDoctor },
@@ -283,7 +283,7 @@ registerPalette([
   { keys: "Mod+Enter", label: "Show current line in PDF" },
   { keys: "Alt+S", label: "Toggle papers sidebar" },
   { keys: "Alt+A", label: "Arrange workspace panels" },
-  { keys: "Alt+V", label: "Toggle Voice mode" },
+  { keys: "Alt+V", label: "Toggle voice mode" },
   { keys: "Space", label: "Hold to talk (when Push-to-talk is on)" },
 ]);
 
@@ -337,7 +337,7 @@ function editTitle() {
 }
 $("#c-title").onclick = editTitle;
 $("#c-title").addEventListener("keydown", (/** @type {KeyboardEvent} */ e) => {
-  if (e.key === "Enter" && !$("#c-title").isContentEditable) { e.preventDefault(); editTitle(); }
+  if ((e.key === "Enter" || e.key === " ") && !e.isComposing && !$("#c-title").isContentEditable) { e.preventDefault(); editTitle(); }
 });
 $("#c-more").onclick = (/** @type {MouseEvent} */ e) => {
   e.stopPropagation();

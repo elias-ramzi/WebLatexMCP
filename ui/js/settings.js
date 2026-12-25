@@ -1,7 +1,7 @@
 // @ts-check
 // Settings (theme, font, text size) and the bars' widths, ported from cc-servers: the same
 // themes, the same menus that open beside the settings, the same drag handles.
-import { $, h, api, flash, sideStore, menuInit, menuOpen, menuClose, ANCHORED, S } from "./dom.js";
+import { $, h, api, flash, sideStore, menuInit, menuOpen, menuClose, menuKeys, focusFirstMenuItem, ANCHORED, S } from "./dom.js";
 import { sendTheme } from "./viewer.js";
 
 /** Optional hook registered by app.js to refresh `/api/state` after saving/removing keys. */
@@ -63,7 +63,10 @@ function setTheme(t) {
   });
   $("#set-theme-cur").textContent = (THEMES.find((x) => x[0] === (t || "")) || THEMES[0])[1];
 }
-// each setting's choices open on the right while the pointer is over its row or them
+const canHover = () => !window.matchMedia || window.matchMedia("(hover: hover)").matches;
+/** @type {Array<(o: boolean) => void>} */
+const submenuSetters = [];
+// each setting's choices open on the right on click (or on hover when the device has a hover pointer)
 /** @param {string} head @param {string} list */
 function setSection(head, list) {
   const hd = $(head), ls = $(list);
@@ -71,7 +74,10 @@ function setSection(head, list) {
   let timer = null;
   const open = (/** @type {boolean} */ o) => {
     clearTimeout(timer);
-    if (o) ls.style.top = Math.max(0, hd.offsetTop - 7) + "px";
+    if (o) {
+      for (const fn of submenuSetters) if (fn !== open) fn(false);
+      ls.style.top = Math.max(0, hd.offsetTop - 7) + "px";
+    }
     ls.hidden = !o;
     if (o) {
       const over = ls.getBoundingClientRect().bottom - (window.innerHeight - 8);
@@ -79,16 +85,43 @@ function setSection(head, list) {
     }
     hd.setAttribute("aria-expanded", o ? "true" : "false");
   };
+  submenuSetters.push(open);
   const later = () => {
     clearTimeout(timer);
     timer = setTimeout(() => { if (!hd.matches(":hover") && !ls.matches(":hover") && !ls.contains(document.activeElement)) open(false);
     }, 200);
   };
-  hd.addEventListener("mouseenter", () => open(true));
-  ls.addEventListener("mouseenter", () => clearTimeout(timer));
-  hd.addEventListener("mouseleave", later);
-  ls.addEventListener("mouseleave", later);
-  hd.onclick = () => open(ls.hidden);
+  hd.addEventListener("mouseenter", () => { if (canHover()) open(true); });
+  ls.addEventListener("mouseenter", () => { if (canHover()) clearTimeout(timer); });
+  hd.addEventListener("mouseleave", () => { if (canHover()) later(); });
+  ls.addEventListener("mouseleave", () => { if (canHover()) later(); });
+  hd.onclick = (/** @type {MouseEvent} */ e) => {
+    const opening = ls.hidden;
+    open(opening);
+    if (opening && e.detail === 0) focusFirstMenuItem(ls);
+  };
+  hd.addEventListener("keydown", (/** @type {KeyboardEvent} */ e) => {
+    if (e.key === "ArrowRight") {
+      e.preventDefault();
+      e.stopPropagation();
+      open(true);
+      focusFirstMenuItem(ls);
+    }
+  });
+  ls.addEventListener("keydown", menuKeys(ls, {
+    onClose: () => {
+      open(false);
+      hd.focus();
+    },
+  }));
+  ls.addEventListener("keydown", (/** @type {KeyboardEvent} */ e) => {
+    if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      e.stopPropagation();
+      open(false);
+      hd.focus();
+    }
+  });
   $("#set-btn").addEventListener("click", () => open(false));
 }
 /** @param {string} f */
@@ -99,9 +132,9 @@ function applySize(z) { document.documentElement.style.setProperty("--chat-size"
 function menuRows(list, rows, cur, pick, preview, restore) {
   list.replaceChildren(...rows.map(([v, label, sub]) => h("button", { type: "button", role: "menuitemradio",
     "data-v": String(v), "aria-checked": v === cur ? "true" : "false", onclick: () => pick(v),
-    onmouseenter: () => preview(v) }, h("span", { class: "nm" }, label, sub ? h("span", { class: "small" },
+    onmouseenter: () => { if (canHover()) preview(v); } }, h("span", { class: "nm" }, label, sub ? h("span", { class: "small" },
     " · " + sub) : null), h("span", { class: "ck" }, v === cur ? "✓" : ""))));
-  list.onmouseleave = restore;
+  list.onmouseleave = () => { if (canHover()) restore(); };
 }
 /** @param {string} f */
 function setFont(f) {
@@ -126,11 +159,11 @@ function setWidth(w) {
 
 export function wireSettings() {
   $("#set-theme").replaceChildren(...THEMES.map(([id, label, bg, card, acc]) => h("button", { type: "button",
-    role: "menuitemradio", "data-v": id, onclick: () => setTheme(id), onmouseenter: () => applyTheme(id) },
+    role: "menuitemradio", "data-v": id, onclick: () => setTheme(id), onmouseenter: () => { if (canHover()) applyTheme(id); } },
   h("span", { class: "sw", style: id ? "background: linear-gradient(90deg, " + bg + " 50%, " + card + " 50%)"
     : "background: linear-gradient(90deg, #f5f6f8 50%, #15171c 50%)" }, h("i", { style: "background: " + acc })),
   h("span", { class: "nm" }, label), h("span", { class: "ck" }))));
-  $("#set-theme").addEventListener("mouseleave", () => applyTheme(sideStore("theme") || ""));
+  $("#set-theme").addEventListener("mouseleave", () => { if (canHover()) applyTheme(sideStore("theme") || ""); });
   setSection("#set-theme-head", "#set-theme");
   setFont(sideStore("font") || "");
   setSize(sideStore("size") || 16);
@@ -138,7 +171,21 @@ export function wireSettings() {
   setSection("#set-size-head", "#set-size");
   setTheme(sideStore("theme") || "");
   const pop = $("#set-pop"), btn = $("#set-btn");
-  menuInit(pop, () => btn.setAttribute("aria-expanded", "false"));
+  const popItemSel = ":scope > .set-sec:not([disabled]):not([hidden])";
+  menuInit(pop, () => {
+    btn.setAttribute("aria-expanded", "false");
+    for (const fn of submenuSetters) fn(false);
+    if (!document.querySelector("dialog[open]") && (pop.contains(document.activeElement) || document.activeElement === document.body)) {
+      btn.focus({ preventScroll: true });
+    }
+  });
+  pop.addEventListener("keydown", menuKeys(pop, {
+    selector: popItemSel,
+    onClose: () => {
+      menuClose(pop);
+      btn.focus({ preventScroll: true });
+    },
+  }));
   // the press that closes it (a click outside, as the browser judges it) must not open it again
   let wasOpen = false;
   btn.addEventListener("pointerdown", () => { wasOpen = !pop.hidden; });
@@ -149,6 +196,7 @@ export function wireSettings() {
     if (close) { menuClose(pop); return; }
     menuOpen(pop, btn);
     btn.setAttribute("aria-expanded", "true");
+    if (e.detail === 0) focusFirstMenuItem(pop, popItemSel);
     if (ANCHORED) return;
     const r = btn.getBoundingClientRect();
     pop.style.left = Math.max(8, Math.min(r.right - 260, window.innerWidth - 308)) + "px";
@@ -219,7 +267,10 @@ function renderApiKeys(data) {
         spellcheck: "false",
         "aria-label": k.label,
       });
-      const saveBtn = h("button", { type: "submit", class: "primary" }, k.hasVaultKey ? "Replace" : "Save key");
+      const saveBtn = h("button", { type: "submit" }, k.hasVaultKey ? "Replace" : "Save key");
+      input.addEventListener("input", () => {
+        saveBtn.classList.toggle("primary", input.value.trim().length > 0);
+      });
       const removeBtn = k.hasVaultKey
         ? h("button", {
             type: "button",
@@ -328,6 +379,9 @@ function wireApiKeys() {
   $("#keys-dlg").addEventListener("close", () => {
     document.querySelectorAll("#keys-dlg input[type='password']").forEach((el) => {
       /** @type {HTMLInputElement} */ (el).value = "";
+    });
+    document.querySelectorAll("#keys-dlg .ak-form button[type='submit'].primary").forEach((el) => {
+      el.classList.remove("primary");
     });
   });
 }

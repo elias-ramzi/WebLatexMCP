@@ -15,7 +15,8 @@ const SHIP = "Ship the live changes: one pull request into dev with their tests,
 
 const m = { offset: 0, epoch: /** @type {string | null} */ (null), timer: /** @type {any} */ (null),
   loading: false, /** @type {AbortController | null} */ stream: null,
-  /** @type {{ el: HTMLElement, names: string[] } | null} */ steps: null, gen: 0 };
+  /** @type {{ el: HTMLElement, names: string[] } | null} */ steps: null, gen: 0,
+  /** @type {HTMLElement | null} */ opener: null };
 
 const store = (/** @type {string} */ key, /** @type {any} */ value) => {
   try {
@@ -155,8 +156,13 @@ async function poll() {
   }
 }
 
-/** @param {boolean} on */
-export function openDev(on) {
+/** @param {boolean} on @param {{ restoreFocus?: boolean, opener?: HTMLElement | null }} [opts] */
+export function openDev(on, opts) {
+  if (on && opts?.opener) m.opener = opts.opener;
+  else if (on && document.activeElement instanceof HTMLElement && !$("#dev-chat").contains(document.activeElement)) {
+    m.opener = document.activeElement;
+  }
+  const hadFocus = !on && $("#dev-chat").contains(document.activeElement);
   $("#dev-chat").hidden = !on;
   store("open", on);
   if (on) {
@@ -165,6 +171,12 @@ export function openDev(on) {
   } else {
     clearTimeout(m.timer);
     stopStream();
+    if (opts?.restoreFocus || hadFocus) {
+      const target = [m.opener, $("#dev"), $("#dev-btn")].find(
+        (el) => el && el.isConnected && !el.hidden && !(/** @type {HTMLButtonElement} */ (el)).disabled,
+      );
+      target?.focus();
+    }
   }
 }
 
@@ -237,21 +249,27 @@ function liveCount(l) {
 }
 
 export function wireDev() {
-  const toggleDevChat = () => {
-    if (!$("#dev-chat").hidden && reduced()) reduce(false);
-    else openDev($("#dev-chat").hidden);
+  const toggleDevChat = (/** @type {HTMLElement | null} */ opener = $("#dev")) => {
+    if (!$("#dev-chat").hidden && reduced()) { m.opener = opener; reduce(false); }
+    else openDev($("#dev-chat").hidden, { opener, restoreFocus: !$("#dev-chat").hidden });
   };
-  $("#dev").onclick = toggleDevChat;
+  $("#dev").onclick = () => toggleDevChat($("#dev"));
   $("#dev").addEventListener("keydown", (/** @type {KeyboardEvent} */ e) => {
-    if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggleDevChat(); }
+    if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggleDevChat($("#dev")); }
   });
   $("#dev-min").onclick = (/** @type {Event} */ e) => { e.stopPropagation(); reduce(!reduced()); };
   $(".mini .d-head").addEventListener("click", (/** @type {MouseEvent} */ e) => {
     if (reduced() && !(/** @type {Element} */ (e.target)).closest("button")) reduce(false);
   });
   if (store("min") === true) reduce(true);
-  $("#dev-close").onclick = () => openDev(false);
+  $("#dev-close").onclick = () => openDev(false, { restoreFocus: true });
   $("#dev-full").onclick = () => { location.hash = "#dev"; };
+  $("#dev-chat").addEventListener("keydown", (/** @type {KeyboardEvent} */ e) => {
+    if (e.key === "Escape" && !e.defaultPrevented && !e.isComposing) {
+      e.preventDefault();
+      openDev(false, { restoreFocus: true });
+    }
+  });
   $("#dev-ship").onclick = async () => {
     if (!await uiConfirm("Ship the live changes?\n\nClaude opens one pull request into dev and merges it once its checks pass.")) return;
     send(SHIP);
@@ -268,7 +286,6 @@ export function wireDev() {
   $("#dev-form").addEventListener("submit", (/** @type {Event} */ e) => { e.preventDefault(); send(); });
   $("#dev-input").addEventListener("keydown", (/** @type {KeyboardEvent} */ e) => {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
-    if (e.key === "Escape") openDev(false);
   });
   $("#dev-input").addEventListener("input", () => store("draft", $("#dev-input").value));
   $("#dev-input").value = store("draft") || "";

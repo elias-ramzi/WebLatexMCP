@@ -2,7 +2,7 @@
 // The live PDF beside the chat: the server's own viewer (the `viewer` tool's page), framed, as
 // cc-servers frames it in its LaTeX tab. The page's colours go to it as cc-servers sends them to
 // its embedded apps (`cc-theme`), once it says it is ready.
-import { $, h, api, flash, menuInit, menuOpen, menuClose, ANCHORED } from "./dom.js";
+import { $, h, api, flash, menuInit, menuOpen, menuClose, menuKeys, focusFirstMenuItem, ANCHORED } from "./dom.js";
 import { chat, chatSay } from "./chat.js";
 import { allCommentsMessage, openComments } from "./comments.js";
 import { revealPane } from "./layout.js";
@@ -343,8 +343,28 @@ export function sendTheme() {
   const bg = v("bg"), m = bg.match(/^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})/i);
   const light = m ? (0.2126 * parseInt(m[1], 16) + 0.7152 * parseInt(m[2], 16) + 0.0722 * parseInt(m[3], 16)) > 140
     : !matchMedia("(prefers-color-scheme: dark)").matches;
-  const vars = { bg, panel: v("card"), text: v("fg"), muted: v("muted"), line: v("line"), accent: v("accent"),
-    "accent-soft": v("soft"), run: v("ok"), pend: v("warn"), bad: v("bad"), ok: v("ok"), bar: v("soft") };
+  const vars = {
+    bg,
+    panel: v("card"),
+    text: v("fg"),
+    muted: v("muted"),
+    line: v("line"),
+    accent: v("accent"),
+    "accent-fg": v("accent-fg"),
+    "accent-fill": v("accent-fill"),
+    "accent-text": v("accent-text"),
+    "accent-soft": v("soft"),
+    run: v("ok"),
+    pend: v("warn"),
+    bad: v("bad"),
+    "bad-fill": v("bad-fill"),
+    ok: v("ok"),
+    bar: v("soft"),
+    annotate: v("annotate"),
+    "annotate-bg": v("annotate-bg"),
+    comment: v("comment"),
+    "comment-bg": v("comment-bg"),
+  };
   probe.remove();
   frame.contentWindow.postMessage({ type: "cc-theme", vars, scheme: light ? "light" : "dark" }, new URL(view.url).origin);
 }
@@ -403,6 +423,7 @@ function applyPdfState(d) {
     cBtn.classList.toggle("has-comments", n > 0);
     cBtn.classList.toggle("on", !!d.commentsOpen);
     cBtn.setAttribute("aria-expanded", String(!!d.commentsOpen));
+    cBtn.setAttribute("aria-label", "Annotations, " + n);
   }
   const sBtn = $("#tx-shared"), sCount = $("#tx-scount");
   const sn = Number.isFinite(d.sharedComments) ? Math.max(0, Math.trunc(d.sharedComments)) : 0;
@@ -411,6 +432,7 @@ function applyPdfState(d) {
     sBtn.classList.toggle("has-comments", sn > 0);
     sBtn.classList.toggle("on", !!d.sharedOpen);
     sBtn.setAttribute("aria-expanded", String(!!d.sharedOpen));
+    sBtn.setAttribute("aria-label", "Shared comments, " + sn);
   }
   const sendBtn = $("#tx-send");
   if (sendBtn) sendBtn.disabled = !d.canSend;
@@ -482,15 +504,31 @@ export function wireViewer() {
     const below = r.bottom + 4;
     moreMenu.style.top = (below + hgt > innerHeight - 8 ? Math.max(8, r.top - hgt - 4) : below) + "px";
   };
+  const moreItemSel = "button:not([disabled]):not([hidden]), a[href]:not([hidden])";
   menuInit(moreMenu, () => { moreBtn.setAttribute("aria-expanded", "false"); });
   moreMenu.addEventListener("toggle", (/** @type {any} */ e) => {
     moreBtn.setAttribute("aria-expanded", e.newState === "open" ? "true" : "false");
   });
-  moreBtn.onclick = () => {
-    if (moreMenu.matches(":popover-open")) { menuClose(moreMenu); return; }
+  moreMenu.addEventListener("keydown", menuKeys(moreMenu, {
+    selector: moreItemSel,
+    onClose: () => { menuClose(moreMenu); moreBtn.focus(); },
+  }));
+  const openMoreMenu = (/** @type {boolean} */ viaKeyboard) => {
     menuOpen(moreMenu, moreBtn, "--tx-more");
+    moreBtn.setAttribute("aria-expanded", "true");
     placeMoreMenu();
+    if (viaKeyboard) focusFirstMenuItem(moreMenu, moreItemSel);
   };
+  moreBtn.onclick = (/** @type {MouseEvent} */ e) => {
+    if (moreMenu.matches(":popover-open")) { menuClose(moreMenu); return; }
+    openMoreMenu(e.detail === 0);
+  };
+  moreBtn.addEventListener("keydown", (/** @type {KeyboardEvent} */ e) => {
+    if (e.key === "ArrowDown" && !moreMenu.matches(":popover-open")) {
+      e.preventDefault();
+      openMoreMenu(true);
+    }
+  });
   $("#tx-reload").onclick = () => { menuClose(moreMenu); reloadFrame(); };
   $("#tx-open").addEventListener("click", () => { menuClose(moreMenu); });
   const ctlOutline = $("#tx-outline"), ctlFind = $("#tx-find"), ctlComments = $("#tx-comments"), ctlShared = $("#tx-shared"), ctlSend = $("#tx-send");

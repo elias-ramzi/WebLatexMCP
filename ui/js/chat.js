@@ -5,7 +5,7 @@
 // picker, and the agent, model, effort and mode pills. Ported from cc-servers' chat view; what
 // differs is the source: /api/chat of web-latex-mcp ui, fed by the UI's agent backends, instead of
 // a transcript and a terminal.
-import { $, h, api, flash, ICONS, ago, when, sideStore, smooth, menuInit, menuOpen, menuClose, ANCHORED,
+import { $, h, api, flash, ICONS, ago, when, sideStore, smooth, menuInit, menuOpen, menuClose, focusFirstMenuItem, ANCHORED,
   S, TOKEN, readSseStream } from "./dom.js";
 import { uiConfirm, copyWithTick, toClipboard, uiShowCopy } from "./dialogs.js";
 import { md, mdInline, linkNodes, COPY_SVG } from "./md.js";
@@ -1333,15 +1333,33 @@ export async function pickerUpdate() {
   renderPicker();
 }
 function renderPicker() {
-  const ul = $("#c-picker"), rows = chat.picker.rows;
+  const ul = $("#c-picker"), box = $("#c-input"), addBtn = $("#c-add"), rows = chat.picker.rows;
   ul.hidden = false;
-  ul.replaceChildren(...(rows.length ? rows.map((c, i) => h("li", { class: i === chat.picker.sel ? "sel" : "",
-    onmousedown: (/** @type {Event} */ e) => { e.preventDefault(); pickCommand(c); } },
-  h("span", { class: "cmd" }, "/" + c.name + (c.argumentHint ? " " + c.argumentHint : "")),
-  c.kind === "skill" ? h("span", { class: "kind" }, "action") : null,
-  h("span", { class: "desc", title: c.description || "" }, c.description || "")))
-    : [h("li", { class: "none" }, chat.commands && chat.commands.length ? "No matching quick action" :
+  box.setAttribute("aria-expanded", "true");
+  addBtn?.setAttribute("aria-expanded", "true");
+  ul.replaceChildren(...(rows.length ? rows.map((c, i) => {
+    const sel = i === chat.picker.sel;
+    return h("li", {
+      id: "c-picker-opt-" + i,
+      role: "option",
+      "aria-selected": String(sel),
+      class: sel ? "sel" : "",
+      onmousedown: (/** @type {Event} */ e) => { e.preventDefault(); pickCommand(c); },
+    },
+    h("span", { class: "cmd" }, "/" + c.name + (c.argumentHint ? " " + c.argumentHint : "")),
+    c.kind === "skill" ? h("span", { class: "kind" }, "action") : null,
+    h("span", { class: "desc", title: c.description || "" }, c.description || ""));
+  })
+    : [h("li", { class: "none", "aria-disabled": "true" }, chat.commands && chat.commands.length ? "No matching quick action" :
       "No quick actions available")]));
+  if (rows.length) {
+    const activeId = "c-picker-opt-" + chat.picker.sel;
+    box.setAttribute("aria-activedescendant", activeId);
+    const activeEl = document.getElementById(activeId);
+    activeEl?.scrollIntoView?.({ block: "nearest" });
+  } else {
+    box.removeAttribute("aria-activedescendant");
+  }
 }
 /** @param {any} c */
 function pickCommand(c) {
@@ -1353,7 +1371,15 @@ function pickCommand(c) {
   saveDraft();
   box.focus();
 }
-export function pickerClose() { chat.picker.on = false; chat.picker.sel = 0; $("#c-picker").hidden = true; }
+export function pickerClose() {
+  chat.picker.on = false;
+  chat.picker.sel = 0;
+  $("#c-picker").hidden = true;
+  const box = $("#c-input");
+  box.setAttribute("aria-expanded", "false");
+  box.removeAttribute("aria-activedescendant");
+  $("#c-add")?.setAttribute("aria-expanded", "false");
+}
 /** @param {{ key: string, preventDefault(): void }} e @returns {boolean} whether the picker took the key */
 export function pickerKey(e) {
   if (!chat.picker.on) return false;
@@ -1399,8 +1425,17 @@ function sideAway() {  // the submenu panel closes, unless a click pinned it
   menuClose($("#c-pop2")); pop.side = null; pop.sideId = null;
   document.querySelectorAll("#c-pop .row.sub-on").forEach((b) => b.classList.remove("sub-on"));
 }
-/** @param {string} kind @param {string | null} head @param {any[]} rows */
-function showPop(kind, head, rows) {
+function closeSideToParent() {
+  const prevId = pop.sideId;
+  pop.pinned = false;
+  sideAway();
+  const back = prevId
+    ? /** @type {HTMLElement | null} */ (document.querySelector(`#c-pop .row[data-side-id="${CSS.escape(prevId)}"]`))
+    : null;
+  back?.focus();
+}
+/** @param {string} kind @param {string | null} head @param {any[]} rows @param {boolean} [viaKeyboard] */
+function showPop(kind, head, rows, viaKeyboard = false) {
   pop.kind = kind; pop.rows = rows; pop.hl = -1;
   const el = $("#c-pop"), kids = head ? [h("div", { class: "ph" }, head)] : [];
   rows.forEach((o, i) => {
@@ -1433,26 +1468,29 @@ function showPop(kind, head, rows) {
   }
   menuOpen(el, opener(kind));
   opener(kind).setAttribute("aria-expanded", "true");
+  if (viaKeyboard) focusFirstMenuItem(el, ".row:not(:disabled)");
 }
-// the menus' keys: 1-9 pick a row, ↑ ↓ and Enter go through them, → opens a submenu, ←/Esc closes it, then the menu
+// the menus' keys: 1-9 pick a row, ↑ ↓ Home End and Enter go through them, → opens a submenu, ←/Esc closes it, then the menu
 function popKeys(/** @type {KeyboardEvent} */ e) {
   if (!pop.kind) return;
   const side = !!pop.side;  // the submenu panel is open: the keys go to it
+  const active = /** @type {HTMLElement | null} */ (document.activeElement);
+  const inPop = !!active && (
+    $("#c-pop").contains(active) ||
+    $("#c-pop2").contains(active) ||
+    active === opener(pop.kind)
+  );
   const btns = /** @type {HTMLElement[]} */ ([...document.querySelectorAll(side ? "#c-pop2 .row" : "#c-pop .row:not(:disabled)")]);
   if (e.key === "Escape") {
     e.preventDefault();
-    if (side) { pop.pinned = false; sideAway(); } else closePop();
-  } else if (e.key === "ArrowLeft" && side) {
+    if (side) closeSideToParent(); else closePop();
+    return;
+  }
+  if (!inPop) return;
+  if (e.key === "ArrowLeft" && side) {
     e.preventDefault();
-    const prevId = pop.sideId;
-    pop.pinned = false;
-    sideAway();
-    const back = prevId
-      ? /** @type {HTMLElement | null} */ (document.querySelector(`#c-pop .row[data-side-id="${CSS.escape(prevId)}"]`))
-      : null;
-    back?.focus();
+    closeSideToParent();
   } else if (e.key === "ArrowRight" && !side) {
-    const active = /** @type {HTMLElement | null} */ (document.activeElement);
     if (active && active.closest("#c-pop") && active.dataset.side === "1") {
       e.preventDefault();
       active.click();
@@ -1462,9 +1500,14 @@ function popKeys(/** @type {KeyboardEvent} */ e) {
   } else if (/^[1-9]$/.test(e.key)) {
     const b = btns[Number(e.key) - 1];
     if (b && b.dataset.side !== "1") { e.preventDefault(); b.click(); }
+  } else if (btns.length && (e.key === "Home" || e.key === "End")) {
+    e.preventDefault();
+    const i = e.key === "Home" ? 0 : btns.length - 1;
+    btns.forEach((b, j) => b.classList.toggle("hl", i === j));
+    btns[i].focus();
   } else if (btns.length && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
     e.preventDefault();
-    const at = btns.indexOf(/** @type {HTMLElement} */ (document.activeElement));
+    const at = btns.indexOf(/** @type {HTMLElement} */ (active));
     const i = at < 0 ? (e.key === "ArrowDown" ? 0 : btns.length - 1)
       : (at + (e.key === "ArrowDown" ? 1 : btns.length - 1)) % btns.length;
     btns.forEach((b, j) => b.classList.toggle("hl", i === j));
@@ -1527,7 +1570,7 @@ function toggledOff(/** @type {string} */ kind) {
   closePop();
   return true;
 }
-export function openModelPop() {
+export function openModelPop(viaKeyboard = false) {
   if (toggledOff("model")) return;
   const r = chat.last || {};
   const cur = curAgent(r);
@@ -1553,12 +1596,12 @@ export function openModelPop() {
       go: () => openVendorPanel(id),
     };
   });
-  showPop("model", "Assistant", rows);
+  showPop("model", "Assistant", rows, viaKeyboard);
 }
 
-/** Harmless alias kept for any caller referencing the old separate assistant button. */
-export function openAgentPop() {
-  openModelPop();
+/** Harmless alias kept for any caller referencing the old separate assistant button. @param {boolean} [viaKeyboard] */
+export function openAgentPop(viaKeyboard = false) {
+  openModelPop(viaKeyboard);
 }
 
 /** @param {string} vendorId */
@@ -1635,11 +1678,11 @@ function openVendorPanel(vendorId) {
   document.querySelectorAll("#c-pop .row").forEach((b) => b.classList.toggle("sub-on",
     /** @type {HTMLElement} */ (b).dataset.sideId === vendorId));
 }
-export function openModePop() {
+export function openModePop(viaKeyboard = false) {
   if (toggledOff("mode")) return;
   const cur = (chat.last && chat.last.mode) || "auto";
   showPop("mode", "Mode", MODE_ROWS.map(([id, label, desc, said]) => ({ label, desc,
-    on: id === cur, go: () => setSetting({ mode: id }, said + " on") })));
+    on: id === cur, go: () => setSetting({ mode: id }, said + " on") })), viaKeyboard);
 }
 
 let compactPending = false;
@@ -1661,13 +1704,13 @@ function contextDetails(r) {
   const used = pct !== null ? pct + "% full" : fmtTokens(c.tokens) + " used";
   return "Context · " + used + (r.costUsd ? " · $" + r.costUsd.toFixed(2) + " this run" : "");
 }
-/** @param {any} r */
-function showContextPop(r) {
+/** @param {any} r @param {boolean} [viaKeyboard] */
+function showContextPop(r, viaKeyboard = false) {
   showPop("context", contextDetails(r), r.canCompact ? [{ label: "Summarize earlier messages", num: "",
-    desc: "Shorten older history to keep the conversation focused", disabled: !compactReady(r), go: compactNow }] : []);
+    desc: "Shorten older history to keep the conversation focused", disabled: !compactReady(r), go: compactNow }] : [], viaKeyboard);
 }
-function openContextPop() {
-  if (!toggledOff("context") && chat.last) showContextPop(chat.last);
+function openContextPop(viaKeyboard = false) {
+  if (!toggledOff("context") && chat.last) showContextPop(chat.last, viaKeyboard);
 }
 
 /** @param {any} r */
@@ -1763,7 +1806,8 @@ export async function resetChat(paper = chat.paper, name) {
   if (!paper) return;
   const who = agentLabel(curAgent(paper === chat.paper ? chat.last : null));
   if (!await uiConfirm("Reset the conversation" + (name ? " on " + name : " on this paper") +
-    "?\n\n" + who + " starts afresh; the current conversation is set aside (kept on disk).")) return;
+    "?\n\n" + who + " starts afresh; the current conversation is set aside (kept on disk).",
+    { ok: "Reset", danger: true })) return;
   try { await api("POST", "/api/chat", { paper, reset: true }); } catch (e) {
     flash(/** @type {Error} */ (e).message, 6000); return;
   }
@@ -1834,6 +1878,13 @@ export function wireChat() {
       if (!$("#c-pop").matches(":hover") && !$("#c-pop2").matches(":hover")) sideAway();
     }, 250);
   }));
+  const rowMenu = $("#row-menu"), moreBtn = $("#c-more");
+  if (rowMenu && moreBtn) {
+    rowMenu.addEventListener("toggle", (/** @type {any} */ e) => {
+      const open = e.newState === "open" && moreBtn.dataset.anchored === "--row-menu";
+      moreBtn.setAttribute("aria-expanded", String(open));
+    });
+  }
   [["context", openContextPop], ["model", openModelPop], ["mode", openModePop]].forEach(([kind, open]) => {
     const b = opener(/** @type {string} */ (kind));
     // the press that closes its menu (a click outside, as the browser judges it) must not open it again
@@ -1843,7 +1894,7 @@ export function wireChat() {
       e.stopPropagation();
       const shut = was && e.detail > 0 && !pop.kind;
       was = false;
-      if (!shut) /** @type {() => void} */ (open)();
+      if (!shut) /** @type {(viaKeyboard?: boolean) => void} */ (open)(e.detail === 0);
     };
   });
   document.addEventListener("keydown", popKeys);

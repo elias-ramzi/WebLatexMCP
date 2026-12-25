@@ -51,7 +51,7 @@ try {
     <div class="rs" id="side-rs" role="separator" tabindex="0" aria-orientation="vertical"
       aria-label="Resize sidebar width" title="Drag or use arrow keys to resize (double-click: back to the default)"></div>
     <div class="s-status-row">
-      <span id="dev" class="chip" hidden role="button" tabindex="0" title="Open dev chat">dev</span>
+      <button type="button" id="dev" class="chip" hidden title="Open dev chat">dev</button>
       <span id="c-badge" class="badge idle"></span>
       <span class="small" id="s-version"></span>
     </div>
@@ -71,49 +71,51 @@ try {
           <span data-icon="sidebar"></span></button>
       </span>
       <div class="titles"><div class="tline"><div id="c-title" title="Click to rename it" role="button" tabindex="0"
-        aria-label="Rename this paper"></div>
+        aria-describedby="c-title-hint"></div><span id="c-title-hint" class="sr-only">, rename paper</span>
         <button type="button" id="c-more" class="ghost chev" title="Group, labels, settings, reset…"
-          aria-label="Paper menu"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"
+          aria-label="Paper menu" aria-haspopup="menu" aria-expanded="false"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"
           stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg></button></div>
         <div id="c-meta"></div></div>
       <button type="button" id="c-peers" class="peer-pill" hidden title="Others editing or overlapping edits (click to review)"></button>
       <button type="button" id="c-sync-menu-btn" class="ghost sync-menu-btn" hidden
-        aria-haspopup="menu" aria-expanded="false" title="Sync, auto-sync, and history">
+        aria-haspopup="dialog" aria-expanded="false" aria-controls="c-sync-menu" title="Sync, auto-sync, and history">
         <span id="c-sync-menu-label">Sync</span><span class="sm-chev" aria-hidden="true">▾</span>
       </button>
-      <div id="c-sync-menu" hidden role="menu" aria-label="Sync and project actions">
-        <button type="button" role="menuitem" id="c-pull" class="ghost" hidden
+      <div id="c-sync-menu" hidden role="dialog" aria-label="Sync options">
+        <button type="button" id="c-pull" class="ghost" hidden
           title="Get the latest changes from Overleaf/cloud and update the PDF."
           ><span aria-hidden="true">⟳</span> Get updates</button>
-        <button type="button" role="menuitem" id="c-push" class="ghost" hidden
+        <button type="button" id="c-push" class="ghost" hidden
           title="Upload your saved changes to Overleaf/cloud."
           ><span aria-hidden="true">↑</span> Send updates</button>
         <div id="sm-inline" hidden>
           <hr>
-          <button type="button" role="menuitemcheckbox" aria-checked="false" id="sm-inline-toggle" class="sm-row">
+          <button type="button" role="switch" aria-checked="false" id="sm-inline-toggle" class="sm-row">
             <span class="sm-label">Auto-sync</span>
             <span class="sm-state" id="sm-inline-state">Off</span>
           </button>
           <div class="sm-sub" id="sm-inline-opts" hidden>
             <div class="sm-head">When edits overlap</div>
-            <button type="button" role="menuitemradio" aria-checked="false" data-sm-mode="pause" class="sm-opt"><span class="sm-ck" aria-hidden="true"></span>Pause and notify me</button>
-            <button type="button" role="menuitemradio" aria-checked="false" data-sm-mode="ask" class="sm-opt"><span class="sm-ck" aria-hidden="true"></span>Ask me what to keep</button>
-            <button type="button" role="menuitemradio" aria-checked="false" data-sm-mode="propose" class="sm-opt"><span class="sm-ck" aria-hidden="true"></span>Suggest a combined version</button>
-            <button type="button" role="menuitemradio" aria-checked="false" data-sm-mode="auto" class="sm-opt"><span class="sm-ck" aria-hidden="true"></span>Combine automatically</button>
+            <div role="radiogroup" aria-label="When edits overlap">
+              <button type="button" role="radio" aria-checked="false" data-sm-mode="pause" class="sm-opt"><span class="sm-ck" aria-hidden="true"></span>Pause and notify me</button>
+              <button type="button" role="radio" aria-checked="false" data-sm-mode="ask" class="sm-opt"><span class="sm-ck" aria-hidden="true"></span>Ask me what to keep</button>
+              <button type="button" role="radio" aria-checked="false" data-sm-mode="propose" class="sm-opt"><span class="sm-ck" aria-hidden="true"></span>Suggest a combined version</button>
+              <button type="button" role="radio" aria-checked="false" data-sm-mode="auto" class="sm-opt"><span class="sm-ck" aria-hidden="true"></span>Combine automatically</button>
+            </div>
             <div class="sm-head">Check every</div>
             <div class="sm-intervals" role="group" aria-label="Check frequency">
-              <button type="button" data-sm-int="15">15s</button>
-              <button type="button" data-sm-int="30">30s</button>
-              <button type="button" data-sm-int="60">1m</button>
-              <button type="button" data-sm-int="120">2m</button>
-              <button type="button" data-sm-int="300">5m</button>
+              <button type="button" data-sm-int="15" aria-pressed="false">15s</button>
+              <button type="button" data-sm-int="30" aria-pressed="false">30s</button>
+              <button type="button" data-sm-int="60" aria-pressed="false">1m</button>
+              <button type="button" data-sm-int="120" aria-pressed="false">2m</button>
+              <button type="button" data-sm-int="300" aria-pressed="false">5m</button>
             </div>
           </div>
-          <button type="button" role="menuitem" id="c-sync-pill" class="ghost sync-pill" hidden
+          <button type="button" id="c-sync-pill" class="ghost sync-pill" hidden
             title="View sync status and conflict details">Sync details…</button>
         </div>
         <hr id="c-sync-menu-git-sep">
-        <button type="button" role="menuitem" id="c-git" class="ghost" hidden
+        <button type="button" id="c-git" class="ghost" hidden
           title="Review changes, saved versions, and drafts">History</button>
       </div>
       <button type="button" id="cx-btn" title="Save &amp; update PDF" hidden>Recompile</button>
@@ -122,9 +124,9 @@ try {
         aria-expanded="false" hidden><span class="layout-icon" aria-hidden="true">▥</span> Layout ▾</button>
     </div>
     <div id="mobile-tabs" class="mobile-tabs" role="tablist" aria-label="Workspace panels" hidden>
-      <button type="button" role="tab" data-mtab="chat" aria-selected="true" class="on">Chat</button>
-      <button type="button" role="tab" data-mtab="pdf" aria-selected="false">PDF</button>
-      <button type="button" role="tab" data-mtab="latex" aria-selected="false">LaTeX</button>
+      <button type="button" role="tab" data-mtab="chat" aria-selected="true" aria-controls="c-main" class="on">Chat</button>
+      <button type="button" role="tab" data-mtab="pdf" aria-selected="false" aria-controls="texv">PDF</button>
+      <button type="button" role="tab" data-mtab="latex" aria-selected="false" aria-controls="srcv">LaTeX</button>
     </div>
     <div id="cx-out" role="status" hidden></div>
     <div id="work-area">
@@ -132,7 +134,7 @@ try {
         <div id="c-scroll"><div id="c-log" role="log" aria-label="Conversation"></div>
           <!-- The agent's question, permission request or plan: the conversation's last item, as on claude.ai -->
           <div id="c-ask" hidden aria-live="polite"></div>
-          <div id="c-needs" hidden><span class="dot"></span>Needs your input</div>
+          <div id="c-needs" hidden><span class="dot" aria-hidden="true"></span>Needs your input</div>
           <div id="c-status" hidden><span class="spin dots4" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
             <span id="c-status-txt" aria-live="polite"></span></div>
         </div>
@@ -141,7 +143,7 @@ try {
             ><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><svg viewBox="0 0 16 16" fill="none"
             stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"
             ><path d="M8 3v10M4 9l4 4 4-4"/></svg></button>
-          <button type="button" id="c-needs-jump" hidden title="Go to what the agent asks"><span class="dot"></span>Needs your
+          <button type="button" id="c-needs-jump" hidden title="Go to what the agent asks"><span class="dot" aria-hidden="true"></span>Needs your
             input <span aria-hidden="true">⌄</span></button>
           <div id="c-voice" class="voice-panel" role="region" aria-label="Voice mode" hidden>
             <div class="v-head">
@@ -185,9 +187,9 @@ try {
           <ul id="c-queue" hidden></ul>
           <form id="c-box">
             <button type="button" id="c-add" title="Templates &amp; shortcuts (or type /)"
-              aria-label="Templates and shortcuts" aria-haspopup="menu"><span data-icon="slash"></span></button>
+              aria-label="Templates and shortcuts" aria-haspopup="menu" aria-expanded="false"><span data-icon="slash"></span></button>
             <textarea id="c-input" rows="1" spellcheck="true" placeholder="Ask about this paper"
-              aria-label="Message to the agent" aria-autocomplete="list"></textarea>
+              aria-label="Message to the agent" role="combobox" aria-controls="c-picker" aria-expanded="false" aria-autocomplete="list"></textarea>
             <div class="sendcol">
               <div class="sendrow">
                 <button type="button" id="c-voice-btn" class="ghost" aria-pressed="false"
@@ -215,15 +217,15 @@ try {
       <div id="texv" role="region" aria-label="PDF" hidden>
         <div class="tx-top"><span id="tx-dot" class="tx-dot" title="Live preview — reloads automatically when compiled" aria-hidden="true"></span><a class="pane-name tx-pdf-dl" id="tx-download" title="Download PDF" aria-label="Download PDF"
             aria-disabled="true" download><span class="tx-pdf-txt">PDF</span><span class="tx-dl-ic" data-icon="download" aria-hidden="true"></span></a><button type="button" class="ghost tx-root" id="tx-what"
-            aria-label="Choose main document" aria-haspopup="menu" aria-expanded="false" disabled><span id="tx-what-label"></span><span
+            aria-label="Choose main document" aria-haspopup="dialog" aria-expanded="false" aria-controls="tx-root-menu" disabled><span id="tx-what-label"></span><span
             class="tx-chev" aria-hidden="true" hidden>▾</span></button>
           <span class="tx-spacer" aria-hidden="true"></span>
           <div id="tx-controls" class="tx-controls" hidden>
             <button type="button" class="ghost ico tx-ctl" id="tx-outline" title="Table of contents" aria-label="Table of contents" aria-expanded="false"><span data-icon="outline"></span></button>
             <button type="button" class="ghost ico tx-ctl" id="tx-find" title="Find in PDF (Ctrl/⌘+F)" aria-label="Find in PDF" aria-expanded="false"><span data-icon="search"></span></button>
-            <button type="button" class="tx-cpill" id="tx-comments" title="Annotations — private notes for your AI assistant" aria-expanded="false"><span aria-hidden="true">✦</span> <span id="tx-ccount">0</span></button>
+            <button type="button" class="tx-cpill" id="tx-comments" title="Annotations — private notes for your AI assistant" aria-label="Annotations, 0" aria-expanded="false"><span aria-hidden="true">✦</span> <span id="tx-ccount">0</span></button>
             <button type="button" class="tx-send" id="tx-send" title="Send all open annotations to your assistant" aria-label="Send all open annotations to your assistant" disabled><span data-icon="send"></span></button>
-            <button type="button" class="tx-spill" id="tx-shared" title="Shared comments — saved in the project for co-authors" aria-expanded="false"><span aria-hidden="true">💬</span> <span id="tx-scount">0</span></button>
+            <button type="button" class="tx-spill" id="tx-shared" title="Shared comments — saved in the project for co-authors" aria-label="Shared comments, 0" aria-expanded="false"><span aria-hidden="true">💬</span> <span id="tx-scount">0</span></button>
             <span class="tx-pagewrap" title="Jump to page">
               <input id="tx-page" type="number" min="1" value="" inputmode="numeric" aria-label="Current page" disabled>
               <span id="tx-total">/ —</span>
@@ -232,13 +234,13 @@ try {
               <button type="button" class="ghost tx-ctl" id="tx-zout" title="Zoom out (⌘/Ctrl -)" aria-label="Zoom out">−</button>
               <span id="tx-zlvl">—</span>
               <button type="button" class="ghost tx-ctl" id="tx-zin" title="Zoom in (⌘/Ctrl +)" aria-label="Zoom in">+</button>
-              <button type="button" class="ghost tx-ctl tx-fit" id="tx-fit" title="Fit width (⌘/Ctrl 0)">fit</button>
+              <button type="button" class="ghost tx-ctl tx-fit" id="tx-fit" title="Fit width (⌘/Ctrl 0)">Fit</button>
             </span>
           </div>
-          <div id="tx-root-menu" hidden role="menu" aria-label="Select root LaTeX file">
-            <input type="text" id="tx-root-find" placeholder="Find a .tex file" autocomplete="off" spellcheck="false"
+          <div id="tx-root-menu" hidden role="dialog" aria-label="Select root LaTeX file">
+            <input type="search" id="tx-root-find" placeholder="Find a .tex file" autocomplete="off" spellcheck="false"
               aria-label="Find a .tex file">
-            <div id="tx-root-list"></div>
+            <div id="tx-root-list" role="menu" aria-label="Root LaTeX files"></div>
           </div>
           <button type="button" class="ghost ico" id="tx-more" title="More PDF options" aria-label="More PDF options" aria-haspopup="menu" aria-expanded="false"><span data-icon="more"></span></button>
           <div id="tx-more-menu" hidden role="menu" aria-label="PDF options">
@@ -252,20 +254,20 @@ try {
       </div>
       <div id="srcv" role="region" aria-label="LaTeX" hidden>
         <div class="tx-top">
-          <span class="pane-name">LaTeX</span>
+          <span class="pane-name" id="src-pane-name">LaTeX</span>
           <span id="src-state" role="status"></span>
-          <button type="button" class="ghost ico" id="src-search" title="Search across project files" aria-label="Search project"><span data-icon="search"></span></button>
-          <button type="button" class="ghost ico" id="src-outline" title="Document outline" aria-label="Document outline"><span data-icon="outline"></span></button>
-          <button type="button" class="ghost ico" id="src-refs" title="Bibliography &amp; citation health" aria-label="Bibliography"><span data-icon="book"></span></button>
+          <button type="button" class="ghost ico" id="src-search" title="Search across project files" aria-label="Search project" aria-haspopup="dialog" aria-controls="search-dlg"><span data-icon="search"></span></button>
+          <button type="button" class="ghost ico" id="src-outline" title="Document outline" aria-label="Document outline" aria-haspopup="dialog" aria-controls="outline-dlg"><span data-icon="outline"></span></button>
+          <button type="button" class="ghost ico" id="src-refs" title="Bibliography &amp; citation health" aria-label="Bibliography" aria-haspopup="dialog" aria-controls="refs-dlg"><span data-icon="book"></span></button>
           <button type="button" class="ghost" id="src-pdf" title="Show this line in the PDF" hidden>Show in PDF</button>
           <button type="button" class="ghost ico pane-max" data-pane-max="latex" aria-pressed="false" title="Maximize LaTeX panel" aria-label="Maximize LaTeX panel"><span data-icon="expand"></span></button>
           <button type="button" class="ghost pane-close" id="latex-close" title="Close LaTeX panel" aria-label="Close LaTeX panel">×</button></div>
         <div class="src-tabbar">
           <div id="src-tabs" role="tablist" aria-label="Open LaTeX files"></div>
-          <button type="button" class="ghost" id="src-file" title="Open a file" aria-label="Open a file" aria-haspopup="menu"><span data-icon="plus"></span></button>
+          <button type="button" class="ghost" id="src-file" title="Open a file" aria-label="Open a file" aria-haspopup="dialog" aria-expanded="false" aria-controls="src-menu"><span data-icon="plus"></span></button>
         </div>
         <div id="src-note" hidden></div>
-        <div id="src-ed" role="tabpanel" aria-label="Source editor" hidden></div>
+        <div id="src-ed" role="tabpanel" aria-labelledby="src-pane-name" hidden></div>
         <div id="src-none" hidden></div>
         <button type="button" id="src-ask" class="agent-send" title="Ask the agent about the selection" aria-label="Ask the agent about the selection" hidden></button>
       </div>
@@ -273,25 +275,25 @@ try {
   </main>
 </section>
 <div id="layout-pop" role="dialog" aria-label="Workspace layout" hidden></div>
-<div id="src-menu" hidden role="menu" aria-label="The paper's files">
-  <input type="text" id="src-find" placeholder="Find a file" autocomplete="off" spellcheck="false" aria-label="Find a file">
-  <div id="src-list"></div>
+<div id="src-menu" hidden role="dialog" aria-label="Paper files">
+  <input type="search" id="src-find" placeholder="Find a file" autocomplete="off" spellcheck="false" aria-label="Find a file">
+  <div id="src-list" role="menu" aria-label="Paper files"></div>
 </div>
 <div id="src-say" hidden role="dialog" aria-label="Ask the agent about the selection">
   <div id="src-say-at"></div>
-  <textarea id="src-say-note" rows="3" placeholder="What should the assistant do with it?"></textarea>
+  <textarea id="src-say-note" rows="3" placeholder="What should the assistant do with it?" aria-label="What should the assistant do with it?"></textarea>
   <div class="src-btns"><button type="button" id="src-say-go" class="agent-send" title="Send to the agent" aria-label="Send to the agent"></button></div>
 </div>
 <div id="set-pop" hidden role="dialog" aria-label="Settings">
   <h2>Settings</h2>
   <div class="set-group-label">Appearance</div>
-  <button type="button" class="set-sec" id="set-theme-head" aria-expanded="false" aria-controls="set-theme">
+  <button type="button" class="set-sec" id="set-theme-head" aria-haspopup="menu" aria-expanded="false" aria-controls="set-theme">
     <span class="lbl">Theme</span><span class="cur" id="set-theme-cur"></span><span class="chev">›</span></button>
   <div class="menu-list" id="set-theme" role="menu" hidden></div>
-  <button type="button" class="set-sec" id="set-font-head" aria-expanded="false" aria-controls="set-font">
+  <button type="button" class="set-sec" id="set-font-head" aria-haspopup="menu" aria-expanded="false" aria-controls="set-font">
     <span class="lbl">Font</span><span class="cur" id="set-font-cur"></span><span class="chev">›</span></button>
   <div class="menu-list" id="set-font" role="menu" hidden></div>
-  <button type="button" class="set-sec" id="set-size-head" aria-expanded="false" aria-controls="set-size">
+  <button type="button" class="set-sec" id="set-size-head" aria-haspopup="menu" aria-expanded="false" aria-controls="set-size">
     <span class="lbl">Text size</span><span class="cur" id="set-size-cur"></span><span class="chev">›</span></button>
   <div class="menu-list" id="set-size" role="menu" hidden></div>
   <div class="set-group-label">Accounts &amp; setup</div>
@@ -322,7 +324,7 @@ try {
     <ul id="phone-list"></ul>
     <div id="phone-code" hidden>
       <img id="phone-qr" alt="Pairing QR code" width="260" height="260">
-      <p>Scan it with the WebLatexMCP app. <span id="phone-until"></span></p>
+      <p>Scan it with the WebLatexMCP app. <span id="phone-until" role="status" aria-live="polite"></span></p>
       <button type="button" id="phone-copy">Copy the link instead</button></div>
     <button type="button" class="primary" id="phone-pair">Pair a phone</button>
     <button type="button" class="ghost danger" id="phone-revoke-all" hidden>Disconnect all</button>
@@ -378,7 +380,7 @@ try {
 </dialog>
 <dialog id="creds-dlg" closedby="any" aria-labelledby="cr-title">
   <form id="cr-form">
-    <h3 id="cr-title">Overleaf &amp; GitHub login</h3>
+    <h3 id="cr-title">Overleaf &amp; GitHub accounts</h3>
     <p class="small">Saved securely on your computer — never added to any chat or paper file.</p>
     <div class="cred-presets">
       <button type="button" class="ghost" data-host="git.overleaf.com">Overleaf</button>
@@ -403,12 +405,12 @@ try {
   <div class="dlg-buttons"><button type="button" id="doc-refresh">Refresh</button>
     <button type="button" id="doc-close">Close</button></div>
 </dialog>
-<dialog id="add-dlg" aria-labelledby="a-title">
+<dialog id="add-dlg" closedby="any" aria-labelledby="a-title">
   <form id="add-form">
   <h3 id="a-title">Add a paper</h3>
   <div class="seg a-tabs" role="tablist" aria-label="Where it comes from">
-    <button type="button" role="tab" class="on" data-kind="git" aria-selected="true">From Overleaf or GitHub</button>
-    <button type="button" role="tab" data-kind="local" aria-selected="false">From a folder</button></div>
+    <button type="button" role="tab" class="on" data-kind="git" aria-selected="true" aria-controls="add-git-row">From Overleaf or GitHub</button>
+    <button type="button" role="tab" data-kind="local" aria-selected="false" aria-controls="add-path-row">From a folder</button></div>
   <div class="row" id="add-git-row"><label for="add-git">Project link</label>
     <input type="text" id="add-git" placeholder="https://git.overleaf.com/… or https://github.com/…" spellcheck="false"></div>
   <div class="row" id="add-path-row" hidden><label for="add-path">Folder</label>
@@ -460,7 +462,8 @@ try {
   <div class="dlg-buttons"><button type="button" class="ghost" id="fb-close">Close</button></div>
 </dialog>
 <dialog id="pal-dlg" closedby="any" aria-label="Quick jump">
-  <input type="text" id="pal-input" placeholder="Search papers &amp; actions" autocomplete="off" spellcheck="false" aria-label="Search papers and actions">
+  <input type="search" id="pal-input" role="combobox" aria-controls="pal-list" aria-expanded="false" aria-autocomplete="list" placeholder="Search papers &amp; actions" autocomplete="off" spellcheck="false" aria-label="Search papers and actions">
+  <div id="pal-count" class="sr-only" role="status" aria-live="polite"></div>
   <div id="pal-list" role="listbox" aria-label="Papers and actions"></div>
 </dialog>
 <dialog id="sc-dlg" closedby="any" aria-labelledby="sc-title">
@@ -472,9 +475,10 @@ try {
   <h3 id="git-title">Changes &amp; saved versions</h3>
   <div id="git-body" class="git-body"></div>
   <div id="git-diff" class="git-diff" hidden></div>
+  <div id="git-err" class="dlg-err" role="alert" aria-live="polite"></div>
   <div class="dlg-buttons">
     <button type="button" id="git-diff-all">Compare all</button>
-    <button type="button" id="git-shelve">Set aside…</button>
+    <button type="button" id="git-shelve">Save draft…</button>
     <button type="button" class="primary" id="git-commit">Save version…</button>
     <span style="flex: 1"></span>
     <button type="button" id="git-refresh">Refresh</button>
@@ -484,21 +488,22 @@ try {
 <dialog id="refs-dlg" closedby="any" aria-labelledby="refs-title">
   <h3 id="refs-title">Bibliography &amp; citations</h3>
   <div class="seg" role="tablist" aria-label="Reference views">
-    <button type="button" role="tab" data-rtab="bib" aria-selected="true" class="on">Bibliography</button>
-    <button type="button" role="tab" data-rtab="health" aria-selected="false">Citation health</button>
-    <button type="button" role="tab" data-rtab="search" aria-selected="false">Academic search</button>
+    <button type="button" role="tab" data-rtab="bib" aria-selected="true" aria-controls="refs-body" class="on">Bibliography</button>
+    <button type="button" role="tab" data-rtab="health" aria-selected="false" aria-controls="refs-body">Citation health</button>
+    <button type="button" role="tab" data-rtab="search" aria-selected="false" aria-controls="refs-body">Academic search</button>
   </div>
   <div id="refs-filter-bar" class="rp-filter">
-    <input type="search" id="refs-filter" placeholder="Filter by key, title, author, year…" spellcheck="false" autocomplete="off">
+    <input type="search" id="refs-filter" placeholder="Filter by key, title, author, year…" aria-label="Filter bibliography by key, title, author, or year" spellcheck="false" autocomplete="off">
   </div>
   <div id="refs-search-bar" class="rp-bar" hidden>
     <select id="refs-src" aria-label="Source">
       <option value="papers">Crossref / OpenAlex</option>
       <option value="arxiv">arXiv</option>
     </select>
-    <input type="text" id="refs-query" placeholder="DOI or arXiv ID, title, or author" spellcheck="false">
+    <input type="search" id="refs-query" placeholder="DOI or arXiv ID, title, or author" aria-label="Search query for DOI, arXiv ID, title, or author" spellcheck="false">
     <button type="button" class="primary" id="refs-search-go">Search</button>
   </div>
+  <div id="refs-count" class="small" role="status" aria-live="polite"></div>
   <div id="refs-body" class="refs-body"></div>
   <div class="dlg-buttons">
     <button type="button" id="refs-refresh">Refresh</button>
@@ -508,7 +513,7 @@ try {
 <dialog id="search-dlg" closedby="any" aria-labelledby="ps-title">
   <h3 id="ps-title">Find in paper</h3>
   <div class="rp-bar">
-    <input type="text" id="ps-query" placeholder="Find text in paper files…" spellcheck="false">
+    <input type="search" id="ps-query" placeholder="Find text in paper files…" aria-label="Find text in paper files" spellcheck="false">
     <button type="button" class="primary" id="ps-go">Search</button>
   </div>
   <details class="adv-section adv-inline"><summary>Options</summary>
@@ -518,6 +523,7 @@ try {
       <label><input type="checkbox" id="ps-nocom" checked> Ignore comments (%)</label>
     </div>
   </details>
+  <div id="ps-count" class="small" role="status" aria-live="polite"></div>
   <div id="ps-results" class="ps-results"></div>
   <div class="dlg-buttons"><button type="button" id="ps-close">Close</button></div>
 </dialog>
@@ -536,7 +542,7 @@ try {
         <option value="always">Keep all replaced lines as comments</option>
       </select></div>
     <div id="pset-git-sec">
-      <div class="row"><label>Overleaf sync</label>
+      <div class="row"><label for="pset-sync-open">Overleaf sync</label>
         <button type="button" id="pset-sync-open" class="ghost small">Overleaf auto-sync…</button></div>
     </div>
     <details class="adv-section"><summary>Advanced</summary>
@@ -570,6 +576,7 @@ try {
 <dialog id="arch-dlg" closedby="any" aria-labelledby="arch-title">
   <h3 id="arch-title">Past chats</h3>
   <div id="arch-body" class="refs-body"></div>
+  <div id="arch-err" class="dlg-err" role="alert" aria-live="polite"></div>
   <div class="dlg-buttons"><button type="button" id="arch-close">Close</button></div>
 </dialog>
 <dialog id="sync-dlg" closedby="any" aria-labelledby="sync-title">
@@ -599,12 +606,12 @@ try {
       <span id="sync-status-line" class="small">Off</span>
       <button type="button" id="sync-now" class="ghost small">Sync now</button>
     </div>
-    <div class="dlg-err" id="sync-err" role="alert" hidden></div>
+    <div class="dlg-err" id="sync-err" role="alert" aria-live="polite" hidden></div>
     <div id="sync-conflict-box" class="sync-conflict-box" hidden>
       <div class="sync-conflict-head"><b>Overlapping edits paused auto-sync</b></div>
       <pre id="sync-conflict-pre" class="sync-conflict-pre"></pre>
       <div class="sync-conflict-acts">
-        <button type="button" id="sync-conflict-propose" class="primary small">Suggest combined version</button>
+        <button type="button" id="sync-conflict-propose" class="small">Suggest combined version</button>
         <button type="button" id="sync-conflict-ask" class="ghost small">Ask me what to keep</button>
         <button type="button" id="sync-conflict-auto" class="ghost small">Combine obvious edits</button>
         <button type="button" id="sync-conflict-git" class="ghost small">Review changes</button>

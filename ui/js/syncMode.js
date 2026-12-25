@@ -2,7 +2,7 @@
 // Auto-sync (Interactive Sync Mode): per-paper background syncing with Overleaf or another remote
 // project, with configurable handling for overlapping edits (`pause` / `ask` / `propose` / `auto`)
 // and optional auto-compile on clean incoming updates.
-import { $, api, flash, when, S } from "./dom.js";
+import { $, api, flash, when, menuClose, menuKeys, focusFirstMenuItem, S } from "./dom.js";
 
 /** @type {Map<string, string>} */
 const CONFLICT_MODE_LABELS = new Map([
@@ -35,6 +35,17 @@ function friendlyInterval(sec) {
 
 /** @type {{ paper: string | null, settings: any, state: any }} */
 const sm = { paper: null, settings: null, state: null };
+
+/** Show sync errors inline inside `#sync-err` when `#sync-dlg` is open, else toast. @param {string} msg */
+function showSyncErr(msg) {
+  const dlg = $("#sync-dlg"), errEl = $("#sync-err");
+  if (dlg?.open && errEl) {
+    errEl.textContent = msg;
+    errEl.hidden = !msg;
+  } else if (msg) {
+    flash(msg, 6000);
+  }
+}
 
 /** Exported hooks wired by `app.js` without circular imports. */
 export const syncModeHooks = {
@@ -126,7 +137,15 @@ export function renderSyncMenu() {
     if (ck) ck.textContent = on ? "✓" : "";
   });
   wrap.querySelectorAll("[data-sm-int]").forEach((/** @type {Element} */ el) => {
-    el.classList.toggle("on", Number(el.getAttribute("data-sm-int")) === Number(st.intervalSec || 30));
+    const on = Number(el.getAttribute("data-sm-int")) === Number(st.intervalSec || 30);
+    el.classList.toggle("on", on);
+    const role = el.getAttribute("role");
+    if (role === "menuitemradio" || role === "radio" || role === "checkbox" || role === "menuitemcheckbox") {
+      el.setAttribute("aria-checked", String(on));
+      el.removeAttribute("aria-pressed");
+    } else {
+      el.setAttribute("aria-pressed", String(on));
+    }
   });
 }
 
@@ -142,7 +161,7 @@ async function patchSyncSettings(/** @type {Record<string, any>} */ patch) {
     if (typeof patch.enabled === "boolean") flash(r.settings.enabled ? "Auto-sync turned on." : "Auto-sync turned off.", 2500);
     if (typeof /** @type {any} */ (window).wlmRefresh === "function") /** @type {any} */ (window).wlmRefresh();
   } catch (err) {
-    flash(/** @type {Error} */ (err).message, 5000);
+    showSyncErr(/** @type {Error} */ (err).message);
   }
 }
 
@@ -208,6 +227,8 @@ export async function openSyncDialog() {
 async function saveSyncSettings(/** @type {Event} */ e) {
   e.preventDefault();
   if (!S.paper || S.paper === ".dev") return;
+  const errEl = $("#sync-err");
+  if (errEl) { errEl.textContent = ""; errEl.hidden = true; }
   try {
     const r = await api("POST", "/api/sync-mode", {
       paper: S.paper,
@@ -225,13 +246,14 @@ async function saveSyncSettings(/** @type {Event} */ e) {
     flash(r.settings.enabled ? "Auto-sync turned on." : "Auto-sync turned off.", 3000);
     if (typeof /** @type {any} */ (window).wlmRefresh === "function") /** @type {any} */ (window).wlmRefresh();
   } catch (err) {
-    const errEl = $("#sync-err");
-    if (errEl) { errEl.textContent = /** @type {Error} */ (err).message; errEl.hidden = false; }
+    showSyncErr(/** @type {Error} */ (err).message);
   }
 }
 
 async function syncOp(/** @type {"now" | "dismiss" | "ask" | "propose" | "auto"} */ op) {
   if (!S.paper || S.paper === ".dev") return;
+  const errEl = $("#sync-err");
+  if (errEl) { errEl.textContent = ""; errEl.hidden = true; }
   try {
     const r = await api("POST", "/api/sync-mode", { paper: S.paper, op });
     if (op === "ask" || op === "propose" || op === "auto") {
@@ -267,11 +289,26 @@ async function syncOp(/** @type {"now" | "dismiss" | "ask" | "propose" | "auto"}
       flash("Overlapping edits dismissed; auto-sync resumed.", 3000);
     }
   } catch (err) {
-    flash(/** @type {Error} */ (err).message, 6000);
+    showSyncErr(/** @type {Error} */ (err).message);
   }
 }
 
 export function wireSyncMode() {
+  const syncMenu = $("#c-sync-menu"), syncMenuBtn = $("#c-sync-menu-btn");
+  if (syncMenu) {
+    syncMenu.addEventListener("keydown", menuKeys(syncMenu, {
+      selector: "button:not([disabled]):not([hidden])",
+      onClose: () => {
+        menuClose(syncMenu);
+        syncMenuBtn?.focus();
+      },
+    }));
+    syncMenu.addEventListener("toggle", (/** @type {any} */ e) => {
+      const open = e.newState === "open";
+      syncMenuBtn?.setAttribute("aria-expanded", String(open));
+      if (open) focusFirstMenuItem(syncMenu, "button:not([disabled]):not([hidden])");
+    });
+  }
   const pill = $("#c-sync-pill");
   if (pill) pill.onclick = openSyncDialog;
   const form = $("#sync-form");
