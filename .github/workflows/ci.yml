@@ -189,7 +189,7 @@ jobs:
       # A cold run and a warm one ("Cache hit") take different paths through the next two steps;
       # a change to either must pass both (bump `version` to see a cold one).
       - name: Set up TeX Live
-        uses: awalsh128/cache-apt-pkgs-action@9b0ebd2696a96af6cadc7d8863f1facc97353a82 # v2.0.4
+        uses: awalsh128/cache-apt-pkgs-action@e2386ded6683564b40299d8b8e2ecd74275cd899 # v2.1.0
         with:
           packages: latexmk texlive-latex-base texlive-latex-recommended texlive-fonts-recommended texlive-pictures texlive-xetex
           version: 1.2
