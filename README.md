@@ -24,9 +24,9 @@
 
 Write **scientific papers** with AI agents in one local workspace:
 
-- **Agentic paper writing** — chat with Antigravity, Mistral Vibe, Codex, or Claude right beside your live PDF and LaTeX source.
-- **One UI for all your projects** — launch `web-latex-mcp ui` to register multiple papers, switch between them easily, and review changes before pushing.
-- **Connected to Overleaf** — keep collaborating seamlessly with your co-authors (also works with GitHub or local folders).
+- **Agentic paper writing** — work with agents to draft, refine, and review your papers alongside your live PDF and LaTeX source, keeping you in control of every edit.
+- **One UI for all your projects** — an intuitive UI to organize and work on all your papers, and review changes before pushing.
+- **Connected to Overleaf** — keep collaborating seamlessly with your co-authors.
 
 <p align="center">
   <img src="assets/ui-workspace.png" alt="WebLatexMCP Web UI — Papers sidebar with Argus and Reins, agent chat on the left, live Argus PDF on top right, and multi-tab LaTeX editor underneath" width="100%" />
@@ -41,13 +41,12 @@ Write **scientific papers** with AI agents in one local workspace:
     </td>
     <td width="50%" valign="middle">
       <p>
-        Highlight any sentence in the PDF to leave a private <b>Annotate</b> note for your agent
-        or a shared <b>Comment</b> for co-authors — shown as pop-up pins in the viewer, never
-        baked into the PDF.
+        Select any sentence in the PDF to leave a quick note for your agent or a comment for
+        co-authors — everything stays in the viewer, never inside the PDF itself.
       </p>
       <p>
-        Ask your agent to address your notes and it reads them, edits the matching
-        <code>.tex</code> lines, and marks them resolved.
+        When you're ready, just ask your agent to handle your feedback. It picks up each note,
+        updates the right part of your draft, and checks it off as resolved.
       </p>
     </td>
   </tr>
