@@ -22,55 +22,54 @@
 
 ---
 
-Organize every **Overleaf**, **GitHub**, or local paper in one local workspace:
+Launch the local Web UI (`web-latex-mcp ui`) to manage **Overleaf**, **GitHub**, or local papers in one workspace:
 
-- **Chat and co-edit beside your live PDF** with Antigravity, Mistral Vibe, Codex, or Claude — edit LaTeX in a multi-tab CodeMirror editor, live-merged with your agent's edits and synced both ways with **SyncTeX**, and push only when you approve the diff.
-- **Annotate or comment right on the PDF** — highlight any sentence to **Annotate** (private, in-memory notes anchored to the exact `.tex` line for your AI assistant) or **Comment** (Git-backed shared comments stored in `.weblatexmcp/comments/` as one file per thread with a `history/` folder for archived/deleted threads, shown as UI-only pop-up pins on the PDF for co-authors — never baked into the compiled PDF).
+- **One workspace for chat and live PDF** — pair Antigravity, Mistral Vibe, Codex, or Claude with a hot-reloading PDF viewer and two-way **SyncTeX**.
+- **Conflict-free co-editing** — edit `.tex` files in a multi-tab CodeMirror editor live-merged with your agent's edits; parallel sessions stay isolated until you review the diff and push.
+- **Any git or local paper** — works with Overleaf, GitHub, any git remote, or plain local folders, keeping tokens in your OS keychain instead of `.git/config`.
 
 <p align="center">
   <img src="assets/ui-workspace.png" alt="WebLatexMCP Web UI — Papers sidebar with Argus and Reins, agent chat on the left, live Argus PDF on top right, and multi-tab LaTeX editor underneath" width="100%" />
 </p>
 
-## Compile locally & isolate edits
+## Annotate the PDF
 
 <table>
   <tr>
     <td width="50%" valign="middle">
-      <img src="assets/ui-viewer-comment.png" alt="Live Argus PDF viewer showing selected text and annotation controls" width="100%" />
+      <img src="assets/ui-viewer-comment.png" alt="Annotating selected text in the live Argus PDF viewer" width="100%" />
     </td>
     <td width="50%" valign="middle">
       <p>
-        Compiles run locally with <code>latexmk</code> (matching Overleaf) or <code>tectonic</code>
-        so your agent checks real errors and page layout — never waiting on a remote compile.
+        Highlight any sentence in the live PDF to leave an <b>Annotate</b> note (private, in-memory)
+        or a <b>Comment</b> (Git-backed thread in <code>.weblatexmcp/comments/</code> with a
+        <code>history/</code> archive, shown as UI-only pop-up pins — never baked into the PDF).
       </p>
       <p>
-        Parallel sessions keep each agent's edits isolated in the same local clone until you review,
-        commit, and push.
+        Each note is anchored to its exact <code>.tex</code> line via SyncTeX. Ask your agent to
+        address your notes and it fetches them (<code>list_comments</code>), edits the anchored
+        lines, and marks them resolved (<code>resolve_comments</code>) — keeping feedback and fixes
+        in one loop.
       </p>
     </td>
   </tr>
 </table>
 
-## Built-in helpers: academic skills & citation verification
+## Built-in helpers
 
 <table>
   <tr>
     <td width="48%" valign="middle">
       <p>
-        One click launches <a href="docs/skills.md">built-in academic skills</a> across every
-        agent — no prompt engineering required:
+        One click (or <code>/</code> in chat) runs <a href="docs/skills.md">built-in helpers</a>
+        across every agent:
       </p>
       <ul>
         <li><b>Peer review</b> — multi-model <a href="https://claude.ai/artifact/Kg5Zuk3wvu9XfprmPgv2rR">review panel</a></li>
-        <li><b>Verify citations</b> — audit references &amp; author lists</li>
-        <li><b>Review writing guide</b> &amp; <b>Proofread document</b></li>
-        <li><b>Format bibliography</b>, <b>Format LaTeX</b> &amp; <b>arXiv clean</b></li>
+        <li><b>Verify citations</b> — <b>arXiv</b> for full author lists, <b>Crossref</b> / <b>OpenAlex</b> for venues &amp; DOIs</li>
+        <li><b>Writing &amp; proofreading</b> — writing guide review and typo hunts</li>
+        <li><b>Cleanup &amp; formatting</b> — bibliography, LaTeX structure, and arXiv prep</li>
       </ul>
-      <p>
-        Citation verification runs across two streams — <b>arXiv</b> for full author lists and
-        <b>Crossref</b> / <b>OpenAlex</b> for published venues and DOIs — to help reduce
-        hallucinations.
-      </p>
     </td>
     <td width="52%" valign="middle">
       <img src="assets/ui-skills.png" alt="One-click built-in academic skills in the WebLatexMCP Web UI" width="100%" />
