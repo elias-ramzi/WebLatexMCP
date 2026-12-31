@@ -22,11 +22,11 @@
 
 ---
 
-Launch the local Web UI (`web-latex-mcp ui`) to manage **Overleaf**, **GitHub**, or local papers in one workspace:
+Write **scientific papers** with AI agents in one local workspace:
 
-- **One workspace for chat and live PDF** — pair Antigravity, Mistral Vibe, Codex, or Claude with a hot-reloading PDF viewer and two-way **SyncTeX**.
-- **Conflict-free co-editing** — edit `.tex` files in a multi-tab CodeMirror editor live-merged with your agent's edits; parallel sessions stay isolated until you review the diff and push.
-- **Any git or local paper** — works with Overleaf, GitHub, any git remote, or plain local folders, keeping tokens in your OS keychain instead of `.git/config`.
+- **Agentic paper writing** — chat with Antigravity, Mistral Vibe, Codex, or Claude right beside your live PDF and LaTeX source.
+- **One UI for all your projects** — launch `web-latex-mcp ui` to register multiple papers, switch between them easily, and review changes before pushing.
+- **Connected to Overleaf** — keep collaborating seamlessly with your co-authors (also works with GitHub or local folders).
 
 <p align="center">
   <img src="assets/ui-workspace.png" alt="WebLatexMCP Web UI — Papers sidebar with Argus and Reins, agent chat on the left, live Argus PDF on top right, and multi-tab LaTeX editor underneath" width="100%" />
@@ -41,15 +41,13 @@ Launch the local Web UI (`web-latex-mcp ui`) to manage **Overleaf**, **GitHub**,
     </td>
     <td width="50%" valign="middle">
       <p>
-        Highlight any sentence in the live PDF to leave an <b>Annotate</b> note (private, in-memory)
-        or a <b>Comment</b> (Git-backed thread in <code>.weblatexmcp/comments/</code> with a
-        <code>history/</code> archive, shown as UI-only pop-up pins — never baked into the PDF).
+        Highlight any sentence in the PDF to leave a private <b>Annotate</b> note for your agent
+        or a shared <b>Comment</b> for co-authors — shown as pop-up pins in the viewer, never
+        baked into the PDF.
       </p>
       <p>
-        Each note is anchored to its exact <code>.tex</code> line via SyncTeX. Ask your agent to
-        address your notes and it fetches them (<code>list_comments</code>), edits the anchored
-        lines, and marks them resolved (<code>resolve_comments</code>) — keeping feedback and fixes
-        in one loop.
+        Ask your agent to address your notes and it reads them, edits the matching
+        <code>.tex</code> lines, and marks them resolved.
       </p>
     </td>
   </tr>
