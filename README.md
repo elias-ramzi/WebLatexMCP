@@ -22,11 +22,11 @@
 
 ---
 
-Write **scientific papers** with AI agents in one local workspace:
-
-- **Agentic paper writing** — work with agents to draft, refine, and review your papers alongside your live PDF and LaTeX source, keeping you in control of every edit.
-- **One UI for all your projects** — an intuitive UI to organize and work on all your papers, and review changes before pushing.
-- **Connected to Overleaf** — keep collaborating seamlessly with your co-authors.
+WebLatexMCP is a local workspace for writing scientific papers with AI agents. Work on your LaTeX
+source beside a live PDF preview, let agents help draft, refine, and review sections while you stay
+in control of every edit, and organize all of your papers in one intuitive UI. Because it connects
+straight to Overleaf, you can keep collaborating with your co-authors as usual and review changes
+before pushing.
 
 <p align="center">
   <img src="assets/ui-workspace.png" alt="WebLatexMCP Web UI — Papers sidebar with Argus and Reins, agent chat on the left, live Argus PDF on top right, and multi-tab LaTeX editor underneath" width="100%" />
@@ -42,7 +42,7 @@ Write **scientific papers** with AI agents in one local workspace:
     <td width="50%" valign="middle">
       <p>
         Select any sentence in the PDF to leave a quick note for your agent or a comment for
-        co-authors — everything stays in the viewer, never inside the PDF itself.
+        co-authors. Everything stays in the viewer, never inside the PDF itself.
       </p>
       <p>
         When you're ready, just ask your agent to handle your feedback. It picks up each note,
@@ -58,15 +58,13 @@ Write **scientific papers** with AI agents in one local workspace:
   <tr>
     <td width="48%" valign="middle">
       <p>
-        One click (or <code>/</code> in chat) runs <a href="docs/skills.md">built-in helpers</a>
-        across every agent:
+        Launch <a href="docs/skills.md">built-in helpers</a> across every agent with one click or
+        <code>/</code> in chat. Run a multi-model peer review
+        (<a href="https://claude.ai/artifact/Kg5Zuk3wvu9XfprmPgv2rR">example panel</a>), verify
+        citations against arXiv for full author lists and Crossref or OpenAlex for venues and DOIs,
+        check your draft for typos and writing guide issues, or clean up your bibliography, LaTeX
+        structure, and arXiv submission.
       </p>
-      <ul>
-        <li><b>Peer review</b> — multi-model <a href="https://claude.ai/artifact/Kg5Zuk3wvu9XfprmPgv2rR">review panel</a></li>
-        <li><b>Verify citations</b> — <b>arXiv</b> for full author lists, <b>Crossref</b> / <b>OpenAlex</b> for venues &amp; DOIs</li>
-        <li><b>Writing &amp; proofreading</b> — writing guide review and typo hunts</li>
-        <li><b>Cleanup &amp; formatting</b> — bibliography, LaTeX structure, and arXiv prep</li>
-      </ul>
     </td>
     <td width="52%" valign="middle">
       <img src="assets/ui-skills.png" alt="One-click built-in academic skills in the WebLatexMCP Web UI" width="100%" />
@@ -87,7 +85,7 @@ Prefer manual setup? See the [installation guides](docs/install/README.md).
 ## Security & privacy
 
 Everything runs locally on your machine with no cloud proxy. Overleaf and GitHub tokens are stored
-directly in your **OS keychain** via **Settings → Credentials** (or the local credential portal) —
+directly in your **OS keychain** via **Settings → Credentials** (or the local credential portal), so
 they never pass through chat or touch `.git/config`. Every
 bundled skill is statically audited in CI with [NVIDIA SkillSpector](https://github.com/NVIDIA/skillspector)
 (0 findings).
@@ -105,5 +103,4 @@ occasional reconnect or Voice Mode bugs while the direct-MCP v2 backend settles.
 ## Contributing & License
 
 Pull requests, bug reports, and ideas are welcome ([CONTRIBUTING.md](.github/CONTRIBUTING.md), or run
-[`/session-feedback`](.agents/skills/session-feedback/SKILL.md)). Actively developed — bug reports
-and ideas are always welcome. Licensed under **MIT**.
+[`/session-feedback`](.agents/skills/session-feedback/SKILL.md)). Licensed under **MIT**.
