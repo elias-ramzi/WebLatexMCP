@@ -12,23 +12,23 @@
   "repository": "https://github.com/elias-ramzi/WebLatexMCP",
   "license": "MIT",
   "keywords": ["latex", "overleaf", "mcp", "bibliography", "crossref", "openalex", "arxiv"],
-  "skills": "./.claude/skills",
+  "skills": "./.agents/skills",
   "commands": [
-    "./.claude/commands/review-paper.md",
-    "./.claude/commands/hunt-typo.md",
-    "./.claude/commands/format-latex.md",
-    "./.claude/commands/review-writing.md",
-    "./.claude/commands/rewrite-mode.md"
+    "./.agents/commands/review-paper.md",
+    "./.agents/commands/hunt-typo.md",
+    "./.agents/commands/format-latex.md",
+    "./.agents/commands/review-writing.md",
+    "./.agents/commands/rewrite-mode.md"
   ],
   "agents": [
-    "./.claude/agents/paper-reviewer.md",
-    "./.claude/agents/paper-devils-advocate.md",
-    "./.claude/agents/novelty-scout.md",
-    "./.claude/agents/review-triage.md",
-    "./.claude/agents/paper-typo-hunter.md",
-    "./.claude/agents/corrector.md",
-    "./.claude/agents/formatter.md",
-    "./.claude/agents/writing-reviewer.md"
+    "./.agents/agents/paper-reviewer.md",
+    "./.agents/agents/paper-devils-advocate.md",
+    "./.agents/agents/novelty-scout.md",
+    "./.agents/agents/review-triage.md",
+    "./.agents/agents/paper-typo-hunter.md",
+    "./.agents/agents/corrector.md",
+    "./.agents/agents/formatter.md",
+    "./.agents/agents/writing-reviewer.md"
   ],
   "mcpServers": {
     "web-latex-mcp": {

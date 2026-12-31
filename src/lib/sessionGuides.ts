@@ -20,7 +20,7 @@ export interface SessionGuides {
 const LIB_DIR = dirname(fileURLToPath(import.meta.url));
 const BUNDLED_WRITING_GUIDE_PATH = resolve(LIB_DIR, '../../docs/writing-guide.md');
 const BUNDLED_CONCURRENCY_GUIDE_PATH = resolve(LIB_DIR, '../../docs/CONCURRENCY.md');
-const BUNDLED_SKILLS_DIR = resolve(LIB_DIR, '../../.claude/skills');
+const BUNDLED_SKILLS_DIR = resolve(LIB_DIR, '../../.agents/skills');
 
 const MAX_CACHE_ENTRIES = 16;
 

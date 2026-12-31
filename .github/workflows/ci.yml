@@ -70,10 +70,10 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: uv tool install 'skillspector[mcp] @ git+https://github.com/NVIDIA/skillspector.git'
       - run: >-
-          skillspector scan .claude/skills --recursive --no-llm --fail-on-findings
+          skillspector scan .agents/skills --recursive --no-llm --fail-on-findings
           --format markdown --output skillspector-report.md
       # The plugin also ships agents and commands (plugin.json `agents`/`commands`, #212), listed
-      # one by one because .claude/agents and .claude/commands hold this repo's dev tooling too.
+      # one by one because .agents/agents and .agents/commands hold this repo's dev tooling too.
       # Stage exactly the listed files, one directory per kind, and scan those: scanning the
       # directories would test files no plugin install loads, and miss nothing it does. Both kinds
       # are scanned before the step fails, so one report never hides the other's findings; an

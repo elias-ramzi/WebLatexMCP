@@ -113,8 +113,8 @@ export function buildSkillMessage(
 }
 
 /**
- * Expose each bundled skill as an MCP prompt. `.claude/skills` is a Claude Code–only
- * mechanism, so this is how the same procedures reach every other MCP client (Claude
+ * Expose each bundled skill as an MCP prompt. Not every client reads `.agents/skills`
+ * natively, so this is how the same procedures reach every MCP client (Claude
  * Desktop, Cursor, …) — they ship with the server rather than being uploaded per user.
  *
  * Unlike a real skill these are user-invoked, not model-invoked: the client lists them

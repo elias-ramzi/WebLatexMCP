@@ -44,8 +44,8 @@ const outputSchema = {
  * lists them and a human picks one (in Claude Code they show up as slash commands). A tool is
  * model-invoked — it is the only route by which an agent working through this server can discover
  * that, say, a citation-verification procedure ships with it and then follow that procedure,
- * without the user knowing to ask. `.claude/skills` itself is read only by Claude Code, and only
- * for the *user's* project, never for a server's bundled directory.
+ * without the user knowing to ask. The bundled `.agents/skills` directory itself is not read
+ * directly by MCP clients when it sits inside the server package.
  */
 export interface ListSkillsOptions extends SkillPromptOptions {
   /** Called on error to scrub known secrets from the message returned to the client. */

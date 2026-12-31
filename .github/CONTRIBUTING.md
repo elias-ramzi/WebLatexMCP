@@ -70,7 +70,7 @@ The most useful bug reports come from the sessions themselves — the call that 
 should not have been needed, the capability that was not there. That evidence is sitting in the
 transcript, and it evaporates when the session closes.
 
-The [`session-feedback`](../.claude/skills/session-feedback/SKILL.md) skill is how you keep it. Run it at
+The [`session-feedback`](../.agents/skills/session-feedback/SKILL.md) skill is how you keep it. Run it at
 the **end** of a session spent working through the server:
 
 ```

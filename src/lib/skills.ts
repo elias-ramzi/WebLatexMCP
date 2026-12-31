@@ -44,7 +44,7 @@ export interface Skill {
 
 /** Path to the bundled skills, relative to this module (works from src/ and dist/). */
 function bundledSkillsDir(): string {
-  return resolve(dirname(fileURLToPath(import.meta.url)), '../../.claude/skills');
+  return resolve(dirname(fileURLToPath(import.meta.url)), '../../.agents/skills');
 }
 
 /**
@@ -126,8 +126,8 @@ export function parseSkill(text: string, onWarn?: (message: string) => void): Sk
 
 /**
  * Load the bundled skills so they can be surfaced as MCP prompts — the only way a
- * plain MCP client (Claude Desktop, Cursor) reaches them, since `.claude/skills` is
- * read by Claude Code alone. Defaults to the bundled `.claude/skills`; override with
+ * plain MCP client (Claude Desktop, Cursor) reaches them, since `.agents/skills` is not
+ * auto-loaded by every client. Defaults to the bundled `.agents/skills`; override with
  * `WEB_LATEX_MCP_SKILLS_DIR`. Returns `[]` (logging to stderr) when the directory is
  * missing or unreadable, so a stripped install still starts. Sorted by name to keep
  * the advertised prompt list stable.

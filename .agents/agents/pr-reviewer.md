@@ -64,7 +64,7 @@ Review the PR through your lens only; other reviewers cover the other lenses. Le
   `[Unreleased]` section moves.
 - **integration**: every caller and callee of what changed, across the repo. A new tool registered in
   `src/server.ts` and wired through `src/context.ts`; a changed tool's schema, description and
-  `docs/tools.md` entry; skills, commands and agents under `.claude/` that call a changed tool or name
+  `docs/tools.md` entry; skills, commands and agents under `.agents/` that call a changed tool or name
   a changed parameter; `plugin.json`; on-disk state other processes or older versions read
   (`registry.json`, `.sessions/<id>/`, shadow indexes, shelves, lock files); parallel sessions sharing
   one clone; env vars added or renamed (and `docs/configuration.md`).

@@ -89,7 +89,7 @@ describe('loadSkills', () => {
     await rm(tmp, { recursive: true, force: true });
   });
 
-  it('loads the bundled .claude/skills by default', async () => {
+  it('loads the bundled .agents/skills by default', async () => {
     const skills = await loadSkills({});
     expect(skills.map((s) => s.name)).toContain('verify-citations');
     expect(skills.map((s) => s.name)).toContain('session-feedback');
@@ -97,7 +97,7 @@ describe('loadSkills', () => {
   });
 
   it('parses every bundled skill — a malformed SKILL.md is dropped silently otherwise', async () => {
-    const dir = path.resolve(import.meta.dirname, '../../.claude/skills');
+    const dir = path.resolve(import.meta.dirname, '../../.agents/skills');
     const dirs = (await readdir(dir, { withFileTypes: true }))
       .filter((e) => e.isDirectory())
       .map((e) => e.name)

@@ -8,7 +8,7 @@ coverage/
 .env.local
 .mcp.json
 
-# Agent worktrees (nested checkouts of this repo); .claude/settings.json + skills stay tracked
+# Agent worktrees (nested checkouts of this repo); .claude/settings.json and .agents/ stay tracked
 .claude/worktrees/
 # Plans written by agents during a session — scratch for one run, not a record of the repo;
 # the reasoning that outlives a run belongs in CHANGELOG.md and the issues.

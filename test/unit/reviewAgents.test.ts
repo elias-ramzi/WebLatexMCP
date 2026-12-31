@@ -119,7 +119,7 @@ describe('review agents stay read-only', () => {
 
   for (const agent of REVIEW_AGENTS) {
     describe(agent, () => {
-      const text = readFileSync(path.join(ROOT, '.claude', 'agents', `${agent}.md`), 'utf8');
+      const text = readFileSync(path.join(ROOT, '.agents', 'agents', `${agent}.md`), 'utf8');
       const tools = frontmatterTools(text);
 
       it('declares its tools (an agent without a list gets every tool)', () => {
@@ -145,7 +145,7 @@ describe('review agents stay read-only', () => {
 describe('corrector', () => {
   // /hunt-typo may authorize it to apply fixes, so it holds edit_file — and nothing else that
   // writes. /review-paper uses the read-only paper-typo-hunter instead.
-  const text = readFileSync(path.join(ROOT, '.claude', 'agents', 'corrector.md'), 'utf8');
+  const text = readFileSync(path.join(ROOT, '.agents', 'agents', 'corrector.md'), 'utf8');
   const tools = frontmatterTools(text);
 
   it('declares its tools, and writes only through edit_file', () => {
@@ -160,7 +160,7 @@ describe('formatter', () => {
   // rewrites its own file once, so it holds write_file and edit_file — and nothing else that
   // writes. Its description promises it never compiles and never touches a .bib; the list is what
   // makes that true, since compile, commit, push, discard, delete_file and Bash are absent.
-  const text = readFileSync(path.join(ROOT, '.claude', 'agents', 'formatter.md'), 'utf8');
+  const text = readFileSync(path.join(ROOT, '.agents', 'agents', 'formatter.md'), 'utf8');
   const tools = frontmatterTools(text);
 
   it('declares its tools, and writes only through write_file and edit_file', () => {
@@ -181,7 +181,7 @@ describe('formatter', () => {
 });
 
 describe('bundled skill descriptions', () => {
-  const dir = path.join(ROOT, '.claude', 'skills');
+  const dir = path.join(ROOT, '.agents', 'skills');
   const skillDirs = readdirSync(dir, { withFileTypes: true }).filter((d) => d.isDirectory());
 
   it('finds the bundled skills', () => {

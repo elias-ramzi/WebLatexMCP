@@ -99,9 +99,9 @@ logic lives in services, unit-testable without an MCP client.
   registry, shadows, shelves, and the credential overlay (`CredentialResolver.withOverlay`, memory
   only, scrubbed by that scope's `allSecrets`). `sharedServices.test.ts` pins it.
 - `src/tools/*` — one file per tool: zod `inputSchema`/`outputSchema` + a handler calling services.
-- `src/prompts/skills.ts` — exposes each `.claude/skills/*/SKILL.md` (loaded by `src/lib/skills.ts`) as
+- `src/prompts/skills.ts` — exposes each `.agents/skills/*/SKILL.md` (loaded by `src/lib/skills.ts`) as
   an MCP prompt. Adding a skill directory needs no code.
-- `.claude-plugin/plugin.json` — points at `.claude/skills` whole but lists shipped **commands and
+- `.claude-plugin/plugin.json` — points at `.agents/skills` whole but lists shipped **commands and
   agents file by file**, since those dirs also hold dev tooling (`/pr-review` and its `pr-reviewer`
   agent). `test/unit/pluginManifest.test.ts` holds each file to
   exactly one of the manifest or its `DEV` list. **Every shipped agent has a `tools:` line** (without

@@ -24,15 +24,34 @@
 
 Organize every **Overleaf**, **GitHub**, or local paper in one local workspace:
 
-- **Chat beside your live PDF** with Antigravity, Mistral Vibe, Codex, or Claude.
-- **Co-edit LaTeX** in a multi-tab CodeMirror editor, live-merged with your agent's edits and synced both ways with **SyncTeX**.
-- **Choose your layout** — **Chat + PDF**, **LaTeX + PDF**, or all three panels together — and push only when you approve the diff.
+- **Chat and co-edit beside your live PDF** with Antigravity, Mistral Vibe, Codex, or Claude — edit LaTeX in a multi-tab CodeMirror editor, live-merged with your agent's edits and synced both ways with **SyncTeX**, and push only when you approve the diff.
+- **Annotate or comment right on the PDF** — highlight any sentence to **Annotate** (private, in-memory notes anchored to the exact `.tex` line for your AI assistant) or **Comment** (Git-backed shared comments stored in `.weblatexmcp/comments/` as one file per thread with a `history/` folder for archived/deleted threads, shown as UI-only pop-up pins on the PDF for co-authors — never baked into the compiled PDF).
 
 <p align="center">
   <img src="assets/ui-workspace.png" alt="WebLatexMCP Web UI — Papers sidebar with Argus and Reins, agent chat on the left, live Argus PDF on top right, and multi-tab LaTeX editor underneath" width="100%" />
 </p>
 
-## Run built-in academic skills
+## Compile locally & isolate edits
+
+<table>
+  <tr>
+    <td width="50%" valign="middle">
+      <img src="assets/ui-viewer-comment.png" alt="Live Argus PDF viewer showing selected text and annotation controls" width="100%" />
+    </td>
+    <td width="50%" valign="middle">
+      <p>
+        Compiles run locally with <code>latexmk</code> (matching Overleaf) or <code>tectonic</code>
+        so your agent checks real errors and page layout — never waiting on a remote compile.
+      </p>
+      <p>
+        Parallel sessions keep each agent's edits isolated in the same local clone until you review,
+        commit, and push.
+      </p>
+    </td>
+  </tr>
+</table>
+
+## Built-in helpers: academic skills & citation verification
 
 <table>
   <tr>
@@ -47,35 +66,14 @@ Organize every **Overleaf**, **GitHub**, or local paper in one local workspace:
         <li><b>Review writing guide</b> &amp; <b>Proofread document</b></li>
         <li><b>Format bibliography</b>, <b>Format LaTeX</b> &amp; <b>arXiv clean</b></li>
       </ul>
+      <p>
+        Citation verification runs across two streams — <b>arXiv</b> for full author lists and
+        <b>Crossref</b> / <b>OpenAlex</b> for published venues and DOIs — to help reduce
+        hallucinations.
+      </p>
     </td>
     <td width="52%" valign="middle">
       <img src="assets/ui-skills.png" alt="One-click built-in academic skills in the WebLatexMCP Web UI" width="100%" />
-    </td>
-  </tr>
-</table>
-
-## Annotate the PDF, compile locally, verify citations
-
-<table>
-  <tr>
-    <td width="50%" valign="middle">
-      <img src="assets/ui-viewer-comment.png" alt="Annotating selected text in the live Argus PDF viewer" width="100%" />
-    </td>
-    <td width="50%" valign="middle">
-      <p>
-        Highlight any sentence in the PDF to <b>Annotate</b> (private, in-memory notes anchored to
-        the exact <code>.tex</code> line for your AI assistant) or <b>Comment</b> (Git-backed shared
-        comments stored in <code>.weblatexmcp/comments/</code> as one file per thread with a
-        <code>history/</code> folder for archived/deleted threads, shown as UI-only pop-up pins on
-        the PDF for co-authors — never baked into the compiled PDF).
-      </p>
-      <p>
-        Compiles run locally with <code>latexmk</code> (matching Overleaf) or <code>tectonic</code>
-        so your agent checks real errors and page layout. Citations can be checked across two
-        streams — <b>arXiv</b> for full author lists and <b>Crossref</b> / <b>OpenAlex</b> for
-        published venues and DOIs — to help reduce hallucinations, and parallel sessions keep edits
-        isolated until you commit and push.
-      </p>
     </td>
   </tr>
 </table>
@@ -111,5 +109,5 @@ occasional reconnect or Voice Mode bugs while the direct-MCP v2 backend settles.
 ## Contributing & License
 
 Pull requests, bug reports, and ideas are welcome ([CONTRIBUTING.md](.github/CONTRIBUTING.md), or run
-[`/session-feedback`](.claude/skills/session-feedback/SKILL.md)). Actively developed — bug reports
+[`/session-feedback`](.agents/skills/session-feedback/SKILL.md)). Actively developed — bug reports
 and ideas are always welcome. Licensed under **MIT**.

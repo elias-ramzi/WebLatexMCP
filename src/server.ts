@@ -69,7 +69,7 @@ import { installToolAllowlist } from './lib/toolAllowlist.js';
  * clients add it to the model's context automatically) and as a fetchable resource
  * (for on-demand re-reading and clients that ignore `instructions`).
  *
- * `skills` are the bundled `.claude/skills` procedures. They are surfaced twice: as MCP prompts
+ * `skills` are the bundled `.agents/skills` procedures. They are surfaced twice: as MCP prompts
  * for the user to invoke (see ./prompts/skills.ts) and through the `list_skills` tool so the model
  * can discover and follow one on its own.
  *

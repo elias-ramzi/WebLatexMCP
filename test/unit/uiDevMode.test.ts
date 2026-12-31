@@ -586,8 +586,8 @@ describe('live mode', () => {
       const dir = await checkout(await tmp());
       await build(dir);
       await mkdir(path.join(dir, 'node_modules', 'pkg'), { recursive: true });
-      await mkdir(path.join(dir, '.claude', 'skills', 's'), { recursive: true });
-      await writeFile(path.join(dir, '.claude', 'skills', 's', 'SKILL.md'), 'skill');
+      await mkdir(path.join(dir, '.agents', 'skills', 's'), { recursive: true });
+      await writeFile(path.join(dir, '.agents', 'skills', 's', 'SKILL.md'), 'skill');
       await mkdir(path.join(dir, '.claude', 'worktrees', 'other'), { recursive: true });
       await mkdir(path.join(dir, 'src'));
       const good = path.join(await tmp(), '.ui', 'live-good');
@@ -595,7 +595,7 @@ describe('live mode', () => {
       expect(entry).toBe(buildEntry(good));
       expect(existsSync(path.join(good, 'ui', 'js', 'app.js'))).toBe(true);
       expect(existsSync(path.join(good, 'package.json'))).toBe(true);
-      expect(existsSync(path.join(good, '.claude', 'skills', 's', 'SKILL.md'))).toBe(true);
+      expect(existsSync(path.join(good, '.agents', 'skills', 's', 'SKILL.md'))).toBe(true);
       expect(existsSync(path.join(good, '.claude', 'worktrees'))).toBe(false);
       expect(existsSync(path.join(good, 'src'))).toBe(false);
       expect(await realpath(path.join(good, 'node_modules'))).toBe(path.join(dir, 'node_modules'));

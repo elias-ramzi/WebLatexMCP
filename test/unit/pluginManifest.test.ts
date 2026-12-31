@@ -4,7 +4,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 /**
- * What the Claude Code plugin ships out of `.claude/agents` and `.claude/commands` (#212).
+ * What the Claude Code plugin ships out of `.agents/agents` and `.agents/commands` (#212).
  *
  * Those two directories hold two kinds of file: the paper-facing commands and the agents they
  * dispatch, which the plugin must ship, and this repository's own development tooling, which it
@@ -40,7 +40,7 @@ function readManifest(): Manifest {
 }
 
 function dirFiles(kind: Kind): string[] {
-  return readdirSync(path.join(ROOT, '.claude', kind), { withFileTypes: true })
+  return readdirSync(path.join(ROOT, '.agents', kind), { withFileTypes: true })
     .filter((entry) => entry.isFile() && entry.name.endsWith('.md'))
     .map((entry) => entry.name)
     .sort();
@@ -98,12 +98,12 @@ describe('the plugin ships the paper commands and agents, and no dev tooling', (
         expect(entries.length).toBeGreaterThan(0);
       });
 
-      it('lists only ./-relative .md files inside the matching .claude directory', () => {
+      it('lists only ./-relative .md files inside the matching .agents directory', () => {
         for (const entry of entries) {
-          expect(entry.startsWith(`./.claude/${kind}/`)).toBe(true);
+          expect(entry.startsWith(`./.agents/${kind}/`)).toBe(true);
           expect(entry.endsWith('.md')).toBe(true);
           // One level only: a subdirectory would change the agent's scoped name.
-          expect(entry.slice(`./.claude/${kind}/`.length)).not.toContain('/');
+          expect(entry.slice(`./.agents/${kind}/`.length)).not.toContain('/');
         }
         expect(new Set(entries).size).toBe(entries.length);
       });

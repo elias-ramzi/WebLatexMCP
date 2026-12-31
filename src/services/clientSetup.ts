@@ -58,7 +58,7 @@ export function parseSetupTarget(raw: string | undefined): SetupTarget | undefin
 function defaultSkillsDir(env: NodeJS.ProcessEnv): string {
   const override = env.WEB_LATEX_MCP_SKILLS_DIR?.trim();
   if (override) return path.resolve(override);
-  return path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../.claude/skills');
+  return path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../.agents/skills');
 }
 
 function defaultEntryPath(): string {

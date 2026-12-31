@@ -5,7 +5,7 @@ disable-model-invocation: true
 ---
 
 Run a multi-round review of a pull request. You are the orchestrator: you read the PR, dispatch
-`pr-reviewer` agents (`.claude/agents/pr-reviewer.md`), merge and verify what they find, have the
+`pr-reviewer` agents (`.agents/agents/pr-reviewer.md`), merge and verify what they find, have the
 findings fixed if asked, and report. You do not review the code yourself, beyond checking what
 the agents report.
 
@@ -70,7 +70,7 @@ At `high` and `max`, if the reviewed files have over ~1500 changed lines, give t
 reviewers, each owning half of the files (split by directory, so related files stay together).
 
 Lenses overlap on documentation, so one owns it: text in `README.md`, `docs/`, `CLAUDE.md`,
-`CHANGELOG.md`, tool descriptions and `.claude/` markdown belongs to the docs lens when it runs (to
+`CHANGELOG.md`, tool descriptions and `.agents/` markdown belongs to the docs lens when it runs (to
 contracts otherwise). The other lenses report a doc problem only as part of a code finding.
 
 ## 4. Rounds

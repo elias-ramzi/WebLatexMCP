@@ -213,7 +213,7 @@ function defaultTsc(dir: string): ChildProcess {
 }
 
 /** What a build needs at its root to run the UI: its code, the page, and the plugin its chats load. */
-const KEPT = ['package.json', 'dist', 'ui', 'docs', '.claude', '.claude-plugin'];
+const KEPT = ['package.json', 'dist', 'ui', 'docs', '.agents', '.claude-plugin'];
 
 /**
  * Copy the build at `dir` to `good` (whole, or not at all: written beside it, then renamed over
@@ -223,15 +223,10 @@ export function keepBuild(dir: string, good: string): string {
   const next = `${good}.next`;
   rmSync(next, { recursive: true, force: true });
   mkdirSync(next, { recursive: true, mode: 0o700 });
-  const worktrees = path.join(dir, '.claude', 'worktrees');
   for (const name of KEPT) {
     const from = path.join(dir, name);
     if (!existsSync(from)) continue;
-    cpSync(from, path.join(next, name), {
-      recursive: true,
-      // a checkout's own worktrees are other checkouts, not part of its build
-      filter: (src) => src !== worktrees && !src.startsWith(worktrees + path.sep),
-    });
+    cpSync(from, path.join(next, name), { recursive: true });
   }
   symlinkSync(path.join(dir, 'node_modules'), path.join(next, 'node_modules'), 'junction');
   const old = `${good}.old`;

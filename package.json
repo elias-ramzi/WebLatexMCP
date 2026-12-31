@@ -20,11 +20,11 @@
     "docs/writing-guide.md",
     "docs/CONCURRENCY.md",
     ".claude-plugin/plugin.json",
-    ".claude/skills",
-    ".claude/commands",
-    "!.claude/commands/pr-review.md",
-    ".claude/agents",
-    "!.claude/agents/pr-reviewer.md",
+    ".agents/skills",
+    ".agents/commands",
+    "!.agents/commands/pr-review.md",
+    ".agents/agents",
+    "!.agents/agents/pr-reviewer.md",
     "ui"
   ],
   "engines": {
